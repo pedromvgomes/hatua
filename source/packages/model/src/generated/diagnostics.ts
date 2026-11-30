@@ -27,6 +27,9 @@ export type DefinitionCode =
   | 'BLOCK_ID_DUPLICATE'
   | 'DECLARATION_KEY_DUPLICATE'
   | 'STEP_ID_DUPLICATE'
+  | 'TRIGGER_INPUT_KEY_MISSING'
+  | 'TRIGGER_INPUT_KEY_DUPLICATE'
+  | 'TRIGGER_INPUT_TYPE_INVALID'
   | 'CONNECTION_NOT_ESTABLISHED'
   | 'CONNECTION_UNKNOWN'
   | 'CONNECTION_UNRESOLVABLE'
@@ -136,6 +139,22 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     code: 'STEP_ID_DUPLICATE',
     blocks: 'publish',
     message: 'More than one step on this board is called "{name}".',
+  },
+  TRIGGER_INPUT_KEY_MISSING: {
+    code: 'TRIGGER_INPUT_KEY_MISSING',
+    blocks: 'publish',
+    message: 'An input has no name, so nothing can read it.',
+  },
+  TRIGGER_INPUT_KEY_DUPLICATE: {
+    code: 'TRIGGER_INPUT_KEY_DUPLICATE',
+    blocks: 'publish',
+    message: 'More than one input is called "{name}".',
+  },
+  TRIGGER_INPUT_TYPE_INVALID: {
+    code: 'TRIGGER_INPUT_TYPE_INVALID',
+    blocks: 'publish',
+    message:
+      'Choose what kind of value "{name}" takes: text, number, boolean, datetime, object or list.',
   },
   CONNECTION_NOT_ESTABLISHED: {
     code: 'CONNECTION_NOT_ESTABLISHED',

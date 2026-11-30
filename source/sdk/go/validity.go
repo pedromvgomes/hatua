@@ -128,6 +128,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, MissingRequiredFields(doc, byUse)...)
 	all = append(all, MalformedContainers(doc, manifests)...)
 	all = append(all, BlockRules(doc)...)
+	all = append(all, MalformedTriggerInputs(doc)...)
 	all = append(all, ExpressionRules(doc, manifests, in.Context)...)
 	all = append(all, UnresolvedConnections(doc)...)
 	all = append(all, MismatchedConnections(doc, byUse, in.Connections)...)
@@ -701,6 +702,55 @@ func BlockRules(doc Definition) []Diagnostic {
 		}
 	}
 
+	return out
+}
+
+// MalformedTriggerInputs reports a core.manual trigger's inputs that cannot be
+// read as declarations.
+//
+// Structural, for the reason core.map's outputs are: the inputs ARE the
+// trigger's outputs, and `with:` is a loose map the document schema cannot hold
+// to a declaration's shape. Every level of `of` is held to the same three rules,
+// and each diagnostic names its input by the dotted path from the top level.
+//
+// An entry with no name is reported and nothing else about it is: there is no
+// path to name it by, and ManualInputs drops it. A named entry is checked for a
+// repeated key and for its type independently, so one entry can carry both.
+func MalformedTriggerInputs(doc Definition) []Diagnostic {
+	out := []Diagnostic{}
+	for _, trigger := range doc.Triggers {
+		if trigger.Use != ManualVerb {
+			continue
+		}
+		subject := Diagnostic{TriggerID: trigger.ID, FieldKey: ManualInputsField}
+		out = malformedInputs(out, subject, trigger.With[ManualInputsField], "")
+	}
+	return out
+}
+
+func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix string) []Diagnostic {
+	items, ok := value.([]any)
+	if !ok {
+		return out
+	}
+	named := map[string]bool{}
+	for _, item := range items {
+		fields, _ := item.(map[string]any)
+		key, _ := fields["k"].(string)
+		if strings.TrimSpace(key) == "" {
+			out = append(out, raise(CodeTriggerInputKeyMissing, subject, nil))
+			continue
+		}
+		path := prefix + key
+		if named[key] {
+			out = append(out, raise(CodeTriggerInputKeyDuplicate, subject, map[string]string{"name": path}))
+		}
+		named[key] = true
+		if declared, _ := fields["t"].(string); !declarableType(declared) {
+			out = append(out, raise(CodeTriggerInputTypeInvalid, subject, map[string]string{"name": path}))
+		}
+		out = malformedInputs(out, subject, fields["of"], path+".")
+	}
 	return out
 }
 

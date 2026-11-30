@@ -771,3 +771,95 @@ func TestLoopItemStaysItemForAListWithNoOf(t *testing.T) {
 	}
 	t.Fatal("the loop's own outputs are not in scope")
 }
+
+// manualInputs is a core.manual trigger's `with.inputs`, spelled as a document
+// decodes it: a list of mappings.
+func manualInputs(inputs ...any) map[string]any {
+	return map[string]any{ManualInputsField: inputs}
+}
+
+func coreManifest(t *testing.T, use string) Manifest {
+	t.Helper()
+	for _, manifest := range CoreManifests() {
+		if manifest.Use == use {
+			return manifest
+		}
+	}
+	t.Fatalf("no core manifest for %q", use)
+	return Manifest{}
+}
+
+// A core.manual trigger declares no outputs in its manifest; `triggers.<id>`
+// holds one member per input, typed by the input's `t` and nested by its `of`,
+// exactly as a core.map step's outputs come from its entries.
+func TestAManualTriggerPublishesWhatItsInputsDeclare(t *testing.T) {
+	doc := Definition{
+		Triggers: []Trigger{{ID: "by_hand", Use: ManualVerb, With: manualInputs(
+			map[string]any{"k": "name", "label": "Name", "t": "text"},
+			map[string]any{"k": "count", "label": "Count", "t": "number"},
+			map[string]any{"k": "customer", "label": "Customer", "t": "object", "of": []any{
+				map[string]any{"k": "email", "label": "Email", "t": "text"},
+			}},
+			map[string]any{"k": "tags", "label": "Tags", "t": "list", "of": []any{
+				map[string]any{"k": "slug", "label": "Slug", "t": "text"},
+			}},
+		)}},
+	}
+
+	scope := BoardScope(doc, RootBoard, CoreManifests(), nil)
+	for path, want := range map[string]expressions.ValueType{
+		"triggers.by_hand.name":           expressions.TypeText,
+		"triggers.by_hand.count":          expressions.TypeNumber,
+		"triggers.by_hand.customer":       expressions.TypeObject,
+		"triggers.by_hand.customer.email": expressions.TypeText,
+		"triggers.by_hand.tags":           expressions.TypeList,
+		"triggers.by_hand.tags.slug":      expressions.TypeText,
+	} {
+		node, found := TypeAtPath(scope, path)
+		if !found || node.Type != want {
+			t.Fatalf("expected %s to be %s, got %#v (found %v)", path, want, node, found)
+		}
+	}
+	if _, found := TypeAtPath(scope, "triggers.by_hand.missing"); found {
+		t.Fatal("an undeclared input must not be in scope")
+	}
+}
+
+// Both languages have to type a malformed list the same way while it is being
+// edited: the first of a repeated key wins, a `t` outside the declaration set
+// is unknown, and an entry with no name is not addressable at all.
+func TestAManualTriggersMalformedInputsTypeOneWay(t *testing.T) {
+	trigger := Trigger{ID: "by_hand", Use: ManualVerb, With: manualInputs(
+		map[string]any{"k": "dup", "label": "First", "t": "text"},
+		map[string]any{"k": "dup", "label": "Second", "t": "number"},
+		map[string]any{"k": "untyped", "label": "Untyped"},
+		map[string]any{"k": "element", "label": "Element", "t": "item"},
+		map[string]any{"label": "No name", "t": "text"},
+		map[string]any{"k": "  ", "label": "Blank", "t": "text"},
+		"nonsense",
+	)}
+
+	node := triggerOutputType(trigger, coreManifest(t, ManualVerb))
+	if len(node.Members) != 3 {
+		t.Fatalf("expected three addressable inputs, got %#v", node.Members)
+	}
+	if node.Members["dup"].Type != expressions.TypeText {
+		t.Fatalf("expected the first of a repeated key to win, got %#v", node.Members["dup"])
+	}
+	for _, key := range []string{"untyped", "element"} {
+		if node.Members[key].Type != expressions.TypeUnknown {
+			t.Fatalf("expected %s to be unknown, got %#v", key, node.Members[key])
+		}
+	}
+}
+
+// A manual trigger's inputs are declarations, not Templates: they hold nothing
+// to check, so the manifest's `map` field yields no Slot for them.
+func TestManualInputsYieldNoSlots(t *testing.T) {
+	step := Step{ID: "by_hand", Use: ManualVerb, With: manualInputs(
+		map[string]any{"k": "name", "label": "Name", "t": "text"},
+	)}
+	if slots := SlotsFor(step, coreManifest(t, ManualVerb)); len(slots) != 0 {
+		t.Fatalf("expected no slots, got %#v", slots)
+	}
+}

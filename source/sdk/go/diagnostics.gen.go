@@ -36,6 +36,9 @@ const (
 	CodeBlockIdDuplicate         DefinitionCode = "BLOCK_ID_DUPLICATE"
 	CodeDeclarationKeyDuplicate  DefinitionCode = "DECLARATION_KEY_DUPLICATE"
 	CodeStepIdDuplicate          DefinitionCode = "STEP_ID_DUPLICATE"
+	CodeTriggerInputKeyMissing   DefinitionCode = "TRIGGER_INPUT_KEY_MISSING"
+	CodeTriggerInputKeyDuplicate DefinitionCode = "TRIGGER_INPUT_KEY_DUPLICATE"
+	CodeTriggerInputTypeInvalid  DefinitionCode = "TRIGGER_INPUT_TYPE_INVALID"
 	CodeConnectionNotEstablished DefinitionCode = "CONNECTION_NOT_ESTABLISHED"
 	CodeConnectionUnknown        DefinitionCode = "CONNECTION_UNKNOWN"
 	CodeConnectionUnresolvable   DefinitionCode = "CONNECTION_UNRESOLVABLE"
@@ -73,6 +76,9 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeBlockIdDuplicate:         {Code: CodeBlockIdDuplicate, Blocks: BlocksPublish, Message: "More than one block is called \"{name}\"."},
 	CodeDeclarationKeyDuplicate:  {Code: CodeDeclarationKeyDuplicate, Blocks: BlocksPublish, Message: "More than one {side} of \"{block}\" is called \"{name}\"."},
 	CodeStepIdDuplicate:          {Code: CodeStepIdDuplicate, Blocks: BlocksPublish, Message: "More than one step on this board is called \"{name}\"."},
+	CodeTriggerInputKeyMissing:   {Code: CodeTriggerInputKeyMissing, Blocks: BlocksPublish, Message: "An input has no name, so nothing can read it."},
+	CodeTriggerInputKeyDuplicate: {Code: CodeTriggerInputKeyDuplicate, Blocks: BlocksPublish, Message: "More than one input is called \"{name}\"."},
+	CodeTriggerInputTypeInvalid:  {Code: CodeTriggerInputTypeInvalid, Blocks: BlocksPublish, Message: "Choose what kind of value \"{name}\" takes: text, number, boolean, datetime, object or list."},
 	CodeConnectionNotEstablished: {Code: CodeConnectionNotEstablished, Blocks: BlocksPublish, Message: "\"{name}\" is not connected yet. Connect it before publishing."},
 	CodeConnectionUnknown:        {Code: CodeConnectionUnknown, Blocks: BlocksEdit, Message: "\"{name}\" is not declared in this workflow."},
 	CodeConnectionUnresolvable:   {Code: CodeConnectionUnresolvable, Blocks: BlocksPublish, Message: "\"{name}\" no longer resolves. Reconnect it or pick another."},
