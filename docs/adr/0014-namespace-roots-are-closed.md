@@ -39,7 +39,7 @@ place.
 This is the whole rule, and it is why the verb roots are what they are rather than a longer list of
 vendors.
 
-- `core.*` — **Hatua ships it.** Not "it is control flow": `core.schedule`, `core.manual` and
+- `core.*` — **Hatua ships it.** Its Component Manifests ship with it too, in the SDKs (see below). Not "it is control flow": `core.schedule`, `core.manual` and
   `core.end` were never control flow, and describing the root by the subset one decision happened to
   add is how a rule acquires an exception it did not need. `data.map` becomes **`core.map`**, which
   costs the `data.` grouping and buys a root that means one thing.
@@ -51,6 +51,23 @@ vendors.
 The reader gains something the old spelling could not give: **where a verb comes from is visible
 without knowing the manifest set.** Under a flat namespace, `email.send` and `core.fork` look alike
 and behave differently, and telling them apart means already knowing which one Hatua ships.
+
+## The SDKs ship the `core.*` manifests
+
+The SDK, in Go and in TypeScript, carries the **Component Manifest** for every `core.*` verb: eight
+step verbs (`fork`, `repeat`, `for_each`, `try`, `end`, `map`, `set_var`, `return`) and two triggers
+(`manual`, `schedule`). They are written once, in `source/schemas/core-manifests.yaml`, and generated
+into both languages. A Host declares none of them. The validators add the SDK's entry for each core
+verb the Host's manifest set does not declare, and the set is exported as `CoreManifests()` in Go and
+`coreManifests` from `@hatua/schema`.
+
+The alternative is every Host copying ten manifests it did not write and cannot usefully change, and
+the two SDKs each holding a second opinion about what `core.for_each` takes. A root Hatua owns is a
+root whose contract Hatua owns.
+
+Today a Host's own `core.*` manifest is still accepted, and it wins over the SDK's entry for that
+verb. Refusing it is the direction, because a Host redefining a verb Hatua ships is the collision this
+decision exists to rule out, but nothing enforces it yet.
 
 ## Why the Host's verbs are prefixed too, which is the expensive half
 

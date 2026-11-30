@@ -9,7 +9,7 @@ export const manifest = z.strictObject({
    */
   kind: z.enum(['component', 'trigger']),
   /**
-   * The YAML verb a step or trigger writes. A Host's own verbs sit under `component.`, which is what leaves the Host's namespace below it entirely unconstrained: `component.email.send`, `component.block.render`. `core.` is Hatua's and `block.` names a Block declared in a Workflow Definition, so neither is a name a manifest may claim (ADR-0014).
+   * The YAML verb a step or trigger writes. A Host's own verbs sit under `component.`, which is what leaves the Host's namespace below it entirely unconstrained: `component.email.send`, `component.block.render`. `core.` is Hatua's, and its manifests come from the SDKs rather than from a Host (ADR-0014). `block.` names a Block declared in a Workflow Definition. Neither is a name a Host's manifest declares.
    */
   use: z.string().min(1),
   /**
@@ -159,7 +159,7 @@ export const metadataDescriptor = z.strictObject({
 export type MetadataDescriptor = z.infer<typeof metadataDescriptor>
 
 /**
- * The Host-supplied declaration of a step type. Hatua ships its own set and Hosts add business-specific ones; the format is identical and the only difference is who wrote the file.
+ * The declaration of a step or trigger type. The SDKs ship the manifests for every `core.` verb and a Host declares the business-specific ones under `component.`; the format is identical and the only difference is who wrote the file.
  * Adding a component is adding a manifest entry: the library card, the inspector form, the reference tree, the map chips, the validation and the YAML output all follow from it, with no screen-level code.
  * There is deliberately no connector manifest. Connections are established outside Hatua and arrive from a Host interface carrying their own type, which a `conn` field matches against via `conn_type`.
  * Accepts either a single manifest or a `components:` catalogue — one file per component suits authoring and diffing, a catalogue suits serving.
