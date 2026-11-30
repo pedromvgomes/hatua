@@ -1,4 +1,4 @@
-import type { Manifest, WorkflowDefinition } from '@hatua/schema'
+import { coreManifests, type Manifest, type WorkflowDefinition } from '@hatua/schema'
 import { type Diagnostic, raise } from './diagnostic'
 import { own, walkDocument } from './tree'
 
@@ -17,6 +17,24 @@ type ManifestIndex = ReadonlyMap<string, Manifest>
 /** Takes flat manifests. Catalogues are flattened at load time, not here. */
 export const indexManifests = (manifests: readonly Manifest[]): ManifestIndex =>
   new Map(manifests.map((m) => [m.use, m]))
+
+/**
+ * The index the validators read: the caller's manifests, then the schema's
+ * manifest for each core verb the caller does not declare. A caller's own
+ * `core.*` manifest wins over the schema's, so a Host that already declares one
+ * validates exactly as it does without the core set.
+ *
+ * The index handed in is returned as it is when it already declares every core
+ * verb. The core set is never written into it: what a caller lists — the
+ * Library, the Components tab — is its own manifests and nothing else.
+ */
+export const withCoreManifests = (manifests: ManifestIndex): ManifestIndex => {
+  const missing = coreManifests.filter((m) => !manifests.has(m.use))
+  if (missing.length === 0) return manifests
+  const out = new Map(manifests)
+  for (const m of missing) out.set(m.use, m)
+  return out
+}
 
 /**
  * What the Host says each established Connection is, keyed by the opaque `ref` a

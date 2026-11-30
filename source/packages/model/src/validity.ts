@@ -16,7 +16,12 @@ import type {
   WorkflowDefinition,
 } from '@hatua/schema'
 import { blockIdOf, blockOf, cyclicBlocks, RETURN_VERB } from './blocks'
-import { type ConnectionTypes, mismatchedConnections, unresolvedConnections } from './connections'
+import {
+  type ConnectionTypes,
+  mismatchedConnections,
+  unresolvedConnections,
+  withCoreManifests,
+} from './connections'
 import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
@@ -656,6 +661,10 @@ export interface Validity {
  * `StepRef` because a scope is a position in a tree, and a Trigger is upstream
  * of every position. Checking them against a scope invented here would be a
  * second answer to a question the model has not been asked yet.
+ *
+ * The manifests are read with the core set behind them, as `validateDefinition`
+ * reads them, so a `core.for_each`'s `item` and a `core.try`'s `error` are in
+ * scope whether or not the caller declares those verbs.
  */
 export function expressionRules(
   doc: WorkflowDefinition,
@@ -663,6 +672,7 @@ export function expressionRules(
   context: readonly ContextKey[] = [],
   functions: FunctionDeclarations = CORE_DECLARATIONS,
 ): Diagnostic[] {
+  manifests = withCoreManifests(manifests)
   const out: Diagnostic[] = []
   const catalogue = [...manifests.values()]
   // One memo for the whole document. A scope is positional, so every Step's
@@ -718,6 +728,12 @@ export function expressionRules(
 /**
  * Every rule family over every Board, filed by the subject each one names.
  *
+ * Manifests are read with the schema's manifest for every core verb the caller
+ * does not declare itself (`withCoreManifests`); a caller's own `core.*`
+ * manifest wins. A caller holding no manifests still gets every rule over core
+ * Steps and Triggers; for a Host verb it holds no manifest for, the rules that
+ * read a manifest report nothing rather than guessing.
+ *
  * `connectionTypes` is the one input that is not the document or a manifest. A
  * Connection stores an opaque `ref` and nothing more (ADR-0007), so its type
  * comes from the Host, asynchronously, and may never come at all — a Host that
@@ -736,6 +752,7 @@ export function validateDefinition(
   context: readonly ContextKey[] = [],
   connectionTypes?: ConnectionTypes,
 ): Validity {
+  manifests = withCoreManifests(manifests)
   const all = [
     ...unknownComponents(doc, manifests),
     ...missingRequiredFields(doc, manifests),

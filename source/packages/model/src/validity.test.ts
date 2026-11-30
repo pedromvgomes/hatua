@@ -1,7 +1,8 @@
-import type { Manifest, WorkflowDefinition } from '@hatua/schema'
+import { coreManifests, type Manifest, type WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { indexManifests } from './connections'
 import {
+  expressionRules,
   malformedContainers,
   missingRequiredFields,
   unknownComponents,
@@ -402,5 +403,159 @@ describe('validateDefinition', () => {
     expect(byTrigger.get('t1')?.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
     // And nothing is lost on the way: flattening `byStep` alone would drop both.
     expect(all).toHaveLength(2)
+  })
+})
+
+describe('the core verbs’ manifests', () => {
+  const CORE_VERBS = [
+    'core.fork',
+    'core.repeat',
+    'core.for_each',
+    'core.try',
+    'core.end',
+    'core.map',
+    'core.set_var',
+    'core.return',
+    'core.manual',
+    'core.schedule',
+  ]
+
+  it('declare exactly the ten core verbs, each once', () => {
+    const uses = coreManifests.map((m) => m.use)
+    expect(uses).toHaveLength(10)
+    expect(new Set(uses).size).toBe(uses.length)
+    expect([...uses].sort()).toEqual([...CORE_VERBS].sort())
+  })
+
+  /*
+   * Every core verb, reading the outputs the core manifests declare (`item`,
+   * `error`), so it validates only if the validator knows those verbs without a
+   * Host declaring them.
+   */
+  const everyCoreVerb = (): WorkflowDefinition => ({
+    id: 'wf',
+    name: 'Every core verb',
+    version: 1,
+    status: 'draft',
+    triggers: [
+      { id: 'by_hand', use: 'core.manual' },
+      { id: 'nightly', use: 'core.schedule', with: { cron: '0 7 * * 1-5' } },
+    ],
+    vars: [
+      { key: 'count', t: 'number', value: 0 },
+      { key: 'inbox', t: 'list', of: [{ k: 'subject', label: 'Subject', t: 'text' }], value: [] },
+    ],
+    blocks: [
+      {
+        id: 'archive',
+        outputs: [{ k: 'url', label: 'URL', t: 'text' }],
+        steps: [{ id: 'ret', use: 'core.return', with: { url: 'archive/latest' } }],
+      },
+    ],
+    steps: [
+      {
+        id: 'loop',
+        use: 'core.for_each',
+        with: { list: '{{ var.inbox }}' },
+        steps: [
+          { id: 'bump', use: 'core.set_var', with: { key: 'count', value: '{{ var.count + 1 }}' } },
+          {
+            id: 'shape',
+            use: 'core.map',
+            with: {
+              entries: [{ key: 'subject', value: '{{ steps.loop.item.subject }}', type: 'text' }],
+            },
+          },
+        ],
+      },
+      {
+        id: 'again',
+        use: 'core.repeat',
+        until: '{{ var.count > 3 }}',
+        steps: [
+          {
+            id: 'attempt',
+            use: 'core.try',
+            with: { attempts: 2 },
+            steps: [{ id: 'call', use: 'block.archive' }],
+            handler: [
+              {
+                id: 'why',
+                use: 'core.map',
+                with: {
+                  entries: [
+                    { key: 'reason', value: '{{ steps.attempt.error.message }}', type: 'text' },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'decide',
+        use: 'core.fork',
+        branches: [
+          { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
+          { label: 'Otherwise', steps: [] },
+        ],
+      },
+    ],
+  })
+
+  it('let a definition using every core verb validate with no Host manifests', () => {
+    expect(validateDefinition(everyCoreVerb(), new Map()).all).toEqual([])
+  })
+
+  it('put the core outputs in scope for the expression rules with no Host manifests', () => {
+    expect(expressionRules(everyCoreVerb(), new Map())).toEqual([])
+  })
+
+  // `core.schedule` requires `cron`, so the core set is read for its rules and
+  // not only for the names it makes known.
+  it('hold a core Trigger to its required fields with no Host manifests', () => {
+    const doc = everyCoreVerb()
+    const schedule = doc.triggers?.[1]
+    if (schedule) delete schedule.with
+    const { all } = validateDefinition(doc, new Map())
+    expect(all).toHaveLength(1)
+    expect(all[0]).toMatchObject({ code: 'FIELD_REQUIRED', triggerId: 'nightly', fieldKey: 'cron' })
+  })
+
+  it('give way to a Host’s own manifest under a core verb', () => {
+    // A Host core.for_each that names its field `over` and its output `entry`,
+    // where the core set names them `list` and `item`.
+    const host = indexManifests([
+      manifest({
+        use: 'core.for_each',
+        name: 'For each',
+        fields: [{ k: 'over', label: 'Over', kind: 'ref' }],
+        outputs: [{ k: 'entry', label: 'Entry', t: 'text' }],
+      }),
+    ])
+    const doc = workflow([
+      {
+        id: 'loop',
+        use: 'core.for_each',
+        steps: [
+          {
+            id: 'shape',
+            use: 'core.map',
+            with: { entries: [{ key: 'subject', value: '{{ steps.loop.entry }}', type: 'text' }] },
+          },
+        ],
+      },
+    ])
+
+    // The core set's manifest reports the empty `list` and the unknown `entry`.
+    expect(validateDefinition(doc, new Map()).all).not.toEqual([])
+    expect(validateDefinition(doc, host).all).toEqual([])
+    expect(expressionRules(doc, host)).toEqual([])
+  })
+
+  it('leave the caller’s index as the caller built it', () => {
+    const host = indexManifests([manifest({ use: 'component.email.send' })])
+    validateDefinition(everyCoreVerb(), host)
+    expect([...host.keys()]).toEqual(['component.email.send'])
   })
 })
