@@ -1,6 +1,13 @@
 import type { Slot, ValueType } from '@hatua/expressions'
-import type { Manifest, Step, Variable, WorkflowDefinition } from '@hatua/schema'
-import { isMappable, type MAPPABLE_FIELD_KINDS } from '@hatua/schema'
+import type {
+  Declaration,
+  Manifest,
+  Step,
+  Trigger,
+  Variable,
+  WorkflowDefinition,
+} from '@hatua/schema'
+import { declaration, isMappable, type MAPPABLE_FIELD_KINDS } from '@hatua/schema'
 import { blockIdOf, blockOf, callSlots, RETURN_VERB, returnSlots } from './blocks'
 import { type BoardId, own, variableOn } from './tree'
 
@@ -228,6 +235,82 @@ export function mapEntries(value: unknown): MapEntry[] {
       typeof (entry as MapEntry).type === 'string',
   )
 }
+
+/** The Trigger verb whose outputs come from its own configuration. */
+export const MANUAL_VERB = 'core.manual'
+
+/** The `core.manual` field whose value decides the Trigger's outputs. */
+export const MANUAL_INPUTS_FIELD = 'inputs'
+
+/**
+ * One of a `core.manual` Trigger's inputs, read as a declaration — `{k, label,
+ * t, of}`, the spelling a Block's params use.
+ *
+ * Not a `Declaration`: `t` is carried as written, valid or not, because a
+ * hand-edit is exactly what reaches here. `malformedTriggerInputs` reports a bad
+ * one and `manualInputsType` types it `unknown`.
+ */
+export interface ManualInput {
+  k: string
+  label: string
+  t: string
+  of: ManualInput[]
+}
+
+/**
+ * A `core.manual` Trigger's inputs, as declarations.
+ *
+ * Not `mapEntries`: the manifest declares `inputs` as a `map` field, but its
+ * entries are declarations rather than `{key, value, type}` Templates. They hold
+ * no value to check, so they yield no Slot, and `mapEntries` reads none of them.
+ * The Go SDK's `ManualInputs` is the same read.
+ *
+ * An entry that is not a mapping or has no non-blank `k` is dropped, at every
+ * level of `of`: nothing can address it.
+ */
+export const manualInputs = (trigger: Trigger): ManualInput[] =>
+  readInputs(own(trigger.with as Record<string, unknown> | undefined, MANUAL_INPUTS_FIELD))
+
+function readInputs(value: unknown): ManualInput[] {
+  if (!Array.isArray(value)) return []
+  const inputs: ManualInput[] = []
+  for (const item of value) {
+    const fields = asMapping(item)
+    const key = own(fields, 'k')
+    if (typeof key !== 'string' || key.trim() === '') continue
+    const label = own(fields, 'label')
+    const declared = own(fields, 't')
+    inputs.push({
+      k: key,
+      label: typeof label === 'string' ? label : '',
+      t: typeof declared === 'string' ? declared : '',
+      of: readInputs(own(fields, 'of')),
+    })
+  }
+  return inputs
+}
+
+/**
+ * A value as a YAML mapping, or undefined when it is not one.
+ *
+ * An array is refused along with every scalar, because a document decodes a
+ * sequence to one and Go's `map[string]any` assertion refuses it too.
+ */
+export const asMapping = (value: unknown): Record<string, unknown> | undefined =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+
+/**
+ * The types a declaration may name, read off the document schema's own
+ * declaration so the two cannot drift apart. `item` and `unknown` are outside
+ * it: neither is something a declaration can promise.
+ */
+const DECLARABLE_TYPES: ReadonlySet<string> = new Set(declaration.shape.t.options)
+
+/** Whether `t` is one a declaration may name. */
+export const declarableType = (t: unknown): t is Declaration['t'] =>
+  typeof t === 'string' && DECLARABLE_TYPES.has(t)
 
 /**
  * The Slots a Step's `with:` map resolves into, whichever kind of Step it is.

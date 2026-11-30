@@ -1,9 +1,14 @@
+import { validate } from '@hatua/expressions'
 import { coreManifests, type Manifest, type WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { indexManifests } from './connections'
+import { formatDefinitionMessage } from './diagnostic'
+import type { DefinitionCode } from './generated/diagnostics'
+import { scopeFor } from './scope'
 import {
   expressionRules,
   malformedContainers,
+  malformedTriggerInputs,
   missingRequiredFields,
   unknownComponents,
   validateDefinition,
@@ -557,5 +562,188 @@ describe('the core verbs’ manifests', () => {
     const host = indexManifests([manifest({ use: 'component.email.send' })])
     validateDefinition(everyCoreVerb(), host)
     expect([...host.keys()]).toEqual(['component.email.send'])
+  })
+})
+
+describe('a core.manual trigger’s inputs', () => {
+  type Input = Record<string, unknown> | string
+
+  /**
+   * A `core.manual` Trigger whose inputs a `core.map` and a `core.repeat` read,
+   * so every Template is typed by an input's declaration.
+   */
+  const readsManualInputs = (
+    entry: string,
+    entryType: string,
+    until: string,
+    inputs: Input[] = [
+      { k: 'name', label: 'Name', t: 'text' },
+      { k: 'count', label: 'Count', t: 'number' },
+      {
+        k: 'customer',
+        label: 'Customer',
+        t: 'object',
+        of: [{ k: 'email', label: 'Email', t: 'text' }],
+      },
+    ],
+  ): WorkflowDefinition => ({
+    id: 'wf',
+    name: 'Manual inputs',
+    version: 1,
+    status: 'draft',
+    triggers: [{ id: 'by_hand', use: 'core.manual', with: { inputs } }],
+    steps: [
+      {
+        id: 'shape',
+        use: 'core.map',
+        with: { entries: [{ key: 'out', value: entry, type: entryType }] },
+      },
+      { id: 'again', use: 'core.repeat', until, steps: [{ id: 'stop', use: 'core.end' }] },
+    ],
+  })
+
+  it('type-check downstream by their declarations', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.customer.email }}',
+      'text',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    expect(validateDefinition(doc, new Map()).all).toEqual([])
+  })
+
+  it('hold every read to the type the input declares', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.name }}',
+      'number',
+      '{{ triggers.by_hand.count }}',
+    )
+    expect(
+      validateDefinition(doc, new Map()).all.map(({ code, stepId, fieldKey }) => ({
+        code,
+        stepId,
+        fieldKey,
+      })),
+    ).toEqual([
+      { code: 'EXPR_TYPE_MISMATCH', stepId: 'shape', fieldKey: 'entries.out' },
+      { code: 'EXPR_TYPE_MISMATCH', stepId: 'again', fieldKey: 'until' },
+    ])
+  })
+
+  // An undeclared input reads exactly as an undeclared member of any Step's
+  // outputs does: the checker types it unknown, which warns rather than blocks.
+  // An undeclared Trigger is a reference to nothing, and blocks.
+  it('read an undeclared input as any undeclared member is read', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.count }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    const scope = scopeFor(doc, { board: null, id: 'again' }, coreManifests)
+    const check = (template: string) => validate(template, 'text', { scope, functions: new Map() })
+
+    const input = check('{{ triggers.by_hand.missing }}')
+    const output = check('{{ steps.shape.missing }}')
+    expect(input.map(({ code, severity }) => ({ code, severity }))).toEqual(
+      output.map(({ code, severity }) => ({ code, severity })),
+    )
+    expect(input.map((d) => d.code)).toEqual(['EXPR_TYPE_UNKNOWN'])
+
+    const unknownTrigger = readsManualInputs(
+      '{{ triggers.by_post.count }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    expect(
+      validateDefinition(unknownTrigger, new Map()).all.map(({ code, stepId }) => ({
+        code,
+        stepId,
+      })),
+    ).toEqual([{ code: 'EXPR_UNKNOWN_REFERENCE', stepId: 'shape' }])
+  })
+
+  // Every level of `of` is held to the same rules, each diagnostic names its
+  // input by its dotted path, and an entry with no name is reported once and
+  // not checked further.
+  it('report a malformed input list, level by level, in document order', () => {
+    const doc: WorkflowDefinition = {
+      id: 'wf',
+      name: 'Malformed inputs',
+      version: 1,
+      status: 'draft',
+      triggers: [
+        {
+          id: 'by_hand',
+          use: 'core.manual',
+          with: {
+            inputs: [
+              { k: 'a', label: 'A', t: 'text' },
+              { k: 'a', label: 'A again', t: 'number' },
+              { label: 'No name', t: 'bogus' },
+              { k: 'b', label: 'B' },
+              { k: 'c', label: 'C', t: 'item' },
+              {
+                k: 'd',
+                label: 'D',
+                t: 'object',
+                of: [
+                  { k: 'e', label: 'E', t: 'text' },
+                  { k: 'e', label: 'E again', t: '' },
+                ],
+              },
+              'nonsense',
+            ],
+          },
+        },
+      ],
+      steps: [],
+    }
+
+    const want: [DefinitionCode, string][] = [
+      ['TRIGGER_INPUT_KEY_DUPLICATE', 'a'],
+      ['TRIGGER_INPUT_KEY_MISSING', ''],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'b'],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'c'],
+      ['TRIGGER_INPUT_KEY_DUPLICATE', 'd.e'],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'd.e'],
+      ['TRIGGER_INPUT_KEY_MISSING', ''],
+    ]
+    const found = validateDefinition(doc, new Map())
+    expect(found.byTrigger.get('by_hand')).toHaveLength(want.length)
+    expect(found.all).toEqual(
+      want.map(([code, name]) => ({
+        code,
+        message: formatDefinitionMessage(code, { name }),
+        blocks: 'publish',
+        triggerId: 'by_hand',
+        fieldKey: 'inputs',
+      })),
+    )
+  })
+
+  it('report nothing when the inputs are not a list', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.count }}',
+      'number',
+      '{{ true }}',
+      'nonsense' as unknown as Input[],
+    )
+    expect(malformedTriggerInputs(doc)).toEqual([])
+  })
+
+  // An input with a bad type is reported once, by its own rule: it stays in
+  // scope typed unknown, so a Step reading it is not also told it names nothing.
+  it('report an input with a bad type once', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.raw }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+      [
+        { k: 'raw', label: 'Raw' },
+        { k: 'count', label: 'Count', t: 'number' },
+      ],
+    )
+    expect(
+      validateDefinition(doc, new Map()).all.map(({ code, triggerId }) => ({ code, triggerId })),
+    ).toEqual([{ code: 'TRIGGER_INPUT_TYPE_INVALID', triggerId: 'by_hand' }])
   })
 })

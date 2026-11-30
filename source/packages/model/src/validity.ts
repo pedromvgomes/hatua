@@ -25,9 +25,13 @@ import {
 import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
+  asMapping,
+  declarableType,
   FOR_EACH_LIST_FIELD,
   FOR_EACH_VERB,
   FORK_VERB,
+  MANUAL_INPUTS_FIELD,
+  MANUAL_VERB,
   repeatSlot,
   SET_VAR_VERB,
   slotsForStep,
@@ -562,6 +566,59 @@ export function blockRules(doc: WorkflowDefinition): Diagnostic[] {
 }
 
 /**
+ * A `core.manual` Trigger's inputs that cannot be read as declarations.
+ *
+ * Structural, for the reason `core.map`'s outputs are: the inputs ARE the
+ * Trigger's outputs, and `with:` is a loose map the document schema cannot hold
+ * to a declaration's shape. Every level of `of` is held to the same three rules,
+ * and each diagnostic names its input by the dotted path from the top level.
+ *
+ * An entry with no name is reported and nothing else about it is: there is no
+ * path to name it by, and `manualInputs` drops it. A named entry is checked for
+ * a repeated key and for its type independently, so one entry can carry both.
+ * The Go SDK's `MalformedTriggerInputs` raises the same sequence.
+ */
+export function malformedTriggerInputs(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  for (const trigger of doc.triggers ?? []) {
+    if (trigger.use !== MANUAL_VERB) continue
+    const subject: Partial<Diagnostic> = { triggerId: trigger.id, fieldKey: MANUAL_INPUTS_FIELD }
+    malformedInputs(
+      out,
+      subject,
+      own(trigger.with as Record<string, unknown> | undefined, MANUAL_INPUTS_FIELD),
+      '',
+    )
+  }
+  return out
+}
+
+function malformedInputs(
+  out: Diagnostic[],
+  subject: Partial<Diagnostic>,
+  value: unknown,
+  prefix: string,
+) {
+  if (!Array.isArray(value)) return
+  const named = new Set<string>()
+  for (const item of value) {
+    const fields = asMapping(item)
+    const key = own(fields, 'k')
+    if (typeof key !== 'string' || key.trim() === '') {
+      out.push(raise('TRIGGER_INPUT_KEY_MISSING', subject))
+      continue
+    }
+    const path = prefix + key
+    if (named.has(key)) out.push(raise('TRIGGER_INPUT_KEY_DUPLICATE', subject, { name: path }))
+    named.add(key)
+    if (!declarableType(own(fields, 't'))) {
+      out.push(raise('TRIGGER_INPUT_TYPE_INVALID', subject, { name: path }))
+    }
+    malformedInputs(out, subject, own(fields, 'of'), `${path}.`)
+  }
+}
+
+/**
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *
@@ -758,6 +815,7 @@ export function validateDefinition(
     ...missingRequiredFields(doc, manifests),
     ...malformedContainers(doc, manifests),
     ...blockRules(doc),
+    ...malformedTriggerInputs(doc),
     ...expressionRules(doc, manifests, context),
     ...unresolvedConnections(doc),
     ...mismatchedConnections(doc, manifests, connectionTypes),
