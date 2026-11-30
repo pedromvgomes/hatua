@@ -102,9 +102,12 @@ type Inputs struct {
 
 // ValidateDefinition runs every rule over every Board.
 //
-// Manifests are indexed by Use. A runner holding no manifests still gets the
-// structural and block rules; the two that read a manifest report nothing
-// rather than guessing.
+// Manifests are indexed by Use, with the SDK's manifest for every core verb the
+// caller does not declare itself (CoreManifests); a caller's own core.* manifest
+// wins. A runner holding no manifests still gets the structural and block rules
+// and every rule over core steps and triggers; for a Host verb it holds no
+// manifest for, the rules that read a manifest report nothing rather than
+// guessing.
 //
 // Inputs is variadic so a runner holding neither Run Context keys nor connection
 // types calls this unchanged. Absence narrows the pass and never stops it: a
@@ -112,10 +115,8 @@ type Inputs struct {
 // document, which is the whole difference between "we cannot check this" and "we
 // will not check anything". See ADR-0022.
 func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) Validity {
-	byUse := make(map[string]Manifest, len(manifests))
-	for _, manifest := range manifests {
-		byUse[manifest.Use] = manifest
-	}
+	manifests = withCoreManifests(manifests)
+	byUse := indexByUse(manifests)
 
 	var in Inputs
 	if len(inputs) > 0 {
@@ -740,11 +741,13 @@ func coreDeclarations() expressions.Registry {
 // too, and neither has a scope anyone has defined — ScopeFor takes a StepRef
 // because a scope is a position in a tree, and a trigger is upstream of every
 // position.
+//
+// The manifests are read with the SDK's core set behind them, as
+// ValidateDefinition reads them, so a core.for_each's `item` and a core.try's
+// `error` are in scope whether or not the caller declares those verbs.
 func ExpressionRules(doc Definition, manifests []Manifest, context []ContextKey) []Diagnostic {
-	byUse := make(map[string]Manifest, len(manifests))
-	for _, manifest := range manifests {
-		byUse[manifest.Use] = manifest
-	}
+	manifests = withCoreManifests(manifests)
+	byUse := indexByUse(manifests)
 	functions := coreDeclarations()
 
 	out := []Diagnostic{}
