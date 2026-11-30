@@ -1,5 +1,5 @@
 ---
-about: "The SDK validator raises COMPONENT_UNKNOWN for core verbs with no manifest, never validates variable values, and SlotsFor returns flat per-entry slots for map fields, so the runner supplies manifests for core verbs, resolves variables itself and rebuilds the keyed map"
+about: "The SDK validator never validates variable values and SlotsFor returns flat per-entry slots for map fields, so the runner resolves variables itself and rebuilds the keyed map"
 saw:
   - source/sdk/go/validity.go
   - source/sdk/go/slots.go
@@ -7,9 +7,9 @@ saw:
   - source/runner/scope.go
 ---
 - `ValidateDefinition` runs `UnknownComponents`, which reports COMPONENT_UNKNOWN for any `use` with no
-  manifest, `core.end` and trigger verbs included (validity.go, `UnknownComponents`). The SDK ships no
-  core manifests, so `runner.NewEngine` needs them in the manifest set a Host passes; the engine
-  tests declare their own inline (engine_test.go).
+  manifest. The SDK adds its own manifest for each `core.*` verb the caller does not declare
+  (core.go, `withCoreManifests`), so a runner need not declare them; the engine tests still declare
+  their own inline (engine_test.go) and a host's entry wins.
 - `ExpressionRules` checks Steps only (validity.go), so a variable's `value` template is never
   validated. `hatua.VariableSlot` (slots.go) is the typed Slot for it, and `Engine.Run` resolves
   variables through it in declaration order before any Step (engine.go, `seedValue`). A literal that
