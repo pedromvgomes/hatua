@@ -863,3 +863,24 @@ func TestManualInputsYieldNoSlots(t *testing.T) {
 		t.Fatalf("expected no slots, got %#v", slots)
 	}
 }
+
+// An input's members come from its `of` only when `of` declares something, so
+// a scalar input and an object input with an empty `of` carry no member set —
+// the same shape outputToType gives an output with no `of`.
+func TestAManualInputWithNoOfCarriesNoMembers(t *testing.T) {
+	trigger := Trigger{ID: "by_hand", Use: ManualVerb, With: manualInputs(
+		map[string]any{"k": "name", "label": "Name", "t": "text"},
+		map[string]any{"k": "blank", "label": "Blank", "t": "object", "of": []any{}},
+	)}
+
+	node := triggerOutputType(trigger, coreManifest(t, ManualVerb))
+	for _, key := range []string{"name", "blank"} {
+		member, found := node.Members[key]
+		if !found {
+			t.Fatalf("expected %s in %#v", key, node.Members)
+		}
+		if member.Members != nil {
+			t.Fatalf("expected %s to carry no members, got %#v", key, member.Members)
+		}
+	}
+}

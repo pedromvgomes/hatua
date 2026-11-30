@@ -1,6 +1,7 @@
 package hatua
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -75,5 +76,38 @@ func TestEditingTheReturnedCoreManifestsLeavesTheSharedSetAlone(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+// A copy is the generated set as it stands, down to which slices are nil: a
+// caller reading `Metadata == nil` or `len(Of) == 0` sees the same answer from
+// CoreManifests as the validator does from the shared set.
+func TestCoreManifestsCopyTheSharedSetExactly(t *testing.T) {
+	if handed := CoreManifests(); !reflect.DeepEqual(handed, coreManifests) {
+		t.Fatalf("expected the copy to equal the shared set, got %#v", handed)
+	}
+}
+
+func TestCopyManifestDetachesOptionsAndMetadata(t *testing.T) {
+	original := Manifest{
+		Use: "component.pick",
+		Fields: []Field{
+			{Kind: "select", K: "colour", Options: []FieldOption{{Value: "red", Label: "Red"}}},
+			{Kind: "text", K: "note"},
+		},
+		Metadata: []Descriptor{{K: "owner", Label: "Owner"}},
+	}
+
+	copied := copyManifest(original)
+	if !reflect.DeepEqual(copied, original) {
+		t.Fatalf("expected the copy to equal the original, got %#v", copied)
+	}
+	copied.Fields[0].Options[0].Value = "mutated"
+	copied.Metadata[0].K = "mutated"
+	if original.Fields[0].Options[0].Value != "red" {
+		t.Fatal("an edit to the copy's options reached the original")
+	}
+	if original.Metadata[0].K != "owner" {
+		t.Fatal("an edit to the copy's metadata reached the original")
 	}
 }

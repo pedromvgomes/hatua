@@ -516,6 +516,30 @@ describe('the core verbs’ manifests', () => {
     expect(expressionRules(everyCoreVerb(), new Map())).toEqual([])
   })
 
+  // A core.try's `attempts` is a number only because its core manifest says so,
+  // so this reports only when the expression rules read the core set's fields
+  // and not just the outputs a scope binds by verb.
+  it('type-check a core verb’s fields by the core manifest with no Host manifests', () => {
+    const doc: WorkflowDefinition = {
+      ...workflow([
+        {
+          id: 'attempt',
+          use: 'core.try',
+          with: { attempts: '{{ var.label }}' },
+          steps: [{ id: 'stop', use: 'core.end' }],
+        },
+      ]),
+      vars: [{ key: 'label', t: 'text', value: 'three' }],
+    }
+    expect(
+      expressionRules(doc, new Map()).map(({ code, stepId, fieldKey }) => ({
+        code,
+        stepId,
+        fieldKey,
+      })),
+    ).toEqual([{ code: 'EXPR_TYPE_MISMATCH', stepId: 'attempt', fieldKey: 'attempts' }])
+  })
+
   // `core.schedule` requires `cron`, so the core set is read for its rules and
   // not only for the names it makes known.
   it('hold a core Trigger to its required fields with no Host manifests', () => {
