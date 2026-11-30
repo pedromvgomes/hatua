@@ -1,0 +1,183 @@
+# yaml-language-server: $schema=./component-manifest.schema.yaml
+#
+# The Component Manifests for the verbs under `core.`, which no Host may declare
+# (ADR-0014). One source for both languages: tools/codegen validates this file
+# against component-manifest.schema.yaml and emits it into @hatua/schema
+# (`coreManifests`) and the Go SDK (sdk/go/core.gen.go).
+#
+# Everything a manifest names reaches an end user's screen — the library card,
+# the inspector form, the reference tree — so no name, blurb, label or hint
+# spends a word only somebody who has written code knows.
+#
+# No entry carries an icon. `icon` is a URL a Host serves, and Hatua serves
+# nothing; a manifest with no icon is drawn with a neutral placeholder.
+#
+# The schema has no `default` on a field. Where a field's absence means a value,
+# the hint says which and the placeholder shows it, and a runner reading the
+# field applies the same value.
+components:
+  # --- Control flow. Their children are positions in the document (`branches:`,
+  # `steps:`, `handler:`, `until:`), not fields, so none of them is here.
+
+  - kind: component
+    use: core.fork
+    name: Branch
+    group: Built-in
+    blurb: Take one path or several, on a condition.
+    fields: []
+    outputs: []
+
+  - kind: component
+    use: core.repeat
+    name: Repeat
+    group: Built-in
+    blurb: Run the steps inside it, then again until a condition is met.
+    fields: []
+    outputs: []
+
+  - kind: component
+    use: core.for_each
+    name: For each
+    group: Built-in
+    blurb: Run the steps inside it once per item in a list.
+    fields:
+      # `list`, and the name is load-bearing: `item` means "one element of
+      # whatever THIS key points at", so a reader looking under a different key
+      # resolves it to nothing and reports no type at all.
+      - k: list
+        label: List
+        kind: ref
+        req: true
+        hint: The list to walk through.
+    outputs:
+      # `t: item` rather than `object`. The shape is not in this file — it is one
+      # element of whatever `list` points at, read off the source output's `of:`.
+      - k: item
+        label: Item
+        t: item
+
+  - kind: component
+    use: core.try
+    name: Attempt
+    group: Built-in
+    blurb: Run the steps inside it, and do something else if they fail.
+    # The retry policy is ordinary fields: a count and a delay are numbers, and
+    # `number` is a mappable field kind. Its two regions, `steps:` and
+    # `handler:`, are positions in the document rather than fields.
+    fields:
+      - k: attempts
+        label: Attempts
+        kind: number
+        ph: "1"
+        hint: How many times to run these steps before falling back. Once, if left empty.
+      - k: backoff_ms
+        label: Wait between attempts
+        kind: number
+        ph: "0"
+        hint: Milliseconds to wait before trying again. No wait, if left empty.
+    outputs:
+      # The failure, read as `{{steps.<try id>.error}}` by the fallback's
+      # children and by nothing else. `type` is what a core.fork inside the
+      # fallback branches on, which is why error-type matching needs no matcher
+      # of its own. Every runner fills in this shape.
+      - k: error
+        label: Error
+        t: object
+        of:
+          - { k: message, label: Message, t: text }
+          - { k: type, label: Type, t: text }
+          - { k: step, label: Failed step, t: text }
+
+  - kind: component
+    use: core.end
+    name: End
+    group: Built-in
+    blurb: Stop the workflow here.
+    fields: []
+    outputs: []
+
+  # --- Data. Each takes its contract from the Board rather than from this file.
+
+  # Its `entries` field is the one place a manifest field's VALUE decides a
+  # step's outputs: each entry is `{key, value, type}`, and a downstream step
+  # reads `{{steps.<id>.<key>}}` typed by `type`. The field has to be declared,
+  # because the Slots a step resolves into are walked off its manifest's fields —
+  # without it, no entry's Template is ever checked. Its outputs are not declared,
+  # because they are whatever the user named.
+  - kind: component
+    use: core.map
+    name: Map values
+    group: Built-in
+    blurb: Name and shape values for the steps that follow.
+    fields:
+      - k: entries
+        label: Values
+        kind: map
+        hint: Each one is read by the steps that follow under the name you give it.
+    outputs: []
+
+  # A core.set_var's `key` names one of the Board's variables and its `value` is
+  # typed by that variable's declaration. Neither is a manifest field: no
+  # manifest knows which Board a step is on.
+  - kind: component
+    use: core.set_var
+    name: Set variable
+    group: Built-in
+    blurb: Change the value of a variable.
+    fields: []
+    outputs: []
+
+  # Its fields are the enclosing Block's `outputs:`, which no manifest can
+  # declare — the mirror of core.map, whose outputs no manifest can declare
+  # either.
+  - kind: component
+    use: core.return
+    name: Return
+    group: Built-in
+    blurb: Hand back this block's results and stop it.
+    fields: []
+    outputs: []
+
+  # --- Triggers. A trigger's outputs are the workflow's parameters.
+
+  # Its outputs are whatever `inputs` declares, so this manifest declares none:
+  # they are derived per workflow from the field's value. Each entry is a
+  # declaration, `{k, label, t, of}`, spelled as a Block's `params` are. `map` is
+  # the field kind whose value decides the outputs; `entry_types` is the
+  # declaration's `t`, which refuses `item` because an input is not the output
+  # of anything.
+  - kind: trigger
+    use: core.manual
+    name: Run manually
+    group: Built-in
+    blurb: Start the workflow by hand, with the values you fill in.
+    fields:
+      - k: inputs
+        label: Inputs
+        kind: map
+        entry_types: [text, number, boolean, datetime, list, object]
+        hint: What to ask for each time the workflow is started.
+    outputs: []
+
+  - kind: trigger
+    use: core.schedule
+    name: On a schedule
+    group: Built-in
+    blurb: Start the workflow at set times.
+    fields:
+      - k: cron
+        label: Schedule
+        kind: mono
+        req: true
+        ph: "0 7 * * 1-5"
+        hint: "Minute, hour, day of month, month and day of week — for example, 0 7 * * 1-5 runs at 7:00 on weekdays."
+      - k: timezone
+        label: Time zone
+        kind: text
+        ph: UTC
+        hint: The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.
+    outputs:
+      # The instant this run was scheduled for, in UTC whatever `timezone` says.
+      - k: at
+        label: Scheduled time
+        t: datetime

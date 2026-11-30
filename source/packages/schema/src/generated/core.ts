@@ -1,0 +1,191 @@
+// GENERATED — do not edit.
+// Source: schemas/core-manifests.yaml
+// Regenerate: pnpm codegen
+import type { Manifest } from './component'
+
+/**
+ * The manifests for the verbs under `core.`, which no Host may declare
+ * (ADR-0014). A Host serves its own manifests and the builder reads these
+ * beside them; the Go SDK carries the same set from the same source.
+ */
+export const coreManifests: readonly Manifest[] = [
+  {
+    kind: 'component',
+    use: 'core.fork',
+    name: 'Branch',
+    group: 'Built-in',
+    blurb: 'Take one path or several, on a condition.',
+    fields: [],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.repeat',
+    name: 'Repeat',
+    group: 'Built-in',
+    blurb: 'Run the steps inside it, then again until a condition is met.',
+    fields: [],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.for_each',
+    name: 'For each',
+    group: 'Built-in',
+    blurb: 'Run the steps inside it once per item in a list.',
+    fields: [
+      {
+        k: 'list',
+        label: 'List',
+        kind: 'ref',
+        req: true,
+        hint: 'The list to walk through.',
+      },
+    ],
+    outputs: [
+      {
+        k: 'item',
+        label: 'Item',
+        t: 'item',
+      },
+    ],
+  },
+  {
+    kind: 'component',
+    use: 'core.try',
+    name: 'Attempt',
+    group: 'Built-in',
+    blurb: 'Run the steps inside it, and do something else if they fail.',
+    fields: [
+      {
+        k: 'attempts',
+        label: 'Attempts',
+        kind: 'number',
+        ph: '1',
+        hint: 'How many times to run these steps before falling back. Once, if left empty.',
+      },
+      {
+        k: 'backoff_ms',
+        label: 'Wait between attempts',
+        kind: 'number',
+        ph: '0',
+        hint: 'Milliseconds to wait before trying again. No wait, if left empty.',
+      },
+    ],
+    outputs: [
+      {
+        k: 'error',
+        label: 'Error',
+        t: 'object',
+        of: [
+          {
+            k: 'message',
+            label: 'Message',
+            t: 'text',
+          },
+          {
+            k: 'type',
+            label: 'Type',
+            t: 'text',
+          },
+          {
+            k: 'step',
+            label: 'Failed step',
+            t: 'text',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    kind: 'component',
+    use: 'core.end',
+    name: 'End',
+    group: 'Built-in',
+    blurb: 'Stop the workflow here.',
+    fields: [],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.map',
+    name: 'Map values',
+    group: 'Built-in',
+    blurb: 'Name and shape values for the steps that follow.',
+    fields: [
+      {
+        k: 'entries',
+        label: 'Values',
+        kind: 'map',
+        hint: 'Each one is read by the steps that follow under the name you give it.',
+      },
+    ],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.set_var',
+    name: 'Set variable',
+    group: 'Built-in',
+    blurb: 'Change the value of a variable.',
+    fields: [],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.return',
+    name: 'Return',
+    group: 'Built-in',
+    blurb: "Hand back this block's results and stop it.",
+    fields: [],
+    outputs: [],
+  },
+  {
+    kind: 'trigger',
+    use: 'core.manual',
+    name: 'Run manually',
+    group: 'Built-in',
+    blurb: 'Start the workflow by hand, with the values you fill in.',
+    fields: [
+      {
+        k: 'inputs',
+        label: 'Inputs',
+        kind: 'map',
+        entry_types: ['text', 'number', 'boolean', 'datetime', 'list', 'object'],
+        hint: 'What to ask for each time the workflow is started.',
+      },
+    ],
+    outputs: [],
+  },
+  {
+    kind: 'trigger',
+    use: 'core.schedule',
+    name: 'On a schedule',
+    group: 'Built-in',
+    blurb: 'Start the workflow at set times.',
+    fields: [
+      {
+        k: 'cron',
+        label: 'Schedule',
+        kind: 'mono',
+        req: true,
+        ph: '0 7 * * 1-5',
+        hint: 'Minute, hour, day of month, month and day of week — for example, 0 7 * * 1-5 runs at 7:00 on weekdays.',
+      },
+      {
+        k: 'timezone',
+        label: 'Time zone',
+        kind: 'text',
+        ph: 'UTC',
+        hint: 'The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.',
+      },
+    ],
+    outputs: [
+      {
+        k: 'at',
+        label: 'Scheduled time',
+        t: 'datetime',
+      },
+    ],
+  },
+]
