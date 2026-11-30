@@ -39,10 +39,11 @@ place.
 This is the whole rule, and it is why the verb roots are what they are rather than a longer list of
 vendors.
 
-- `core.*` — **Hatua ships it.** Its Component Manifests ship with it too, in the SDKs (see below). Not "it is control flow": `core.schedule`, `core.manual` and
-  `core.end` were never control flow, and describing the root by the subset one decision happened to
-  add is how a rule acquires an exception it did not need. `data.map` becomes **`core.map`**, which
-  costs the `data.` grouping and buys a root that means one thing.
+- `core.*` — **Hatua ships it.** Its Component Manifests ship with it too, in the SDKs (see below).
+  Not "it is control flow": `core.schedule`, `core.manual` and `core.end` were never control flow,
+  and describing the root by the subset one decision happened to add is how a rule acquires an
+  exception it did not need. `data.map` becomes **`core.map`**, which costs the `data.` grouping and
+  buys a root that means one thing.
 - `block.*` — **this document declares it.** A **Block** is invoked as `use: block.<slug>`, resolved
   against `blocks:` rather than against the manifest set.
 - `component.*` — **the Host declares it.** `email.send` becomes `component.email.send`, and the
@@ -68,6 +69,10 @@ root whose contract Hatua owns.
 Today a Host's own `core.*` manifest is still accepted, and it wins over the SDK's entry for that
 verb. Refusing it is the direction, because a Host redefining a verb Hatua ships is the collision this
 decision exists to rule out, but nothing enforces it yet.
+
+Only the validators read the SDK's set. The builder's own lists — the Library, the Inspector, the
+reference tree — read a Host's manifests alone, so a core step or trigger the Host wants the builder
+to offer, and to draw fields and outputs for, is still one the Host declares.
 
 ## Why the Host's verbs are prefixed too, which is the expensive half
 
