@@ -1,0 +1,207 @@
+about: >-
+  The core verbs a definition can use with no manifests from the Host, as both
+  languages must report them.
+
+  Every `core.*` verb is the SDK's to describe, so a validator supplies the
+  core manifests itself for any verb the Host does not declare. This file
+  declares none: a scenario that needs a Host's own `core.*` manifest carries it
+  in its own `manifests:`, and that one wins over the SDK's.
+
+  A `core.manual` Trigger's outputs are not fixed. They are the inputs it
+  declares under `with.inputs`, so `{{ triggers.<id>.<k> }}` is typed by the
+  input's own `t`, and each malformed input is reported once, by its dotted
+  path, in document order.
+
+scenarios:
+  - name: every core step and both core triggers validate with no manifests from the Host
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: by_hand, use: core.manual }
+        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+      vars:
+        - { key: count, t: number, value: 0 }
+        - { key: inbox, t: list, of: [{ k: subject, label: Subject, t: text }], value: [] }
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: ret, use: core.return, with: { url: "archive/latest" } }
+      steps:
+        - id: loop
+          use: core.for_each
+          with: { list: "{{ var.inbox }}" }
+          steps:
+            - { id: bump, use: core.set_var, with: { key: count, value: "{{ var.count + 1 }}" } }
+            - id: shape
+              use: core.map
+              with:
+                entries:
+                  - { key: subject, value: "{{ steps.loop.item.subject }}", type: text }
+        - id: again
+          use: core.repeat
+          until: "{{ var.count > 3 }}"
+          steps:
+            - id: attempt
+              use: core.try
+              with: { attempts: 2 }
+              steps:
+                - { id: call, use: block.archive }
+              handler:
+                - id: why
+                  use: core.map
+                  with:
+                    entries:
+                      - { key: reason, value: "{{ steps.attempt.error.message }}", type: text }
+        - id: decide
+          use: core.fork
+          branches:
+            - label: Busy
+              when: "{{ var.count > 1 }}"
+              steps:
+                - { id: stop, use: core.end }
+            - { label: Otherwise, steps: [] }
+    expect: []
+
+  # ---- core.manual: inputs are the trigger's outputs ------------------------
+
+  - name: a manual trigger's inputs are read downstream by the type each declares
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - id: by_hand
+          use: core.manual
+          with:
+            inputs:
+              - { k: name, label: Name, t: text }
+              - { k: count, label: Count, t: number }
+              - k: customer
+                label: Customer
+                t: object
+                of: [{ k: email, label: Email, t: text }]
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: name, value: "{{ triggers.by_hand.name }}", type: text }
+              - { key: email, value: "{{ triggers.by_hand.customer.email }}", type: text }
+              - { key: big, value: "{{ triggers.by_hand.count > 1 }}", type: boolean }
+    expect: []
+
+  - name: a manual input read as a type it does not declare is a mismatch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - id: by_hand
+          use: core.manual
+          with:
+            inputs:
+              - { k: name, label: Name, t: text }
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ triggers.by_hand.name }}", type: number }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: shape, fieldKey: entries.out }
+
+  - name: a manual trigger's malformed inputs are each reported once, by path, in document order
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - id: by_hand
+          use: core.manual
+          with:
+            inputs:
+              - { k: a, label: A, t: text }
+              - { k: a, label: A again, t: number }
+              - { label: No name, t: bogus }
+              - { k: b, label: B }
+              - { k: c, label: C, t: item }
+              - k: d
+                label: D
+                t: object
+                of:
+                  - { k: e, label: E, t: text }
+                  - { k: e, label: E again, t: "" }
+              - nonsense
+      steps: []
+    expect:
+      - { code: TRIGGER_INPUT_KEY_DUPLICATE, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_KEY_MISSING, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_TYPE_INVALID, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_TYPE_INVALID, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_KEY_DUPLICATE, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_TYPE_INVALID, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+      - { code: TRIGGER_INPUT_KEY_MISSING, blocks: publish, triggerId: by_hand, fieldKey: inputs }
+
+  # ---- core.schedule --------------------------------------------------------
+
+  - name: a schedule with no cron is missing a required field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: nightly, use: core.schedule }
+      steps: []
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: nightly, fieldKey: cron }
+
+  - name: a schedule's firing time is read downstream as a datetime
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: fired, value: "{{ triggers.nightly.at }}", type: datetime }
+    expect: []
+
+  # ---- a Host's own manifest wins -------------------------------------------
+
+  - name: a Host's own manifest under a core verb is used in place of the SDK's
+    manifests:
+      - kind: component
+        use: core.for_each
+        name: For each
+        fields:
+          - { k: over, label: Over, kind: ref }
+        outputs:
+          - { k: entry, label: Entry, t: text }
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: loop
+          use: core.for_each
+          steps:
+            - id: shape
+              use: core.map
+              with:
+                entries:
+                  - { key: subject, value: "{{ steps.loop.entry }}", type: text }
+    expect: []
