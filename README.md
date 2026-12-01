@@ -55,7 +55,7 @@ override.
 | --- | --- |
 | [`CONTEXT.md`](./CONTEXT.md) | The domain language — what a Step, a Board, a Workflow Definition and a Workflow Execution each are, and the words to avoid. |
 | [`docs/adr/`](./docs/adr/) | The decisions that constrain the code, and the alternatives they ruled out. |
-| [`docs/release-notes/`](./docs/release-notes/) | What shipped in each npm version. |
+| [`docs/release-notes/`](./docs/release-notes/) | What shipped in each version. Merging a new notes file to `main` releases that version ([ADR-0032](./docs/adr/0032-a-release-is-the-merge-of-its-notes.md)). |
 
 ## Layout
 

@@ -22,7 +22,7 @@ npm.
 ```json
 {
   "name": "@hatua/new-thing",
-  "version": "0.1.0",
+  "version": "0.0.0",
   "license": "MIT",
   "repository": {
     "type": "git",
