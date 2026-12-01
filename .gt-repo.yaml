@@ -43,10 +43,10 @@ dependabot:
   - ecosystem: gomod
     directory: /source/runner
     note: |
-      The Go runner module. It requires a released hatua.dev/go rather than
-      the SDK beside it, so this entry is what moves it onto each new SDK
-      release as well as its other dependencies. go.work joins it to the SDK
-      for local builds; Dependabot reads this go.mod alone.
+      The Go runner module. It replaces hatua.dev/go with the SDK beside it
+      (ADR-0033), so this entry is for its other dependencies: a bump of the
+      hatua.dev/go requirement changes no build, and a runner release sets
+      that requirement on its release commit.
 pipeline:
   ci:
     stages:
