@@ -1,0 +1,91 @@
+package hatua
+
+// The verbs under core. that are not already named beside the structural rules
+// that read them (ReturnVerb, ForkVerb, ForEachVerb, RepeatVerb, SetVarVerb,
+// TryVerb in definition.go; MappingVerb in slots.go). Every core verb has a
+// constant, so a caller never spells one as a literal.
+//
+// EndVerb stops the workflow. ManualVerb and ScheduleVerb are Trigger verbs:
+// a run started by hand, and a run started on a cron schedule.
+const (
+	EndVerb      = "core.end"
+	ManualVerb   = "core.manual"
+	ScheduleVerb = "core.schedule"
+)
+
+// CoreManifests returns the manifest for every verb under core., in a fresh
+// copy on every call. The Fields, Outputs and Metadata slices are copied with
+// it: a caller editing what it was handed would otherwise edit the set every
+// other caller and the validator read.
+func CoreManifests() []Manifest {
+	out := make([]Manifest, len(coreManifests))
+	for i, manifest := range coreManifests {
+		out[i] = copyManifest(manifest)
+	}
+	return out
+}
+
+func copyManifest(m Manifest) Manifest {
+	if m.Fields != nil {
+		fields := make([]Field, len(m.Fields))
+		for i, field := range m.Fields {
+			if field.Options != nil {
+				field.Options = append([]FieldOption{}, field.Options...)
+			}
+			if field.EntryTypes != nil {
+				field.EntryTypes = append([]string{}, field.EntryTypes...)
+			}
+			fields[i] = field
+		}
+		m.Fields = fields
+	}
+	m.Outputs = copyOutputs(m.Outputs)
+	if m.Metadata != nil {
+		m.Metadata = append([]Descriptor{}, m.Metadata...)
+	}
+	return m
+}
+
+func copyOutputs(outputs []Output) []Output {
+	if outputs == nil {
+		return nil
+	}
+	out := make([]Output, len(outputs))
+	for i, output := range outputs {
+		output.Of = copyOutputs(output.Of)
+		out[i] = output
+	}
+	return out
+}
+
+// withCoreManifests is the catalogue the validator reads: the Host's manifests,
+// then the SDK's manifest for each core verb the Host does not declare. A Host
+// manifest under a core verb wins over the SDK's, so a Host that already
+// declares one validates exactly as it does without the SDK's set.
+//
+// The SDK's entries are appended uncopied. Nothing in the validator writes to a
+// manifest, and the result never leaves the package.
+func withCoreManifests(manifests []Manifest) []Manifest {
+	declared := make(map[string]bool, len(manifests))
+	for _, manifest := range manifests {
+		declared[manifest.Use] = true
+	}
+	out := make([]Manifest, 0, len(manifests)+len(coreManifests))
+	out = append(out, manifests...)
+	for _, manifest := range coreManifests {
+		if !declared[manifest.Use] {
+			out = append(out, manifest)
+		}
+	}
+	return out
+}
+
+// indexByUse keys manifests by Use. A later manifest under the same Use
+// replaces an earlier one.
+func indexByUse(manifests []Manifest) map[string]Manifest {
+	byUse := make(map[string]Manifest, len(manifests))
+	for _, manifest := range manifests {
+		byUse[manifest.Use] = manifest
+	}
+	return byUse
+}

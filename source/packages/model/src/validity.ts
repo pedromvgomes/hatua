@@ -16,13 +16,22 @@ import type {
   WorkflowDefinition,
 } from '@hatua/schema'
 import { blockIdOf, blockOf, cyclicBlocks, RETURN_VERB } from './blocks'
-import { type ConnectionTypes, mismatchedConnections, unresolvedConnections } from './connections'
+import {
+  type ConnectionTypes,
+  mismatchedConnections,
+  unresolvedConnections,
+  withCoreManifests,
+} from './connections'
 import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
+  asMapping,
+  declarableType,
   FOR_EACH_LIST_FIELD,
   FOR_EACH_VERB,
   FORK_VERB,
+  MANUAL_INPUTS_FIELD,
+  MANUAL_VERB,
   repeatSlot,
   SET_VAR_VERB,
   slotsForStep,
@@ -557,6 +566,59 @@ export function blockRules(doc: WorkflowDefinition): Diagnostic[] {
 }
 
 /**
+ * A `core.manual` Trigger's inputs that cannot be read as declarations.
+ *
+ * Structural, for the reason `core.map`'s outputs are: the inputs ARE the
+ * Trigger's outputs, and `with:` is a loose map the document schema cannot hold
+ * to a declaration's shape. Every level of `of` is held to the same three rules,
+ * and each diagnostic names its input by the dotted path from the top level.
+ *
+ * An entry with no name is reported and nothing else about it is: there is no
+ * path to name it by, and `manualInputs` drops it. A named entry is checked for
+ * a repeated key and for its type independently, so one entry can carry both.
+ * The Go SDK's `MalformedTriggerInputs` raises the same sequence.
+ */
+export function malformedTriggerInputs(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  for (const trigger of doc.triggers ?? []) {
+    if (trigger.use !== MANUAL_VERB) continue
+    const subject: Partial<Diagnostic> = { triggerId: trigger.id, fieldKey: MANUAL_INPUTS_FIELD }
+    malformedInputs(
+      out,
+      subject,
+      own(trigger.with as Record<string, unknown> | undefined, MANUAL_INPUTS_FIELD),
+      '',
+    )
+  }
+  return out
+}
+
+function malformedInputs(
+  out: Diagnostic[],
+  subject: Partial<Diagnostic>,
+  value: unknown,
+  prefix: string,
+) {
+  if (!Array.isArray(value)) return
+  const named = new Set<string>()
+  for (const item of value) {
+    const fields = asMapping(item)
+    const key = own(fields, 'k')
+    if (typeof key !== 'string' || key.trim() === '') {
+      out.push(raise('TRIGGER_INPUT_KEY_MISSING', subject))
+      continue
+    }
+    const path = prefix + key
+    if (named.has(key)) out.push(raise('TRIGGER_INPUT_KEY_DUPLICATE', subject, { name: path }))
+    named.add(key)
+    if (!declarableType(own(fields, 't'))) {
+      out.push(raise('TRIGGER_INPUT_TYPE_INVALID', subject, { name: path }))
+    }
+    malformedInputs(out, subject, own(fields, 'of'), `${path}.`)
+  }
+}
+
+/**
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *
@@ -656,6 +718,10 @@ export interface Validity {
  * `StepRef` because a scope is a position in a tree, and a Trigger is upstream
  * of every position. Checking them against a scope invented here would be a
  * second answer to a question the model has not been asked yet.
+ *
+ * The manifests are read with the core set behind them, as `validateDefinition`
+ * reads them, so a `core.for_each`'s `item` and a `core.try`'s `error` are in
+ * scope whether or not the caller declares those verbs.
  */
 export function expressionRules(
   doc: WorkflowDefinition,
@@ -663,6 +729,7 @@ export function expressionRules(
   context: readonly ContextKey[] = [],
   functions: FunctionDeclarations = CORE_DECLARATIONS,
 ): Diagnostic[] {
+  manifests = withCoreManifests(manifests)
   const out: Diagnostic[] = []
   const catalogue = [...manifests.values()]
   // One memo for the whole document. A scope is positional, so every Step's
@@ -718,6 +785,12 @@ export function expressionRules(
 /**
  * Every rule family over every Board, filed by the subject each one names.
  *
+ * Manifests are read with the schema's manifest for every core verb the caller
+ * does not declare itself (`withCoreManifests`); a caller's own `core.*`
+ * manifest wins. A caller holding no manifests still gets every rule over core
+ * Steps and Triggers; for a Host verb it holds no manifest for, the rules that
+ * read a manifest report nothing rather than guessing.
+ *
  * `connectionTypes` is the one input that is not the document or a manifest. A
  * Connection stores an opaque `ref` and nothing more (ADR-0007), so its type
  * comes from the Host, asynchronously, and may never come at all — a Host that
@@ -736,11 +809,13 @@ export function validateDefinition(
   context: readonly ContextKey[] = [],
   connectionTypes?: ConnectionTypes,
 ): Validity {
+  manifests = withCoreManifests(manifests)
   const all = [
     ...unknownComponents(doc, manifests),
     ...missingRequiredFields(doc, manifests),
     ...malformedContainers(doc, manifests),
     ...blockRules(doc),
+    ...malformedTriggerInputs(doc),
     ...expressionRules(doc, manifests, context),
     ...unresolvedConnections(doc),
     ...mismatchedConnections(doc, manifests, connectionTypes),

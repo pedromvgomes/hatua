@@ -1,4 +1,4 @@
-import type { Manifest } from '@hatua/schema'
+import { type Manifest, manifestsIn } from '@hatua/schema'
 import { describe, expect, it, vi } from 'vitest'
 import { type ConnectionStore, createConnectionStore } from './connections'
 import { createEditingStore, type EditingStore, PublishBlocked } from './editing'
@@ -249,6 +249,30 @@ describe('the answer', () => {
 
     expect(state.ready).toBe(true)
     expect(state.all.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN', 'COMPONENT_UNKNOWN'])
+  })
+
+  /*
+   * The core verbs are known whether or not the Host lists them, and held to
+   * the core manifests' rules — while the catalogue a reader lists stays the
+   * Host's own manifests and nothing else.
+   */
+  it('checks core verbs the Host declares no manifest for, without adding them to the catalogue', async () => {
+    const core = `id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: nightly\n    use: core.schedule\nvars:\n  - key: inbox\n    t: list\n    value: []\nsteps:\n  - id: loop\n    use: core.for_each\n    with:\n      list: "{{ var.inbox }}"\n    steps:\n      - id: stop\n        use: core.end\n`
+    const { validation, catalogue } = await opened(core)
+    const state = validation.getSnapshot()
+
+    expect(state.ready).toBe(true)
+    expect(state.byStep.size).toBe(0)
+    expect(state.all).toHaveLength(1)
+    expect(state.all[0]).toMatchObject({
+      code: 'FIELD_REQUIRED',
+      triggerId: 'nightly',
+      fieldKey: 'cron',
+    })
+    const listed = catalogue.getSnapshot()
+    expect(listed.status === 'ready' && manifestsIn(listed.manifests).map((m) => m.use)).toEqual([
+      'component.email.send',
+    ])
   })
 })
 

@@ -5,7 +5,9 @@
   "type": "module",
   "description": "Generates zod and Go from the YAML JSON Schema in schemas/",
   "scripts": {
-    "generate": "node src/index.js"
+    "generate": "node src/index.js",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage --coverage.reporter=text-summary --coverage.reporter=json-summary --coverage.reporter=lcovonly"
   },
   "dependencies": {
     "yaml": "^2.9.1"

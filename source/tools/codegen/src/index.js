@@ -2,6 +2,7 @@
 /** biome-ignore-all lint/correctness/noNodejsModules: Node-side tooling, never bundled for a browser — the built-ins are the point. */
 /**
  * schemas/*.schema.yaml -> packages/schema/src/generated/*.ts
+ * schemas/core-manifests.yaml -> packages/schema/src/generated/core.ts, sdk/go/core.gen.go
  *
  * Go generation is scaffolded but not wired: sdk/go currently hand-writes its
  * structs against the same schemas and is kept honest by conformance/. The
@@ -12,6 +13,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parse } from 'yaml'
+import { coreManifestsToGo, coreManifestsToTs, readCoreManifests } from './core-manifests.js'
 import {
   definitionDiagnosticsToGo,
   definitionDiagnosticsToTs,
@@ -44,11 +46,20 @@ for (const { file, out } of FILES) {
   console.log(`  ✓ ${out}  (${code.split('\n').length} lines)`)
 }
 
+// The core manifests are data rather than a schema, but they ship from the same
+// package: the `Manifest` type they are checked against lives beside them.
+const core = readCoreManifests(SCHEMAS)
+fs.writeFileSync(path.join(OUT, 'core.ts'), coreManifestsToTs(core), 'utf8')
+fs.writeFileSync(path.join(GO_OUT, 'core.gen.go'), coreManifestsToGo(core), 'utf8')
+console.log(`  ✓ core.ts  (${core.length} manifests, both languages)`)
+
+const BARREL = [...FILES, { file: 'core-manifests.yaml', out: 'core.ts' }]
+
 // Two schemas naming the same `$def` collide in the barrel below, and the
 // resulting error names the barrel rather than either schema. Catching it here
 // says which two files disagree and about what.
 const exported = new Map()
-for (const { file, out } of FILES) {
+for (const { file, out } of BARREL) {
   const source = fs.readFileSync(path.join(OUT, out), 'utf8')
   for (const [, name] of source.matchAll(/^export const (\w+)/gm)) {
     const owner = exported.get(name)
@@ -60,7 +71,7 @@ for (const { file, out } of FILES) {
 const index = [
   '// GENERATED — do not edit.',
   '// Regenerate: pnpm codegen',
-  ...FILES.map(({ out }) => `export * from './${out.replace(/\.ts$/, '')}'`),
+  ...BARREL.map(({ out }) => `export * from './${out.replace(/\.ts$/, '')}'`),
   '',
 ].join('\n')
 fs.writeFileSync(path.join(OUT, 'index.ts'), index, 'utf8')
@@ -85,7 +96,11 @@ fs.writeFileSync(
 // so a missing binary is a note rather than a half-written tree.
 let formatted = true
 try {
-  execFileSync('gofmt', ['-w', path.join(GO_OUT, 'diagnostics.gen.go')], { stdio: 'pipe' })
+  execFileSync(
+    'gofmt',
+    ['-w', path.join(GO_OUT, 'diagnostics.gen.go'), path.join(GO_OUT, 'core.gen.go')],
+    { stdio: 'pipe' },
+  )
 } catch {
   formatted = false
 }

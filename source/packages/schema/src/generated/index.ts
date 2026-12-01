@@ -3,6 +3,7 @@
 
 export * from './component'
 export * from './context'
+export * from './core'
 export * from './definition'
 export * from './execution'
 export * from './function'

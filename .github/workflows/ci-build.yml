@@ -40,19 +40,37 @@ jobs:
       # into services, and so on) — see biome.json overrides.
       - run: pnpm biome ci .
 
-      # The zod in packages/schema is generated from schemas/*.schema.yaml.
-      # Regenerate and fail on any diff, so a stale committed artefact — which
-      # would silently disagree with the Go SDK — cannot merge.
+      # Codegen runs gofmt over the Go it writes, and on a machine with no Go
+      # toolchain skips that with a note. Without this step the drift check
+      # below compares the emitters' raw output against files a developer
+      # committed after gofmt ran, and any formatting the emitters get wrong
+      # fails here as staleness rather than as what it is.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: source/sdk/go/go.mod
+          cache-dependency-path: source/sdk/go/go.sum
+
+      # Every artefact `pnpm codegen` writes: the zod and the core manifests in
+      # packages/schema, the document diagnostics in packages/model, and both of
+      # their Go halves in sdk/go. Regenerate and fail on any diff, so a stale
+      # committed artefact — which would silently disagree with the other
+      # language — cannot merge.
       - name: Codegen is reproducible
         run: |
           pnpm codegen
+          generated=(
+            packages/schema/src/generated
+            packages/model/src/generated
+            sdk/go/core.gen.go
+            sdk/go/diagnostics.gen.go
+          )
           # `git status --porcelain`, not `git diff`: diff ignores untracked
           # files, so a newly generated file would pass this check vacuously.
-          changed="$(git status --porcelain -- packages/schema/src/generated)"
+          changed="$(git status --porcelain -- "${generated[@]}")"
           if [ -n "$changed" ]; then
             echo "::error::generated code is stale — run 'pnpm codegen' and commit"
             echo "$changed"
-            git diff -- packages/schema/src/generated
+            git diff -- "${generated[@]}"
             exit 1
           fi
 

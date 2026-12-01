@@ -33,8 +33,9 @@ supplies the walk and nothing else: the code behind a **Component** or a **Funct
 _Avoid_: engine, executor, interpreter, scheduler
 
 **Component Manifest**:
-The **Host**-supplied declaration of a step type available to a **Workflow Definition** — its
-identity and its typed input and output contract. Hatua treats these as given and never invents them.
+The declaration of a step or trigger type available to a **Workflow Definition** — its identity and
+its typed input and output contract. The SDKs ship the manifests for every `core.` verb; a **Host**
+declares the rest, under `component.`. Hatua never invents a **Host**'s.
 _Avoid_: node type, block, plugin, component spec
 
 **Canvas Mode**:
@@ -333,7 +334,9 @@ _Avoid_: view mode, read-only mode as a thing the user turns on, checkout
 **Trigger**:
 What starts a workflow. A **Trigger** is *not* a **Step** — it lives in its own section of the
 **Workflow Definition**, and its declared outputs are the workflow's parameter contract. A workflow
-may declare several, addressed by name.
+may declare several, addressed by name. The two kinds, `core.manual` and `core.schedule`, are
+declared by the SDKs like every `core.` verb; a manual **Trigger**'s outputs are the inputs the
+workflow declares for it (ADR-0031).
 _Avoid_: start node, entry point, event, hook
 
 **Connection**:

@@ -225,6 +225,47 @@ codes:
       Two on ONE board make `{{steps.ret}}` name two things, which is the one
       case a Board cannot disambiguate.
 
+  # ---- triggers -------------------------------------------------------------
+  #
+  # A `core.manual` trigger's `with.inputs` is a list of declarations, `{k, label,
+  # t, of}`, and its outputs are derived from that list the way a `core.map`'s
+  # are derived from its entries. `with:` is a loose map in the document schema,
+  # so nothing refuses a malformed input before these do. Each rule applies at
+  # every level of `of:`, and `{name}` is the input's path from the top level,
+  # dotted: `customer.email`.
+
+  - code: TRIGGER_INPUT_KEY_MISSING
+    blocks: publish
+    message: "An input has no name, so nothing can read it."
+    summary: >-
+      An entry of `inputs` (or of an input's `of:`) that is not a mapping, or
+      whose `k` is absent, not a string, or blank. Nothing addresses it, so it is
+      left out of the trigger's outputs and the rest of the entry is not checked.
+
+      Publish-blocking rather than edit-blocking: an input a second after it is
+      added has no name yet.
+
+  - code: TRIGGER_INPUT_KEY_DUPLICATE
+    blocks: publish
+    message: 'More than one input is called "{name}".'
+    summary: >-
+      The DECLARATION_KEY_DUPLICATE argument applied to a trigger's inputs:
+      `{{triggers.<id>.<k>}}` would name two things. Reported on the second and
+      every later entry under a key; the first is the one the trigger's outputs
+      carry, as a call's outputs carry the first of a repeated output key.
+
+  - code: TRIGGER_INPUT_TYPE_INVALID
+    blocks: publish
+    message: 'Choose what kind of value "{name}" takes: text, number, boolean, datetime, object or list.'
+    summary: >-
+      A named input whose `t` is absent, not a string, or not one of the six
+      types a declaration may name. `item` is outside the set for the reason it
+      is outside a block parameter's: an input is not the output of anything.
+
+      The input stays in the trigger's outputs, typed `unknown`, so a step
+      reading it is not also told the reference names nothing — one gap is
+      reported once.
+
   # ---- connections ----------------------------------------------------------
   #
   # The only family whose answer is not in the document. A connection stores an

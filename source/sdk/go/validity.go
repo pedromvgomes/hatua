@@ -102,9 +102,12 @@ type Inputs struct {
 
 // ValidateDefinition runs every rule over every Board.
 //
-// Manifests are indexed by Use. A runner holding no manifests still gets the
-// structural and block rules; the two that read a manifest report nothing
-// rather than guessing.
+// Manifests are indexed by Use, with the SDK's manifest for every core verb the
+// caller does not declare itself (CoreManifests); a caller's own core.* manifest
+// wins. A runner holding no manifests still gets the structural and block rules
+// and every rule over core steps and triggers; for a Host verb it holds no
+// manifest for, the rules that read a manifest report nothing rather than
+// guessing.
 //
 // Inputs is variadic so a runner holding neither Run Context keys nor connection
 // types calls this unchanged. Absence narrows the pass and never stops it: a
@@ -112,10 +115,8 @@ type Inputs struct {
 // document, which is the whole difference between "we cannot check this" and "we
 // will not check anything". See ADR-0022.
 func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) Validity {
-	byUse := make(map[string]Manifest, len(manifests))
-	for _, manifest := range manifests {
-		byUse[manifest.Use] = manifest
-	}
+	manifests = withCoreManifests(manifests)
+	byUse := indexByUse(manifests)
 
 	var in Inputs
 	if len(inputs) > 0 {
@@ -127,6 +128,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, MissingRequiredFields(doc, byUse)...)
 	all = append(all, MalformedContainers(doc, manifests)...)
 	all = append(all, BlockRules(doc)...)
+	all = append(all, MalformedTriggerInputs(doc)...)
 	all = append(all, ExpressionRules(doc, manifests, in.Context)...)
 	all = append(all, UnresolvedConnections(doc)...)
 	all = append(all, MismatchedConnections(doc, byUse, in.Connections)...)
@@ -703,6 +705,55 @@ func BlockRules(doc Definition) []Diagnostic {
 	return out
 }
 
+// MalformedTriggerInputs reports a core.manual trigger's inputs that cannot be
+// read as declarations.
+//
+// Structural, for the reason core.map's outputs are: the inputs ARE the
+// trigger's outputs, and `with:` is a loose map the document schema cannot hold
+// to a declaration's shape. Every level of `of` is held to the same three rules,
+// and each diagnostic names its input by the dotted path from the top level.
+//
+// An entry with no name is reported and nothing else about it is: there is no
+// path to name it by, and ManualInputs drops it. A named entry is checked for a
+// repeated key and for its type independently, so one entry can carry both.
+func MalformedTriggerInputs(doc Definition) []Diagnostic {
+	out := []Diagnostic{}
+	for _, trigger := range doc.Triggers {
+		if trigger.Use != ManualVerb {
+			continue
+		}
+		subject := Diagnostic{TriggerID: trigger.ID, FieldKey: ManualInputsField}
+		out = malformedInputs(out, subject, trigger.With[ManualInputsField], "")
+	}
+	return out
+}
+
+func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix string) []Diagnostic {
+	items, ok := value.([]any)
+	if !ok {
+		return out
+	}
+	named := map[string]bool{}
+	for _, item := range items {
+		fields, _ := item.(map[string]any)
+		key, _ := fields["k"].(string)
+		if strings.TrimSpace(key) == "" {
+			out = append(out, raise(CodeTriggerInputKeyMissing, subject, nil))
+			continue
+		}
+		path := prefix + key
+		if named[key] {
+			out = append(out, raise(CodeTriggerInputKeyDuplicate, subject, map[string]string{"name": path}))
+		}
+		named[key] = true
+		if declared, _ := fields["t"].(string); !declarableType(declared) {
+			out = append(out, raise(CodeTriggerInputTypeInvalid, subject, map[string]string{"name": path}))
+		}
+		out = malformedInputs(out, subject, fields["of"], path+".")
+	}
+	return out
+}
+
 // coreDeclarations is Hatua's own functions, as declarations without
 // implementations.
 //
@@ -740,11 +791,13 @@ func coreDeclarations() expressions.Registry {
 // too, and neither has a scope anyone has defined — ScopeFor takes a StepRef
 // because a scope is a position in a tree, and a trigger is upstream of every
 // position.
+//
+// The manifests are read with the SDK's core set behind them, as
+// ValidateDefinition reads them, so a core.for_each's `item` and a core.try's
+// `error` are in scope whether or not the caller declares those verbs.
 func ExpressionRules(doc Definition, manifests []Manifest, context []ContextKey) []Diagnostic {
-	byUse := make(map[string]Manifest, len(manifests))
-	for _, manifest := range manifests {
-		byUse[manifest.Use] = manifest
-	}
+	manifests = withCoreManifests(manifests)
+	byUse := indexByUse(manifests)
 	functions := coreDeclarations()
 
 	out := []Diagnostic{}

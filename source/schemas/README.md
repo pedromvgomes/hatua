@@ -33,10 +33,28 @@ of them belongs in a schema:
 Those live in `@hatua/model`, are implemented once per language, and are kept honest by
 `../conformance/` — which matters more than the codegen does.
 
+## Data, not schema
+
+Two files here are not schemas but data the SDKs carry, generated into both languages from one
+source so neither can drift from the other:
+
+- `definition-diagnostics.yaml` — the document's diagnostic codes and what each blocks, emitted to
+  `packages/model/src/generated/diagnostics.ts` and `sdk/go/diagnostics.gen.go`.
+- `core-manifests.yaml` — the Component Manifests for the verbs under `core.`: the eight step verbs
+  (`core.fork`, `core.repeat`, `core.for_each`, `core.try`, `core.end`, `core.map`,
+  `core.set_var`, `core.return`) and the two triggers (`core.manual`, `core.schedule`). No Host
+  may declare a `core.` verb (ADR-0014), so Hatua ships these itself. The file is validated
+  against `component-manifest.schema.yaml` at generation time and emitted as `coreManifests` in
+  `packages/schema/src/generated/core.ts` and as `coreManifests` in `sdk/go/core.gen.go`.
+
+  Everything in it is rendered to an end user, so its names, blurbs, labels and hints follow the
+  same rule as any other on-screen copy. The schema has no field defaults: where an empty field
+  means a value, the hint says which and the placeholder shows it.
+
 ## Regenerating
 
 ```sh
-pnpm --filter @hatua/codegen build     # schemas -> packages/schema/src/generated
+pnpm codegen     # every file above -> packages/schema, packages/model and sdk/go
 ```
 
 CI regenerates and fails on any diff, so a stale committed artefact cannot merge.

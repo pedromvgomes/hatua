@@ -242,6 +242,91 @@ func MapEntries(value any) []MapEntry {
 	return entries
 }
 
+// ManualInputsField is the core.manual field whose value decides the trigger's
+// outputs.
+const ManualInputsField = "inputs"
+
+// ManualInputs reads a core.manual trigger's inputs as declarations, `{k,
+// label, t, of}` — the spelling a block's params use.
+//
+// Not MapEntries: the manifest declares `inputs` as a `map` field, but its
+// entries are declarations rather than `{key, value, type}` Templates. They hold
+// no value to check, so they yield no Slot, and MapEntries reads none of them.
+//
+// An entry that is not a mapping or has no non-blank `k` is dropped, at every
+// level of `of`: nothing can address it. T is carried as written, valid or not;
+// MalformedTriggerInputs reports a bad one and manualInputsType types it unknown.
+func ManualInputs(trigger Trigger) []Declaration {
+	return readInputs(trigger.With[ManualInputsField])
+}
+
+func readInputs(value any) []Declaration {
+	items, ok := value.([]any)
+	if !ok {
+		return nil
+	}
+	declarations := make([]Declaration, 0, len(items))
+	for _, item := range items {
+		fields, _ := item.(map[string]any)
+		key, _ := fields["k"].(string)
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		label, _ := fields["label"].(string)
+		declared, _ := fields["t"].(string)
+		declarations = append(declarations, Declaration{
+			K: key, Label: label, T: declared, Of: readInputs(fields["of"]),
+		})
+	}
+	return declarations
+}
+
+// manualInputsType is what a core.manual trigger publishes: one member per
+// input, typed by its declaration.
+//
+// First-wins on a repeated key at every level, as blockOutputType reads a
+// repeated output key, so both languages type `{{triggers.<id>.<k>}}` the same
+// way while TRIGGER_INPUT_KEY_DUPLICATE stops Publish. A `t` outside the
+// declaration set is unknown rather than taken at its word: unknown matches
+// anything, so the input's own TRIGGER_INPUT_TYPE_INVALID is the one report,
+// where a made-up type would conflict with every field it is written into.
+func manualInputsType(declarations []Declaration) expressions.TypeNode {
+	members := make(map[string]expressions.TypeNode, len(declarations))
+	for _, declaration := range declarations {
+		if _, taken := members[declaration.K]; taken {
+			continue
+		}
+		node := expressions.TypeNode{Type: expressions.TypeUnknown}
+		if declarableType(declaration.T) {
+			node.Type = expressions.ValueType(declaration.T)
+		}
+		if len(declaration.Of) > 0 {
+			node.Members = manualInputsType(declaration.Of).Members
+		}
+		members[declaration.K] = node
+	}
+	return expressions.TypeNode{Type: expressions.TypeObject, Members: members}
+}
+
+// declarableType says whether t is one a declaration may name — the set
+// validateType holds a block's contract to, read from there so the two cannot
+// drift apart.
+func declarableType(t string) bool {
+	return validateType(t, "", "") == nil
+}
+
+// triggerOutputType is what `triggers.<id>` holds.
+//
+// core.manual is the trigger counterpart of core.map: its outputs are whatever
+// its inputs declare, so they are read off the trigger's own value rather than
+// its manifest. Every other trigger publishes what its manifest declares.
+func triggerOutputType(trigger Trigger, manifest Manifest) expressions.TypeNode {
+	if trigger.Use == ManualVerb {
+		return manualInputsType(ManualInputs(trigger))
+	}
+	return outputsToType(manifest.Outputs)
+}
+
 // UpstreamOf reports the steps a given step may reference: its ancestors and the
 // earlier siblings of every ancestor. Sibling branches are deliberately out of
 // scope, so a user cannot express a mapping that could not resolve at run time.
@@ -411,7 +496,7 @@ func BoardScope(doc Definition, board BoardID, manifests []Manifest, context []C
 		for _, trigger := range doc.Triggers {
 			entries = append(entries, expressions.ScopeEntry{
 				Path: "triggers." + trigger.ID,
-				Type: outputsToType(byUse[trigger.Use].Outputs),
+				Type: triggerOutputType(trigger, byUse[trigger.Use]),
 			})
 		}
 

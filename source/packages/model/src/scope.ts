@@ -6,16 +6,21 @@ import type {
   Manifest,
   Output,
   Step,
+  Trigger,
   Variable,
   WorkflowDefinition,
 } from '@hatua/schema'
 import { TRIGGER_BUILTIN } from '@hatua/schema'
 import { blockIdOf, blockOf } from './blocks'
 import {
+  declarableType,
   FOR_EACH_LIST_FIELD,
   FOR_EACH_VERB,
   ITEM_BINDING,
+  MANUAL_VERB,
   MAPPING_VERB,
+  type ManualInput,
+  manualInputs,
   mapEntries,
   variableType,
 } from './slots'
@@ -245,7 +250,7 @@ export function boardScope(
         path: `triggers.${trigger.id}`,
         kind: 'trigger',
         label: trigger.name ?? trigger.id,
-        type: outputsToType(byUse.get(trigger.use)?.outputs ?? []),
+        type: triggerOutputType(trigger, byUse.get(trigger.use)),
       })
     }
 
@@ -642,6 +647,43 @@ function stepOutputType(
   const members: Record<string, TypeNode> = Object.create(null)
   for (const [key, node] of Object.entries(declared.members ?? {})) {
     members[key] = node.type === ITEM_BINDING ? element : node
+  }
+  return { type: 'object', members }
+}
+
+/**
+ * What `triggers.<id>` holds.
+ *
+ * `core.manual` is the Trigger counterpart of `core.map`: its outputs are
+ * whatever its inputs declare, so they are read off the Trigger's own value
+ * rather than its manifest. Every other Trigger publishes what its manifest
+ * declares. The Go SDK's `triggerOutputType` is the same dispatch.
+ */
+export function triggerOutputType(trigger: Trigger, manifest: Manifest | undefined): TypeNode {
+  if (trigger.use === MANUAL_VERB) return manualInputsType(manualInputs(trigger))
+  return outputsToType(manifest?.outputs ?? [])
+}
+
+/**
+ * What a `core.manual` Trigger publishes: one member per input, typed by its
+ * declaration.
+ *
+ * First-wins on a repeated key at every level, as `blockOutputType` reads a
+ * repeated output key, so both languages type `{{triggers.<id>.<k>}}` the same
+ * way while TRIGGER_INPUT_KEY_DUPLICATE stops Publish. A `t` outside the
+ * declaration set is `unknown` rather than taken at its word: `unknown` matches
+ * anything, so the input's own TRIGGER_INPUT_TYPE_INVALID is the one report,
+ * where a made-up type would conflict with every field it is written into.
+ */
+function manualInputsType(inputs: readonly ManualInput[]): TypeNode {
+  // Null-prototype, for the reason `blockOutputType`'s is: every key here is a
+  // name out of the document.
+  const members: Record<string, TypeNode> = Object.create(null)
+  for (const input of inputs) {
+    if (input.k in members) continue
+    const type = declarableType(input.t) ? input.t : 'unknown'
+    const nested = input.of.length > 0 ? manualInputsType(input.of).members : undefined
+    members[input.k] = { type, ...(nested ? { members: nested } : {}) }
   }
   return { type: 'object', members }
 }

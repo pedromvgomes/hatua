@@ -1,8 +1,14 @@
-import type { Manifest, WorkflowDefinition } from '@hatua/schema'
+import { validate } from '@hatua/expressions'
+import { coreManifests, type Manifest, type WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { indexManifests } from './connections'
+import { formatDefinitionMessage } from './diagnostic'
+import type { DefinitionCode } from './generated/diagnostics'
+import { scopeFor } from './scope'
 import {
+  expressionRules,
   malformedContainers,
+  malformedTriggerInputs,
   missingRequiredFields,
   unknownComponents,
   validateDefinition,
@@ -402,5 +408,366 @@ describe('validateDefinition', () => {
     expect(byTrigger.get('t1')?.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
     // And nothing is lost on the way: flattening `byStep` alone would drop both.
     expect(all).toHaveLength(2)
+  })
+})
+
+describe('the core verbs’ manifests', () => {
+  const CORE_VERBS = [
+    'core.fork',
+    'core.repeat',
+    'core.for_each',
+    'core.try',
+    'core.end',
+    'core.map',
+    'core.set_var',
+    'core.return',
+    'core.manual',
+    'core.schedule',
+  ]
+
+  it('declare exactly the ten core verbs, each once', () => {
+    const uses = coreManifests.map((m) => m.use)
+    expect(uses).toHaveLength(10)
+    expect(new Set(uses).size).toBe(uses.length)
+    expect([...uses].sort()).toEqual([...CORE_VERBS].sort())
+  })
+
+  /*
+   * Every core verb, reading the outputs the core manifests declare (`item`,
+   * `error`), so it validates only if the validator knows those verbs without a
+   * Host declaring them.
+   */
+  const everyCoreVerb = (): WorkflowDefinition => ({
+    id: 'wf',
+    name: 'Every core verb',
+    version: 1,
+    status: 'draft',
+    triggers: [
+      { id: 'by_hand', use: 'core.manual' },
+      { id: 'nightly', use: 'core.schedule', with: { cron: '0 7 * * 1-5' } },
+    ],
+    vars: [
+      { key: 'count', t: 'number', value: 0 },
+      { key: 'inbox', t: 'list', of: [{ k: 'subject', label: 'Subject', t: 'text' }], value: [] },
+    ],
+    blocks: [
+      {
+        id: 'archive',
+        outputs: [{ k: 'url', label: 'URL', t: 'text' }],
+        steps: [{ id: 'ret', use: 'core.return', with: { url: 'archive/latest' } }],
+      },
+    ],
+    steps: [
+      {
+        id: 'loop',
+        use: 'core.for_each',
+        with: { list: '{{ var.inbox }}' },
+        steps: [
+          { id: 'bump', use: 'core.set_var', with: { key: 'count', value: '{{ var.count + 1 }}' } },
+          {
+            id: 'shape',
+            use: 'core.map',
+            with: {
+              entries: [{ key: 'subject', value: '{{ steps.loop.item.subject }}', type: 'text' }],
+            },
+          },
+        ],
+      },
+      {
+        id: 'again',
+        use: 'core.repeat',
+        until: '{{ var.count > 3 }}',
+        steps: [
+          {
+            id: 'attempt',
+            use: 'core.try',
+            with: { attempts: 2 },
+            steps: [{ id: 'call', use: 'block.archive' }],
+            handler: [
+              {
+                id: 'why',
+                use: 'core.map',
+                with: {
+                  entries: [
+                    { key: 'reason', value: '{{ steps.attempt.error.message }}', type: 'text' },
+                  ],
+                },
+              },
+            ],
+          },
+        ],
+      },
+      {
+        id: 'decide',
+        use: 'core.fork',
+        branches: [
+          { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
+          { label: 'Otherwise', steps: [] },
+        ],
+      },
+    ],
+  })
+
+  it('let a definition using every core verb validate with no Host manifests', () => {
+    expect(validateDefinition(everyCoreVerb(), new Map()).all).toEqual([])
+  })
+
+  it('put the core outputs in scope for the expression rules with no Host manifests', () => {
+    expect(expressionRules(everyCoreVerb(), new Map())).toEqual([])
+  })
+
+  // A core.try's `attempts` is a number only because its core manifest says so,
+  // so this reports only when the expression rules read the core set's fields
+  // and not just the outputs a scope binds by verb.
+  it('type-check a core verb’s fields by the core manifest with no Host manifests', () => {
+    const doc: WorkflowDefinition = {
+      ...workflow([
+        {
+          id: 'attempt',
+          use: 'core.try',
+          with: { attempts: '{{ var.label }}' },
+          steps: [{ id: 'stop', use: 'core.end' }],
+        },
+      ]),
+      vars: [{ key: 'label', t: 'text', value: 'three' }],
+    }
+    expect(
+      expressionRules(doc, new Map()).map(({ code, stepId, fieldKey }) => ({
+        code,
+        stepId,
+        fieldKey,
+      })),
+    ).toEqual([{ code: 'EXPR_TYPE_MISMATCH', stepId: 'attempt', fieldKey: 'attempts' }])
+  })
+
+  // `core.schedule` requires `cron`, so the core set is read for its rules and
+  // not only for the names it makes known.
+  it('hold a core Trigger to its required fields with no Host manifests', () => {
+    const doc = everyCoreVerb()
+    const schedule = doc.triggers?.[1]
+    if (schedule) delete schedule.with
+    const { all } = validateDefinition(doc, new Map())
+    expect(all).toHaveLength(1)
+    expect(all[0]).toMatchObject({ code: 'FIELD_REQUIRED', triggerId: 'nightly', fieldKey: 'cron' })
+  })
+
+  it('give way to a Host’s own manifest under a core verb', () => {
+    // A Host core.for_each that names its field `over` and its output `entry`,
+    // where the core set names them `list` and `item`.
+    const host = indexManifests([
+      manifest({
+        use: 'core.for_each',
+        name: 'For each',
+        fields: [{ k: 'over', label: 'Over', kind: 'ref' }],
+        outputs: [{ k: 'entry', label: 'Entry', t: 'text' }],
+      }),
+    ])
+    const doc = workflow([
+      {
+        id: 'loop',
+        use: 'core.for_each',
+        steps: [
+          {
+            id: 'shape',
+            use: 'core.map',
+            with: { entries: [{ key: 'subject', value: '{{ steps.loop.entry }}', type: 'text' }] },
+          },
+        ],
+      },
+    ])
+
+    // The core set's manifest reports the empty `list` and the unknown `entry`.
+    expect(validateDefinition(doc, new Map()).all).not.toEqual([])
+    expect(validateDefinition(doc, host).all).toEqual([])
+    expect(expressionRules(doc, host)).toEqual([])
+  })
+
+  it('leave the caller’s index as the caller built it', () => {
+    const host = indexManifests([manifest({ use: 'component.email.send' })])
+    validateDefinition(everyCoreVerb(), host)
+    expect([...host.keys()]).toEqual(['component.email.send'])
+  })
+})
+
+describe('a core.manual trigger’s inputs', () => {
+  type Input = Record<string, unknown> | string
+
+  /**
+   * A `core.manual` Trigger whose inputs a `core.map` and a `core.repeat` read,
+   * so every Template is typed by an input's declaration.
+   */
+  const readsManualInputs = (
+    entry: string,
+    entryType: string,
+    until: string,
+    inputs: Input[] = [
+      { k: 'name', label: 'Name', t: 'text' },
+      { k: 'count', label: 'Count', t: 'number' },
+      {
+        k: 'customer',
+        label: 'Customer',
+        t: 'object',
+        of: [{ k: 'email', label: 'Email', t: 'text' }],
+      },
+    ],
+  ): WorkflowDefinition => ({
+    id: 'wf',
+    name: 'Manual inputs',
+    version: 1,
+    status: 'draft',
+    triggers: [{ id: 'by_hand', use: 'core.manual', with: { inputs } }],
+    steps: [
+      {
+        id: 'shape',
+        use: 'core.map',
+        with: { entries: [{ key: 'out', value: entry, type: entryType }] },
+      },
+      { id: 'again', use: 'core.repeat', until, steps: [{ id: 'stop', use: 'core.end' }] },
+    ],
+  })
+
+  it('type-check downstream by their declarations', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.customer.email }}',
+      'text',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    expect(validateDefinition(doc, new Map()).all).toEqual([])
+  })
+
+  it('hold every read to the type the input declares', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.name }}',
+      'number',
+      '{{ triggers.by_hand.count }}',
+    )
+    expect(
+      validateDefinition(doc, new Map()).all.map(({ code, stepId, fieldKey }) => ({
+        code,
+        stepId,
+        fieldKey,
+      })),
+    ).toEqual([
+      { code: 'EXPR_TYPE_MISMATCH', stepId: 'shape', fieldKey: 'entries.out' },
+      { code: 'EXPR_TYPE_MISMATCH', stepId: 'again', fieldKey: 'until' },
+    ])
+  })
+
+  // An undeclared input reads exactly as an undeclared member of any Step's
+  // outputs does: the checker types it unknown, which warns rather than blocks.
+  // An undeclared Trigger is a reference to nothing, and blocks.
+  it('read an undeclared input as any undeclared member is read', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.count }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    const scope = scopeFor(doc, { board: null, id: 'again' }, coreManifests)
+    const check = (template: string) => validate(template, 'text', { scope, functions: new Map() })
+
+    const input = check('{{ triggers.by_hand.missing }}')
+    const output = check('{{ steps.shape.missing }}')
+    expect(input.map(({ code, severity }) => ({ code, severity }))).toEqual(
+      output.map(({ code, severity }) => ({ code, severity })),
+    )
+    expect(input.map((d) => d.code)).toEqual(['EXPR_TYPE_UNKNOWN'])
+
+    const unknownTrigger = readsManualInputs(
+      '{{ triggers.by_post.count }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+    )
+    expect(
+      validateDefinition(unknownTrigger, new Map()).all.map(({ code, stepId }) => ({
+        code,
+        stepId,
+      })),
+    ).toEqual([{ code: 'EXPR_UNKNOWN_REFERENCE', stepId: 'shape' }])
+  })
+
+  // Every level of `of` is held to the same rules, each diagnostic names its
+  // input by its dotted path, and an entry with no name is reported once and
+  // not checked further.
+  it('report a malformed input list, level by level, in document order', () => {
+    const doc: WorkflowDefinition = {
+      id: 'wf',
+      name: 'Malformed inputs',
+      version: 1,
+      status: 'draft',
+      triggers: [
+        {
+          id: 'by_hand',
+          use: 'core.manual',
+          with: {
+            inputs: [
+              { k: 'a', label: 'A', t: 'text' },
+              { k: 'a', label: 'A again', t: 'number' },
+              { label: 'No name', t: 'bogus' },
+              { k: 'b', label: 'B' },
+              { k: 'c', label: 'C', t: 'item' },
+              {
+                k: 'd',
+                label: 'D',
+                t: 'object',
+                of: [
+                  { k: 'e', label: 'E', t: 'text' },
+                  { k: 'e', label: 'E again', t: '' },
+                ],
+              },
+              'nonsense',
+            ],
+          },
+        },
+      ],
+      steps: [],
+    }
+
+    const want: [DefinitionCode, string][] = [
+      ['TRIGGER_INPUT_KEY_DUPLICATE', 'a'],
+      ['TRIGGER_INPUT_KEY_MISSING', ''],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'b'],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'c'],
+      ['TRIGGER_INPUT_KEY_DUPLICATE', 'd.e'],
+      ['TRIGGER_INPUT_TYPE_INVALID', 'd.e'],
+      ['TRIGGER_INPUT_KEY_MISSING', ''],
+    ]
+    const found = validateDefinition(doc, new Map())
+    expect(found.byTrigger.get('by_hand')).toHaveLength(want.length)
+    expect(found.all).toEqual(
+      want.map(([code, name]) => ({
+        code,
+        message: formatDefinitionMessage(code, { name }),
+        blocks: 'publish',
+        triggerId: 'by_hand',
+        fieldKey: 'inputs',
+      })),
+    )
+  })
+
+  it('report nothing when the inputs are not a list', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.count }}',
+      'number',
+      '{{ true }}',
+      'nonsense' as unknown as Input[],
+    )
+    expect(malformedTriggerInputs(doc)).toEqual([])
+  })
+
+  // An input with a bad type is reported once, by its own rule: it stays in
+  // scope typed unknown, so a Step reading it is not also told it names nothing.
+  it('report an input with a bad type once', () => {
+    const doc = readsManualInputs(
+      '{{ triggers.by_hand.raw }}',
+      'number',
+      '{{ triggers.by_hand.count > 1 }}',
+      [
+        { k: 'raw', label: 'Raw' },
+        { k: 'count', label: 'Count', t: 'number' },
+      ],
+    )
+    expect(
+      validateDefinition(doc, new Map()).all.map(({ code, triggerId }) => ({ code, triggerId })),
+    ).toEqual([{ code: 'TRIGGER_INPUT_TYPE_INVALID', triggerId: 'by_hand' }])
   })
 })
