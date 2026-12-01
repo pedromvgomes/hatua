@@ -118,9 +118,14 @@ components:
 # lockfile, its own packageManager) whose scripts only rasterize the logo set to
 # PNG — no test script, no coverage story, nothing a vitest/jest component could
 # run.
+#
+# .github/scripts: the release plan and the Go sibling check are shell, which no
+# lydite runner builds. Their offline tests (pending_test.sh, verify_test.sh) run
+# in ci-test.yml, and the plan's again in the release workflow.
 excludes:
   - "source/tools/conformance/**"
   - "source/tools/codegen/**"
   - "source/tools/expression/**"
   - "source/types/**"
   - "brand/**"
+  - ".github/scripts/**"
