@@ -51,3 +51,10 @@ expect:
     who: cust-Ada
     total: 3
     echo: seen cust-Ada
+  execution:
+    status: succeeded
+    steps:
+      lookup: succeeded
+      remember: succeeded
+      count: succeeded
+      copy: succeeded

@@ -43,3 +43,8 @@ expect:
   error:
     type: expression
     step: remember
+  execution:
+    status: failed
+    steps:
+      lookup: succeeded
+      remember: { status: failed, error: { code: expression, message: is not present } }

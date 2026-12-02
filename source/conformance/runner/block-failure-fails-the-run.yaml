@@ -41,3 +41,7 @@ expect:
     message: '"fetch/lookup"'
     type: unavailable
     step: lookup
+  execution:
+    status: failed
+    steps:
+      call: { status: failed, error: { code: unavailable, message: crm is busy } }

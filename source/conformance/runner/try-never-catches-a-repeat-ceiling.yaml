@@ -53,3 +53,14 @@ expect:
   error:
     message: repeat ceiling
     step: loop
+  execution:
+    status: failed
+    steps:
+      guard: { status: failed, error: { code: repeat_ceiling, message: repeat ceiling } }
+      loop:
+        status: failed
+        error: { code: repeat_ceiling, message: repeat ceiling }
+        iterations:
+          - { status: succeeded, steps: { lookup: succeeded } }
+          - { status: succeeded, steps: { lookup: succeeded } }
+      catch: skipped

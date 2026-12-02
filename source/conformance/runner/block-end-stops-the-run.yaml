@@ -34,3 +34,8 @@ expect:
   trace: [mark, halt]
   vars:
     after: none
+  execution:
+    status: succeeded
+    steps:
+      call: succeeded
+      record: skipped

@@ -48,3 +48,8 @@ expect:
     message: crm is down
     type: unavailable
     step: lookup
+  execution:
+    status: failed
+    steps:
+      lookup: { status: failed, error: { code: unavailable, message: crm is down } }
+      notify: skipped

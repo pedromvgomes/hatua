@@ -43,3 +43,9 @@ expect:
   vars:
     n: 10
     seen: "1|1|10"
+  execution:
+    status: succeeded
+    steps:
+      first: succeeded
+      second: succeeded
+      record: succeeded

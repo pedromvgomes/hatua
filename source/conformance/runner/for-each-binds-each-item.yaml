@@ -55,3 +55,12 @@ expect:
   trace: [send, remember, send, remember, each, after]
   vars:
     last: grace
+  execution:
+    status: succeeded
+    steps:
+      each:
+        status: succeeded
+        iterations:
+          - { status: succeeded, steps: { send: succeeded, remember: succeeded } }
+          - { status: succeeded, steps: { send: succeeded, remember: succeeded } }
+      after: succeeded

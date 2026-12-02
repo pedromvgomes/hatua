@@ -40,3 +40,8 @@ expect:
   error:
     type: expression
     step: shape
+  execution:
+    status: failed
+    steps:
+      lookup: succeeded
+      shape: { status: failed, error: { code: expression, message: is not present } }

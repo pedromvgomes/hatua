@@ -58,3 +58,8 @@ expect:
   trace: [lookup, ret, call, record]
   vars:
     got: cust-Ada
+  execution:
+    status: succeeded
+    steps:
+      call: succeeded
+      record: succeeded

@@ -57,3 +57,11 @@ expect:
     message: not a boolean
     type: expression
     step: split
+  execution:
+    status: failed
+    steps:
+      check: succeeded
+      split: { status: failed, error: { code: expression, message: not a boolean } }
+      approve: skipped
+      reject: skipped
+      after: skipped

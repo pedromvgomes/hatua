@@ -53,3 +53,13 @@ expect:
   trace: [bump, send, bump, send, bump, send, loop, after]
   vars:
     count: 3
+  execution:
+    status: succeeded
+    steps:
+      loop:
+        status: succeeded
+        iterations:
+          - { status: succeeded, steps: { bump: succeeded, send: succeeded } }
+          - { status: succeeded, steps: { bump: succeeded, send: succeeded } }
+          - { status: succeeded, steps: { bump: succeeded, send: succeeded } }
+      after: succeeded

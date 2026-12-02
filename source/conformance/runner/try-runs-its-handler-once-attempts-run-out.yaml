@@ -48,3 +48,10 @@ expect:
   status: succeeded
   trace: [catch, guard, after]
   vars: { caught: "unavailable|lookup|crm is down" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      lookup: { status: failed, error: { code: unavailable, message: crm is down } }
+      catch: succeeded
+      after: succeeded

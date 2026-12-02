@@ -50,3 +50,11 @@ expect:
   status: succeeded
   trace: [catch, guard]
   vars: { caught: "offline|fallback|fallback is down" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      inner: { status: failed, error: { code: offline, message: fallback is down } }
+      lookup: { status: failed, error: { code: unavailable, message: crm is busy } }
+      fallback: { status: failed, error: { code: offline, message: fallback is down } }
+      catch: succeeded
