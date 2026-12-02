@@ -29,8 +29,8 @@ _Avoid_: consumer, client, parent app
 The program that executes a **Workflow Definition**, calling for each **Step** the handler a **Host**
 registered for its **Component**. Hatua ships one, separate from the SDKs, so that reading and
 validating a definition never carries execution with it — the SDKs themselves never execute. A Runner
-produces a **Workflow Execution** for each run. It supplies the walk and nothing else: the code behind a **Component** or a **Function** is the
-**Host**'s.
+produces a **Workflow Execution** for each run. It supplies the walk and the record of it, and
+nothing else: the code behind a **Component** or a **Function** is the **Host**'s.
 _Avoid_: engine, executor, interpreter, scheduler
 
 **Component Manifest**:
