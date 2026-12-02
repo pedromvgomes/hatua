@@ -14,7 +14,8 @@
 // # Where this code lives
 //
 // The source of truth is github.com/pedromvgomes/hatua, under source/runner/.
-// It is its own Go module, hatua.dev/runner, and requires a released version of
-// hatua.dev/go rather than the SDK sources beside it, so it builds against
-// exactly what its users fetch.
+// It is its own Go module, hatua.dev/runner. In that repository it builds
+// against the hatua.dev/go sources beside it; each tagged release requires a
+// released hatua.dev/go, and is built and tested against exactly that version
+// before it is tagged.
 package runner

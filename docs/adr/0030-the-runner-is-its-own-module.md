@@ -38,6 +38,11 @@ not exist.
 
 ## The rule: the runner never depends on unreleased SDK code
 
+*(Superseded by [ADR-0033](0033-the-runner-develops-against-the-sdk-beside-it.md): the runner
+requires a released SDK and replaces it with the SDK's directory, so work spanning both modules is
+one change, and the order below applies only when the runner is released. This section records the
+rule that decision replaced.)*
+
 The runner's `go.mod` requires a **released** `hatua.dev/go`, not the sources beside it. So work
 that needs new SDK surface is split by what it changes:
 
@@ -58,7 +63,9 @@ the way a Host does and fails when the version it names does not exist.
 - **The runner is a second module to release.** Its version is its own, and nothing in the SDK's
   release process waits for it.
 - **An SDK change a runner needs costs a release first.** That is the price of the rule, and it is
-  paid so the runner's published requirement is always true.
+  paid so the runner's published requirement is always true. *(Superseded by
+  [ADR-0033](0033-the-runner-develops-against-the-sdk-beside-it.md): the cost moves to the runner's
+  release, which releases the SDK first only when it needs SDK code no tag carries.)*
 - **The SDK carries no execution.** A reader of the SDK can still say that Hatua never executes a
   workflow, and be right.
 - **Host functions stay with the Host.** The runner supplies the walk and the handler registry; the

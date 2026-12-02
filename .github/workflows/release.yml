@@ -1,68 +1,202 @@
-# release — publishes a tagged version to npm and mirrors the Go module.
+# release — releases the version whose notes were merged to main.
 #
-# A human pushes the tag; nothing else starts this. The tag is the decision, and
-# it is the only input: the eight `@hatua/*` packages, the GitHub Release and the
-# `hatua-go` mirror all carry the version the tag names.
+# A release is the merge of its notes (ADR-0032). Every push to main runs this
+# workflow, and so does a `workflow_dispatch` on main, with `dry_run` to run
+# `verify` alone. A run sweeps: it releases the version whose
+# docs/release-notes/vX.Y.Z.md exists at the pushed commit and whose tag does
+# not, and otherwise finishes the oldest tag this workflow made that has notes
+# and no GitHub Release. Nobody pushes a tag and nobody writes a GitHub
+# Release: the workflow tags the merge commit, publishes the eight `@hatua/*`
+# packages, mirrors the Go module to `hatua-go` and announces the release with
+# the merged notes as its body. A failure rolls nothing back; the next push
+# sweeps again from its own commit, and a re-run sweeps again at the original.
 #
-# Two jobs, and the seam between them is a safety property. `build` holds no
-# credentials: it checks the tag against the manifests, installs dependencies —
-# which runs third-party lifecycle scripts — and builds, then hands `dist/` on
-# as an artefact. `publish` holds the npm token, the OIDC token and the mirror
-# App key, and publishes exactly the artefact it was handed.
+# One file, not a sweep calling a reusable release workflow, because npm's
+# trusted publisher names a workflow file, and the OIDC token a reusable
+# workflow presents names the workflow that called it. Publishing from one file
+# keeps the one binding npm holds — `release.yml` in environment `npm-release` —
+# true for every run.
 #
-# Order inside `publish` is a safety property too. The mirror is pushed and the
-# GitHub Release is announced only once npm has accepted every package: a mirror
-# tagged for a version npm never got is a version nobody can install, and a
-# GitHub Release for one is an announcement of something that does not exist.
+# Four jobs, and the seams between them are the safety property. `plan` and
+# `verify` hold a read-only token and persist no credential; `verify` is the
+# only job that runs the repository's code — installing dependencies runs
+# third-party lifecycle scripts — and hands `dist/` on as an artefact. `tag`
+# holds `contents: write` and runs no project code: it pushes one annotated tag.
+# `publish` holds the OIDC token, the mirror App key and `contents: write`, and
+# publishes exactly the artefact it was handed, at the tag `verify` validated.
+# Everything that can fail without leaving a version half-released fails before
+# `tag`.
 name: release
 
 on:
   push:
-    tags: ['v*']
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Run verify alone, writing nothing.
+        type: boolean
+        required: false
+        default: false
 
-# Read-only by default; the publish job widens this to exactly what it publishes
-# with.
+# Read-only by default; each job that writes widens this to exactly what it
+# writes with.
 permissions:
   contents: read
 
-# One release at a time per tag, and never cancel one in flight: a cancelled run
-# leaves some of the eight packages published and the rest not.
+# One sweep at a time, and never cancel one in flight: a cancelled run can leave
+# some of the eight packages published and the rest not. A run queued and then
+# replaced by a newer push is never missed, because the newer run sweeps
+# everything the older one would have.
 concurrency:
-  group: release-${{ github.ref }}
+  group: release
   cancel-in-progress: false
 
 jobs:
-  build:
-    name: build
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.plan.outputs.version }}
+      mode: ${{ steps.plan.outputs.mode }}
+    steps:
+      # A tag on a commit that is not on main would publish a version nobody
+      # reviewed, so a dispatch from another branch plans nothing.
+      - name: The ref is main
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != "refs/heads/main" ]]; then
+            echo "::error::${REF} is not refs/heads/main; only main is released"
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # The tags come from the remote rather than the checkout, which carries
+      # none. A tag counts as this workflow's when it is annotated by
+      # github-actions[bot]; only those are ever finished, so a tag a person
+      # pushed releases nothing. The tagger is a filter, not provenance: anyone
+      # who can push a tag can set it, which is why `verify` also requires the
+      # tag's commit to be on main and to carry the notes.
+      - name: List the tags and the GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git fetch --quiet --tags --force origin
+          git tag --list 'v*' > "${RUNNER_TEMP}/tags"
+          git for-each-ref 'refs/tags/v*' \
+            --format='%(refname:short) %(objecttype) %(taggeremail)' \
+            | awk '$2 == "tag" && $3 == "<41898282+github-actions[bot]@users.noreply.github.com>" { print $1 }' \
+            > "${RUNNER_TEMP}/bot-tags"
+          gh api "repos/${REPO}/releases" --paginate --jq '.[].tag_name' > "${RUNNER_TEMP}/releases"
+
+      # A pending version is released before anything is finished. Finishing
+      # takes one tag per run, the oldest: a second unannounced tag is finished
+      # by the run after, and two at once means two publishes failed, which is
+      # worth a person looking at before the sweep reaches the second.
+      - name: Plan the release
+        id: plan
+        run: |
+          set -euo pipefail
+          .github/scripts/release/test/pending_test.sh
+          plan="$(.github/scripts/release/pending.sh docs/release-notes \
+            "${RUNNER_TEMP}/tags" "${RUNNER_TEMP}/bot-tags" "${RUNNER_TEMP}/releases")"
+          echo "$plan"
+          release="$(jq -r '.release // ""' <<<"$plan")"
+          finish="$(jq -r '.finish[0] // ""' <<<"$plan")"
+          if [[ -n "$release" ]]; then
+            echo "version=${release}" >> "$GITHUB_OUTPUT"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+          elif [[ -n "$finish" ]]; then
+            echo "version=${finish}" >> "$GITHUB_OUTPUT"
+            echo "mode=finish" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Summarise the plan
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+          MODE: ${{ steps.plan.outputs.mode }}
+          DRY_RUN: ${{ inputs.dry_run || false }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## Release plan"
+            if [[ "$DRY_RUN" == true ]]; then echo; echo "Dry run: verify runs alone."; fi
+            echo
+            case "$MODE" in
+              release) echo "- release \`${VERSION}\` from this commit" ;;
+              finish) echo "- finish \`${VERSION}\`, which is tagged and has no GitHub Release" ;;
+              *) echo "- nothing to release" ;;
+            esac
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  verify:
+    name: verify
+    needs: plan
+    if: needs.plan.outputs.version != ''
     runs-on: ubuntu-latest
     permissions:
       # A job-level block REPLACES the workflow default rather than narrowing
       # it, so read is stated here rather than inherited. This job reads the
       # repository and writes nothing anywhere.
       contents: read
+    outputs:
+      commit: ${{ steps.valid.outputs.commit }}
     defaults:
       run:
         working-directory: source
     steps:
+      # A release builds the pushed commit; a finish builds the commit its tag
+      # names. Checking out a tag that does not exist fails here.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.plan.outputs.mode == 'finish' && format('refs/tags/{0}', needs.plan.outputs.version) || github.sha }}
+          # The whole history, so that origin/main is there to prove the commit
+          # is on it.
+          fetch-depth: 0
           # `pnpm install` below runs postinstall scripts from the dependency
           # tree, and a token left in .git/config is a token they can read.
-          # Nothing in this job talks to git over the network.
           persist-credentials: false
 
-      # First, because it is the only step that can fail without leaving
-      # anything half-published. The GitHub Release body is a file a human
-      # wrote and reviewed; a run that reaches npm before discovering it is
-      # missing has published a version whose notes nobody can produce.
-      - name: The release notes exist
+      # First, because nothing before it can have published anything. A
+      # release needs its tag absent; a finish needs it to be an annotated tag
+      # on a commit on main. Both need the notes at the commit, because the
+      # notes are the release and the body of its announcement. The commit is
+      # an output, and `tag` and `publish` act on exactly it.
+      - name: The release is valid
+        id: valid
         working-directory: .
+        env:
+          MODE: ${{ needs.plan.outputs.mode }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          SHA: ${{ github.sha }}
         run: |
-          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
-          if [ ! -f "$notes" ]; then
-            echo "::error::$notes is missing — write the notes for ${GITHUB_REF_NAME} before tagging"
-            exit 1
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || { echo "::error::${VERSION} is not a version"; exit 1; }
+          notes="docs/release-notes/${VERSION}.md"
+          [[ -f "$notes" ]] || { echo "::error::${notes} does not exist at this commit"; exit 1; }
+          git fetch --quiet --tags --force origin
+          if [[ "$MODE" == release ]]; then
+            if git rev-parse --verify --quiet "refs/tags/${VERSION}" > /dev/null; then
+              echo "::error::${VERSION} is already tagged"; exit 1
+            fi
+            commit="$SHA"
+          else
+            [[ "$(git cat-file -t "refs/tags/${VERSION}")" == tag ]] || { echo "::error::${VERSION} is not an annotated tag"; exit 1; }
+            commit="$(git rev-parse "refs/tags/${VERSION}^{commit}")"
           fi
+          git merge-base --is-ancestor "$commit" origin/main || { echo "::error::${commit} is not on main"; exit 1; }
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -75,35 +209,7 @@ jobs:
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
 
-      # ADR-0028: one tag sets one version everywhere. npm publishes whatever
-      # the manifests say while the GitHub Release and the mirror tag take the
-      # tag, so a tag ahead of the manifests ships three artefacts that disagree
-      # about which version they are.
-      #
-      # The package set is the one `pnpm --recursive publish` selects — every
-      # non-private workspace project — read the same way, so a package added to
-      # the workspace is checked here because it is published there.
-      - name: The manifests carry the tag's version
-        run: |
-          set -euo pipefail
-          want="${GITHUB_REF_NAME#v}"
-          packages="$(pnpm list --recursive --depth -1 --json)"
-          # A selection that matches nothing would pass this check vacuously.
-          count="$(jq -r '[.[] | select(.private == false)] | length' <<< "$packages")"
-          if [ "$count" -eq 0 ]; then
-            echo "::error::no publishable workspace package was found"
-            exit 1
-          fi
-          wrong="$(jq -r --arg want "$want" \
-            '.[] | select(.private == false) | select(.version != $want) | "  \(.name) is \(.version)"' \
-            <<< "$packages")"
-          if [ -n "$wrong" ]; then
-            echo "::error::${GITHUB_REF_NAME} names version ${want}, which not every package carries"
-            echo "$wrong"
-            exit 1
-          fi
-          echo "$count package(s) at ${want}"
-
+      # From here on the repository's own code, and its dependencies', runs.
       - run: pnpm install --frozen-lockfile
 
       # Every package publishes `files: ["dist"]`, so the whole monorepo is
@@ -147,9 +253,46 @@ jobs:
           name: dist
           path: ${{ runner.temp }}/hatua-dist
 
+  tag:
+    name: tag
+    needs: [plan, verify]
+    if: needs.plan.outputs.mode == 'release' && !inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Credentials persist so the tag can be pushed. No project code runs in
+      # this job: it creates one annotated tag and pushes it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+
+      # Annotated, as github-actions[bot], carrying the URL of the run that made
+      # it: that tagger is what lets a later sweep finish this tag if a publish
+      # fails. A rejected push fails the job — the tag exists, so a concurrent
+      # run made it, and the next sweep no longer sees the version as pending.
+      # A tag pushed with GITHUB_TOKEN starts no workflow, so this push triggers
+      # nothing.
+      - name: Push the tag
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+          COMMIT: ${{ needs.verify.outputs.commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -a "$VERSION" "$COMMIT" -m "$VERSION" -m "Released by ${RUN_URL}"
+          git push origin "refs/tags/${VERSION}"
+
   publish:
     name: publish
-    needs: build
+    needs: [plan, verify, tag]
+    # `tag` is skipped in mode `finish`, where the tag already exists.
+    if: >-
+      !cancelled() && !inputs.dry_run
+      && needs.verify.result == 'success'
+      && (needs.tag.result == 'success' || needs.plan.outputs.mode == 'finish')
     runs-on: ubuntu-latest
     permissions:
       # Creating the GitHub Release, and nothing wider.
@@ -161,7 +304,8 @@ jobs:
     # The environment is what limits which refs reach these credentials, and it
     # is part of what npm checks: a trusted publisher names the environment
     # alongside the repository and this file, so a publish from anywhere else
-    # is refused rather than merely unreviewed.
+    # is refused rather than merely unreviewed. Its deployment policy admits
+    # main alone.
     #
     # Without it the binding is owner, repository and filename only — and a run
     # uses the workflow file from the ref that triggered it, so pushing a branch
@@ -169,12 +313,16 @@ jobs:
     # provenance, past review and past the checks this workflow does not repeat.
     environment:
       name: npm-release
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      COMMIT: ${{ needs.verify.outputs.commit }}
     defaults:
       run:
         working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ needs.verify.outputs.commit }}
           # `git subtree split` walks the whole history of source/sdk/go. A
           # shallow clone gives it a truncated one and the mirror loses every
           # commit before the cut.
@@ -183,6 +331,19 @@ jobs:
           # reads GH_TOKEN, so nothing here needs the checkout credential — and
           # a credential in .git/config is one every subprocess inherits.
           persist-credentials: false
+
+      # Published at the commit verify validated and built, and only while the
+      # tag still names it: a tag moved between the jobs ends the release here.
+      - name: The tag still names the commit
+        working-directory: .
+        run: |
+          set -euo pipefail
+          git fetch --quiet --tags --force origin
+          actual="$(git rev-parse "refs/tags/${VERSION}^{commit}")"
+          if [[ "$actual" != "$COMMIT" ]]; then
+            echo "::error::${VERSION} names ${actual}, not ${COMMIT}"
+            exit 1
+          fi
 
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -209,14 +370,14 @@ jobs:
         with:
           name: dist
           # Unpacked into a directory of its own, never over the checkout. The
-          # build job runs third-party lifecycle scripts, so a file the archive
+          # verify job runs third-party lifecycle scripts, so a file the archive
           # carries is a file one of them may have written — and a manifest
           # expanded over the checkout is the manifest this job publishes, with
           # whatever `prepublishOnly` it names.
           path: ${{ runner.temp }}/hatua-dist
 
       # The manifests that are published come from this job's checkout, and the
-      # only thing the build job contributes is dist/.
+      # only thing the verify job contributes is dist/.
       #
       # Which directories those are is read from the checkout too, so the
       # archive cannot name the places it is allowed to land; anything it
@@ -224,7 +385,7 @@ jobs:
       # package. `--provenance` signs whatever is packed, so a tarball built
       # from a file this job did not verify would carry an attestation saying it
       # came from this commit.
-      - name: Only dist/ crosses from the build job
+      - name: Only dist/ crosses from the verify job
         working-directory: .
         env:
           STAGE: ${{ runner.temp }}/hatua-dist
@@ -277,6 +438,47 @@ jobs:
             echo "restored ${relative}/dist"
           done <<< "$packages"
 
+      # ADR-0028 and ADR-0032: the notes name one version, and it is written
+      # into every publishable manifest here, in the checkout that is packed.
+      # The manifests on main carry a placeholder, so no file in the repository
+      # states a version the notes did not set. The package set is the one
+      # `pnpm --recursive publish` selects — every non-private workspace
+      # project — so a package added to the workspace is stamped because it is
+      # published.
+      #
+      # pnpm rewrites each `workspace:*` from the version in the dependency's
+      # own manifest, so every manifest is stamped before anything is packed,
+      # or a package would pin its siblings at the placeholder. The read-back
+      # after the write is what proves it: a stamp that silently missed a
+      # package would publish the placeholder, which is a version npm already
+      # holds for every name.
+      - name: Stamp the version into the manifests
+        working-directory: .
+        run: |
+          set -euo pipefail
+          want="${VERSION#v}"
+          paths="$(pnpm --dir source list --recursive --depth -1 --json | jq -r '.[] | select(.private == false) | .path')"
+          if [ -z "$paths" ]; then
+            echo "::error::no publishable workspace package was found"
+            exit 1
+          fi
+          while IFS= read -r package; do
+            manifest="${package}/package.json"
+            jq --arg v "$want" '.version = $v' "$manifest" > "${manifest}.stamped"
+            mv "${manifest}.stamped" "$manifest"
+          done <<< "$paths"
+
+          packages="$(pnpm --dir source list --recursive --depth -1 --json)"
+          wrong="$(jq -r --arg want "$want" \
+            '.[] | select(.private == false) | select(.version != $want) | "  \(.name) is \(.version)"' \
+            <<< "$packages")"
+          if [ -n "$wrong" ]; then
+            echo "::error::not every package carries ${want} after stamping"
+            echo "$wrong"
+            exit 1
+          fi
+          echo "$(jq '[.[] | select(.private == false)] | length' <<< "$packages") package(s) at ${want}"
+
       # The package set is every non-private workspace project, read from this
       # job's checkout the same way the steps above read it, so a package added
       # to the workspace is carried along rather than missed by a list kept by
@@ -284,12 +486,10 @@ jobs:
       # after the ones it depends on.
       #
       # A published version is immutable: npm answers [E403] to a second PUT of
-      # a version it already holds, and one tag push can produce more than one
-      # run. So each name is probed against the registry's version endpoint —
-      # 200 published, 404 not — and only the absent ones are published. A
-      # re-run, or the second of two runs from one push, finishes what is
-      # missing rather than failing on what landed, and a run with nothing left
-      # to do succeeds.
+      # a version it already holds, and a finish re-runs this step after some
+      # packages landed. So each name is probed against the registry's version
+      # endpoint — 200 published, 404 not — and only the absent ones are
+      # published. A run with nothing left to do succeeds.
       #
       # Any other answer is fatal. A probe that cannot say whether a version
       # exists leaves publishing a guess, and a guess is how a partial publish
@@ -310,10 +510,17 @@ jobs:
       # script, so nothing is suppressed — and a package that later wants one
       # gains a step that would run with the OIDC exchange in scope, which is a
       # decision to take deliberately rather than inherit.
+      #
+      # --no-git-checks because stamping leaves the manifests modified, and the
+      # commit being published is a tag, not a branch.
+      #
+      # A pre-release version (v1.2.0-rc.1) goes out under the `next` dist-tag.
+      # npm moves `latest` to whatever is published without one, so without it
+      # every Host installing an unpinned @hatua/react would get the candidate.
       - name: Publish to npm
         run: |
           set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
+          version="${VERSION#v}"
           # A list read inside a process substitution takes its failure with it:
           # `pnpm list` or `jq` falling over leaves a loop that runs zero times
           # and a step that passes having published nothing.
@@ -347,7 +554,10 @@ jobs:
             exit 0
           fi
 
-          pnpm "${filters[@]}" publish --provenance --access public --no-git-checks --ignore-scripts
+          dist_tag=()
+          if [[ "$version" == *-* ]]; then dist_tag=(--tag next); fi
+
+          pnpm "${filters[@]}" publish --provenance --access public --no-git-checks --ignore-scripts "${dist_tag[@]}"
 
       # `repositories:` is part of what this token is, not a refinement of it.
       # The App is installed account-wide, so a token minted without it is
@@ -368,10 +578,12 @@ jobs:
 
       # `go get` resolves a module from its own repository, so the Go SDK is
       # mirrored out of the monorepo as a repository whose root is the module.
-      # The branch is rewritten wholesale on every release; the tag is not
-      # forced, so a version already mirrored fails here instead of moving —
-      # while a re-run of this same commit pushes the tag it already has and is
-      # simply up to date.
+      # Pushed only once npm has accepted every package: a mirror tagged for a
+      # version npm never got is a version nobody can install. The branch is
+      # rewritten wholesale on every release; the tag is not forced, so a
+      # version already mirrored at another commit fails here instead of
+      # moving — while a finish of this same commit pushes the tag it already
+      # has and is simply up to date.
       - name: Mirror the Go module to hatua-go
         working-directory: .
         env:
@@ -380,26 +592,27 @@ jobs:
           split="$(git subtree split --prefix source/sdk/go)"
           remote="https://x-access-token:${GIT_TOKEN}@github.com/pedromvgomes/hatua-go.git"
           git push --force "$remote" "${split}:refs/heads/main"
-          git push "$remote" "${split}:refs/tags/${GITHUB_REF_NAME}"
+          git push "$remote" "${split}:refs/tags/${VERSION}"
 
       # Last, because it is the announcement: it exists once the version it
-      # announces is installable from npm and resolvable with `go get`.
+      # announces is installable from npm and resolvable with `go get`. Its
+      # body is the notes file that was merged, and no generated text.
       #
       # `gh release create` fails on a version that already has a GitHub
-      # Release, which would strand every re-run after a partial publish at the
-      # step before the one that needs to finish. Writing the notes through
-      # `edit` when one exists converges instead.
+      # Release, which would strand a finish at the step before the one that
+      # needs to complete. Writing the notes through `edit` when one exists
+      # converges instead.
       - name: Announce the GitHub Release
         working-directory: .
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          notes="docs/release-notes/${GITHUB_REF_NAME}.md"
-          if gh release view "${GITHUB_REF_NAME}" > /dev/null 2>&1; then
-            gh release edit "${GITHUB_REF_NAME}" --notes-file "$notes" --draft=false
+          notes="docs/release-notes/${VERSION}.md"
+          prerelease=false
+          if [[ "$VERSION" == *-* ]]; then prerelease=true; fi
+          if gh release view "${VERSION}" > /dev/null 2>&1; then
+            gh release edit "${VERSION}" --notes-file "$notes" --draft=false --prerelease="${prerelease}"
           else
-            gh release create "${GITHUB_REF_NAME}" \
-              --verify-tag \
-              --notes-file "$notes"
+            gh release create "${VERSION}" --verify-tag --notes-file "$notes" --prerelease="${prerelease}"
           fi

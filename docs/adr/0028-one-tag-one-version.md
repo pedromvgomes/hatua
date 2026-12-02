@@ -55,9 +55,10 @@ any release, because the only caller that matters shipped in the same tag.
 
 ## Consequences
 
-- **The tag is the only input to a release.** It names the version for all eight packages, the
-  GitHub Release and the Go module mirror. Nothing in the repository records a version that a tag
-  does not set.
+- **One version is the only input to a release.** The tag names it for all eight packages, the
+  GitHub Release and the Go module mirror. Where that version comes from and who makes the tag is
+  [ADR-0032](0032-a-release-is-the-merge-of-its-notes.md): the merged release notes name it, the
+  release workflow tags the merge commit, and the manifests on `main` carry a placeholder.
 - **A patch to one package is a release of all of them.** Seven packages get a version bump whose
   content is unchanged. That is the cost, it is paid every time, and it is smaller than a Host
   pinned to a fix it cannot install.
