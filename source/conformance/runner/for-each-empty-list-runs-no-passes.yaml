@@ -1,0 +1,42 @@
+# A core.for_each over an empty list runs its body no times, completes, and
+# the run continues after it.
+description: a for_each over an empty list runs no passes
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { people: [] }
+
+workflow:
+  id: wf_for_each_empty
+  name: For each empty
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: people, label: People, t: list }
+  steps:
+    - id: each
+      use: core.for_each
+      with: { list: "{{triggers.start.people}}" }
+      steps:
+        - { id: send, use: mail.send, with: { to: "{{steps.each.item}}" } }
+    - { id: after, use: mail.send, with: { to: after } }
+
+host:
+  mail.send:
+    - output: { sent: to after }
+
+expect:
+  status: succeeded
+  trace: [each, after]

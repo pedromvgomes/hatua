@@ -1,0 +1,41 @@
+# A core.for_each whose list resolves to null has nothing to walk: the loop
+# fails with an error of type "list" and its body does not run.
+description: a for_each whose list is null fails the loop
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_for_each_null
+  name: For each null
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+  steps:
+    - id: each
+      use: core.for_each
+      with: { list: "{{null}}" }
+      steps:
+        - { id: send, use: mail.send, with: { to: "{{steps.each.item}}" } }
+
+host:
+  mail.send: []
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: not a list
+    type: list
+    step: each

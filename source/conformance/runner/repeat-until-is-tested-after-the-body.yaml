@@ -1,0 +1,55 @@
+# A core.repeat runs its body, then tests `until`, and runs the body again
+# while it does not hold. The variable a pass writes is the Board's, so the
+# next pass and `until` read it. Each pass's body Steps are traced as they
+# complete, and the repeat once, after its last pass.
+description: a repeat runs its body until its condition holds
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_repeat_until
+  name: Repeat until
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+  vars:
+    - { key: count, t: number, value: 0 }
+  steps:
+    - id: loop
+      use: core.repeat
+      until: "{{var.count >= 3}}"
+      steps:
+        - id: bump
+          use: core.set_var
+          with: { key: count, value: "{{var.count + 1}}" }
+        - id: send
+          use: mail.send
+          with: { to: "pass {{var.count}}" }
+    - id: after
+      use: mail.send
+      with: { to: "done" }
+
+host:
+  mail.send:
+    - output: { sent: to pass 1 }
+    - output: { sent: to pass 2 }
+    - output: { sent: to pass 3 }
+    - output: { sent: to done }
+
+expect:
+  status: succeeded
+  trace: [bump, send, bump, send, bump, send, loop, after]
+  vars:
+    count: 3

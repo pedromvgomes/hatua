@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -1147,16 +1148,6 @@ func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
                 steps: [{ id: a, use: mail.send, with: { to: a } }]
               - label: B
                 steps: [{ id: b, use: mail.send, with: { to: b } }]`},
-		{"repeat", "core.repeat", `
-          - id: inner
-            use: core.repeat
-            until: "{{true}}"
-            steps: [{ id: a, use: mail.send, with: { to: a } }]`},
-		{"for_each", "core.for_each", `
-          - id: inner
-            use: core.for_each
-            with: { list: "{{triggers.start.items}}" }
-            steps: [{ id: a, use: mail.send, with: { to: a } }]`},
 		{"try", "core.try", `
           - id: inner
             use: core.try
@@ -1400,5 +1391,397 @@ func TestIsCatchableRefusesACancellationAnywhereInTheChain(t *testing.T) {
 	}
 	if wrapped := fmt.Errorf("outer: %w", cancelled); isCatchable(wrapped) {
 		t.Fatalf("isCatchable(%v) = true, want a wrapped cancellation uncatchable", wrapped)
+	}
+}
+
+// loopEngine is an engine over the standard Handlers with the given options.
+func loopEngine(t *testing.T, rec *recorder, opts ...Option) *Engine {
+	t.Helper()
+	reg := NewRegistry()
+	for verb, h := range standardHandlers(rec) {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	engine, err := NewEngine(reg, loadEngineManifests(t), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return engine
+}
+
+// traceOf is the ids of the Steps a run completed, in order.
+func traceOf(result Result) []string {
+	trace := []string{}
+	for _, step := range result.Steps {
+		trace = append(trace, step.ID)
+	}
+	return trace
+}
+
+// sentTo is the `to` field of every mail.send call, in order.
+func sentTo(rec *recorder) []string {
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	out := []string{}
+	for _, c := range rec.calls {
+		if c.verb == "mail.send" {
+			out = append(out, c.fields["to"].(string))
+		}
+	}
+	return out
+}
+
+// repeatDefinition counts up in a Board variable until it reaches the given
+// limit, sending the count on every pass, then sends once after the loop.
+func repeatDefinition(until string) string {
+	return `
+id: wf_repeat
+name: Repeat
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: count, t: number, value: 0 }
+steps:
+  - id: loop
+    use: core.repeat
+    until: "` + until + `"
+    steps:
+      - id: bump
+        use: core.set_var
+        with: { key: count, value: "{{var.count + 1}}" }
+      - id: send
+        use: mail.send
+        with: { to: "{{var.count}}" }
+  - id: after
+    use: mail.send
+    with: { to: "done at {{var.count}}" }
+`
+}
+
+func TestEngineRepeatsItsBodyUntilTheConditionHolds(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{var.count >= 3}}")), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"bump", "send", "bump", "send", "bump", "send", "loop", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+	if want := []string{"1", "2", "3", "done at 3"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+	if want := map[string]any{"count": 3.0}; !reflect.DeepEqual(result.Vars, want) {
+		t.Fatalf("vars = %v, want %v", result.Vars, want)
+	}
+}
+
+func TestEngineRepeatRunsItsBodyOnceWhenUntilAlreadyHolds(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{true}}")), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"bump", "send", "loop", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestEngineRepeatFailsAnUntilThatIsNotABoolean(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{null}}")), startInput())
+	var templateErr *TemplateError
+	if !errors.As(err, &templateErr) || templateErr.Field != "until" {
+		t.Fatalf("err = %v, want a *TemplateError naming until", err)
+	}
+	if !isCatchable(err) || errorType(err) != ErrorTypeExpression {
+		t.Fatalf("err = %v, want a catchable expression error", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "loop" {
+		t.Fatalf("result = %+v, want failed at loop", result)
+	}
+	if want := []string{"bump", "send"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestEngineRepeatMayRunExactlyItsCeiling(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec, WithRepeatCeiling(3))
+
+	_, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{var.count >= 3}}")), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"1", "2", "3", "done at 3"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+}
+
+func TestEngineRepeatPastItsCeilingFailsTheRunUncatchably(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec, WithRepeatCeiling(3))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{false}}")), startInput())
+	var ceiling *RepeatCeilingError
+	if !errors.As(err, &ceiling) || ceiling.StepID != "loop" || ceiling.Ceiling != 3 {
+		t.Fatalf("err = %v, want a *RepeatCeilingError naming loop and 3", err)
+	}
+	if isCatchable(err) {
+		t.Fatalf("isCatchable(%v) = true, want a breached ceiling uncatchable", err)
+	}
+	if wrapped := (&StepError{StepID: "outer", Use: "x.y", Err: err}); isCatchable(wrapped) {
+		t.Fatalf("isCatchable(%v) = true, want a wrapped breached ceiling uncatchable", wrapped)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "loop" || result.Err != err {
+		t.Fatalf("result = %+v, want failed at loop", result)
+	}
+	if want := []string{"1", "2", "3"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+	if want := []string{"bump", "send", "bump", "send", "bump", "send"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestEngineRepeatCeilingDefaultsToAThousandPasses(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{false}}")), startInput())
+	var ceiling *RepeatCeilingError
+	if !errors.As(err, &ceiling) || ceiling.Ceiling != DefaultRepeatCeiling {
+		t.Fatalf("err = %v, want a *RepeatCeilingError at %d", err, DefaultRepeatCeiling)
+	}
+	if DefaultRepeatCeiling != 1000 {
+		t.Fatalf("DefaultRepeatCeiling = %d, want 1000", DefaultRepeatCeiling)
+	}
+	if got := len(sentTo(rec)); got != 1000 {
+		t.Fatalf("body ran %d times, want 1000", got)
+	}
+	if got := result.Vars["count"]; got != 1000.0 {
+		t.Fatalf("var.count = %v, want 1000", got)
+	}
+}
+
+func TestNewEngineRefusesARepeatCeilingBelowOne(t *testing.T) {
+	for _, n := range []int{0, -1} {
+		_, err := NewEngine(NewRegistry(), nil, WithRepeatCeiling(n))
+		if !errors.Is(err, ErrRepeatCeiling) {
+			t.Fatalf("NewEngine(WithRepeatCeiling(%d)) err = %v, want ErrRepeatCeiling", n, err)
+		}
+	}
+}
+
+func TestEngineRepeatCeilingCountsPassesPerEntryIntoTheLoop(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec, WithRepeatCeiling(2))
+	def := loadDefinition(t, `
+id: wf_repeat_entries
+name: Repeat entries
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+    with:
+      inputs:
+        - { k: items, label: Items, t: list }
+vars:
+  - { key: n, t: number, value: 0 }
+steps:
+  - id: each
+    use: core.for_each
+    with: { list: "{{triggers.start.items}}" }
+    steps:
+      - id: reset
+        use: core.set_var
+        with: { key: n, value: 0 }
+      - id: loop
+        use: core.repeat
+        until: "{{var.n >= 2}}"
+        steps:
+          - id: bump
+            use: core.set_var
+            with: { key: n, value: "{{var.n + 1}}" }
+`)
+
+	result, err := engine.Run(context.Background(), def, itemsInput([]any{1, 2, 3}))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := strings.Count(strings.Join(traceOf(result), " "), "bump"); got != 6 {
+		t.Fatalf("trace = %v, want six passes of bump across three entries", traceOf(result))
+	}
+}
+
+// forEachDefinition sends to each element of the `items` input, then once
+// after the loop.
+const forEachDefinition = `
+id: wf_for_each
+name: For each
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+    with:
+      inputs:
+        - { k: name, label: Name, t: text }
+        - { k: items, label: Items, t: list }
+vars:
+  - { key: seen, t: number, value: 0 }
+steps:
+  - id: each
+    use: core.for_each
+    with: { list: "{{triggers.start.items}}" }
+    steps:
+      - id: count
+        use: core.set_var
+        with: { key: seen, value: "{{var.seen + 1}}" }
+      - id: send
+        use: mail.send
+        with: { to: "{{steps.each.item}} #{{var.seen}}" }
+  - id: after
+    use: mail.send
+    with: { to: "after {{var.seen}}" }
+`
+
+func itemsInput(items any) RunInput {
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": items}
+	return in
+}
+
+func TestEngineForEachBindsEachItemForItsBody(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, forEachDefinition), itemsInput([]any{"a", "b", "c"}))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"a #1", "b #2", "c #3", "after 3"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+	if want := []string{"count", "send", "count", "send", "count", "send", "each", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+	if result.Steps[6].Output != nil {
+		t.Fatalf("each traced with output %v, want none", result.Steps[6].Output)
+	}
+}
+
+func TestEngineForEachOverAnEmptyListRunsNoPasses(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, forEachDefinition), itemsInput([]any{}))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"each", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+	if want := []string{"after 0"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+}
+
+func TestEngineForEachFailsAListThatIsNotAList(t *testing.T) {
+	for _, tc := range []struct {
+		name, list string
+		want       expressions.ValueType
+	}{
+		{"null", "{{null}}", expressions.TypeNull},
+		{"text", "{{triggers.start.items[0]}}", expressions.TypeText},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := loopEngine(t, rec)
+			def := loadDefinition(t, strings.Replace(forEachDefinition, "{{triggers.start.items}}", tc.list, 1))
+
+			result, err := engine.Run(context.Background(), def, itemsInput([]any{"a"}))
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "each" || stepErr.Use != hatua.ForEachVerb {
+				t.Fatalf("err = %v, want a *StepError naming each", err)
+			}
+			var listErr *ListError
+			if !errors.As(err, &listErr) || listErr.Actual != tc.want {
+				t.Fatalf("err = %v, want a *ListError for %s", err, tc.want)
+			}
+			if got := errorType(err); got != ErrorTypeList {
+				t.Fatalf("errorType = %q, want %q", got, ErrorTypeList)
+			}
+			if !isCatchable(err) {
+				t.Fatalf("isCatchable(%v) = false, want a list error catchable", err)
+			}
+			if result.Status != StatusFailed || result.FailedStep != "each" || len(result.Steps) != 0 {
+				t.Fatalf("result = %+v, want failed at each with nothing completed", result)
+			}
+			if got := rec.verbs(); len(got) != 0 {
+				t.Fatalf("handlers called = %v, want none", got)
+			}
+		})
+	}
+}
+
+func TestEngineCoreEndInsideALoopStopsTheRun(t *testing.T) {
+	rec := &recorder{}
+	engine := loopEngine(t, rec)
+	def := loadDefinition(t, strings.Replace(forEachDefinition, `      - id: send
+        use: mail.send`, `      - id: stop
+        use: core.end
+      - id: send
+        use: mail.send`, 1))
+
+	result, err := engine.Run(context.Background(), def, itemsInput([]any{"a", "b"}))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"count", "stop"}; !slices.Equal(traceOf(result), want) || !result.Ended {
+		t.Fatalf("trace = %v, ended = %v; want %v and ended", traceOf(result), result.Ended, want)
+	}
+}
+
+func TestEngineLoopBodyOutputsAreNotReadableAfterTheLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name, def string
+		in        RunInput
+	}{
+		{"repeat", repeatDefinition("{{var.count >= 2}}"), startInput()},
+		{"for_each", forEachDefinition, itemsInput([]any{"a", "b"})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := loopEngine(t, rec)
+			handlers, err := engine.check(loadDefinition(t, tc.def))
+			if err != nil {
+				t.Fatalf("check: %v", err)
+			}
+			def := loadDefinition(t, tc.def)
+			scope := newScope(engine.functions)
+			scope.SetTrigger(tc.in.Trigger, tc.in.Payload)
+			for _, v := range def.Vars {
+				scope.SetVar(v.Key, v.Value)
+			}
+			run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: handlers}
+			if _, err := run.steps(context.Background(), scope, def.Steps); err != nil {
+				t.Fatalf("steps: %v", err)
+			}
+			steps := scope.Context().Steps
+			if want := []string{"after"}; !slices.Equal(slices.Sorted(maps.Keys(steps)), want) {
+				t.Fatalf("steps readable after the loop = %v, want %v", slices.Sorted(maps.Keys(steps)), want)
+			}
+		})
 	}
 }

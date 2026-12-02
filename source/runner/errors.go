@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
 )
 
@@ -74,6 +75,23 @@ type cancelError struct {
 func (e *cancelError) Error() string { return e.err.Error() }
 func (e *cancelError) Unwrap() error { return e.err }
 func (e *cancelError) uncatchable()  {}
+
+// RepeatCeilingError reports a `core.repeat` whose `until` still did not hold
+// after Ceiling passes of its body, the most one entry into the loop may run.
+// It fails the run and is uncatchable: a `core.try` that caught it would only
+// run the loop again, which is what the ceiling exists to stop.
+type RepeatCeilingError struct {
+	StepID  string
+	Ceiling int
+}
+
+// Error names the Step and the ceiling it reached.
+func (e *RepeatCeilingError) Error() string {
+	return fmt.Sprintf("runner: step %q (%s): until did not hold after %d passes, the repeat ceiling",
+		e.StepID, hatua.RepeatVerb, e.Ceiling)
+}
+
+func (e *RepeatCeilingError) uncatchable() {}
 
 // ConditionError reports a condition that resolved to a value that is not a
 // boolean. It reaches a caller as the Err of a *TemplateError naming the

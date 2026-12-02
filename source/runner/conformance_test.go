@@ -36,13 +36,16 @@ type conformanceCase struct {
 	// hatua.LoadManifests reads.
 	Manifests yaml.Node `yaml:"manifests"`
 	// Context lists the Run Context keys the Host declares.
-	Context  []hatua.ContextKey      `yaml:"context"`
-	Workflow yaml.Node               `yaml:"workflow"`
-	Trigger  string                  `yaml:"trigger"`
-	Payload  map[string]any          `yaml:"payload"`
-	Run      map[string]any          `yaml:"run"`
-	Host     map[string][]hostResult `yaml:"host"`
-	Expect   conformanceExpect       `yaml:"expect"`
+	Context []hatua.ContextKey `yaml:"context"`
+	// RepeatCeiling, when set, is the engine's repeat ceiling for the case;
+	// otherwise the engine's default applies.
+	RepeatCeiling *int                    `yaml:"repeat_ceiling"`
+	Workflow      yaml.Node               `yaml:"workflow"`
+	Trigger       string                  `yaml:"trigger"`
+	Payload       map[string]any          `yaml:"payload"`
+	Run           map[string]any          `yaml:"run"`
+	Host          map[string][]hostResult `yaml:"host"`
+	Expect        conformanceExpect       `yaml:"expect"`
 }
 
 // hostResult is what one call to a scripted Handler returns: Output, or Error
@@ -137,7 +140,11 @@ func runConformanceCase(t *testing.T, path string) {
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, manifests, WithRunContext(c.Context))
+	opts := []Option{WithRunContext(c.Context)}
+	if c.RepeatCeiling != nil {
+		opts = append(opts, WithRepeatCeiling(*c.RepeatCeiling))
+	}
+	engine, err := NewEngine(reg, manifests, opts...)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}

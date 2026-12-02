@@ -1,0 +1,45 @@
+# The runner bounds a core.repeat at its repeat ceiling: when `until` still
+# does not hold after that many passes, the run fails at the repeat. The
+# repeat did not complete, so it is not traced.
+description: a repeat whose condition never holds fails at the ceiling
+repeat_ceiling: 2
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_repeat_ceiling
+  name: Repeat ceiling
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+  steps:
+    - id: loop
+      use: core.repeat
+      until: "{{false}}"
+      steps:
+        - { id: send, use: mail.send, with: { to: again } }
+    - { id: after, use: mail.send, with: { to: never } }
+
+host:
+  mail.send:
+    - output: { sent: to again }
+    - output: { sent: to again }
+
+expect:
+  status: failed
+  trace: [send, send]
+  error:
+    message: repeat ceiling
+    step: loop

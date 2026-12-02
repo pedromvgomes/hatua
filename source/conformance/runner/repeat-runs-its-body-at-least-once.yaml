@@ -1,0 +1,38 @@
+# `until` is tested after the body, so a condition that already holds when
+# the loop is reached still lets the body run once.
+description: a repeat whose condition already holds runs its body once
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_repeat_once
+  name: Repeat once
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+  steps:
+    - id: loop
+      use: core.repeat
+      until: "{{true}}"
+      steps:
+        - { id: send, use: mail.send, with: { to: once } }
+
+host:
+  mail.send:
+    - output: { sent: to once }
+
+expect:
+  status: succeeded
+  trace: [send, loop]

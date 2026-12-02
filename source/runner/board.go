@@ -54,8 +54,9 @@ func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (
 // scope.
 //
 // A container is traced after its children, because it completes when they
-// do. A container whose children end the run did not complete, so it is not
-// traced, and neither is a Step that fails.
+// do: a loop's body Steps are traced as each pass completes them, and the
+// loop once, after its last pass. A container whose children end the run did
+// not complete, so it is not traced, and neither is a Step that fails.
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
 	switch step.Use {
 	case EndVerb:
@@ -63,6 +64,10 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step) (flo
 		return flowEnd, nil
 	case hatua.ForkVerb:
 		return b.fork(ctx, scope, step)
+	case hatua.RepeatVerb:
+		return b.repeat(ctx, scope, step)
+	case hatua.ForEachVerb:
+		return b.forEach(ctx, scope, step)
 	case hatua.SetVarVerb:
 		return flowNext, b.setVar(scope, step)
 	case hatua.MappingVerb:
@@ -131,6 +136,73 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step) (flo
 			return next, err
 		}
 		break
+	}
+	b.complete(step, nil)
+	return flowNext, nil
+}
+
+// repeat runs a `core.repeat`: its body, then its `until`, and the body again
+// for as long as `until` does not hold, so the body runs at least once.
+//
+// `until` is resolved against scope, the Scope the repeat itself reads, so it
+// addresses variables and the repeat's ancestors and earlier siblings, never
+// a Step in the body. One that does not resolve, or resolves to anything but
+// a boolean, fails the repeat with a *StepError whose Err is a *TemplateError
+// naming `until`.
+//
+// Each entry into the loop runs the body at most the engine's repeat ceiling
+// times. When `until` still does not hold after the last of those passes the
+// run fails with a *RepeatCeilingError, which no `core.try` catches.
+func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
+	ceiling := b.engine.repeatCeiling
+	for pass := 1; ; pass++ {
+		next, err := b.steps(ctx, scope.nested(), step.Steps)
+		if err != nil || next != flowNext {
+			return next, err
+		}
+		done, err := condition(scope, "until", hatua.RepeatSlot(step.Until))
+		if err != nil {
+			return flowNext, &StepError{StepID: step.ID, Use: step.Use, Err: err}
+		}
+		if done {
+			break
+		}
+		if pass >= ceiling {
+			return flowNext, &RepeatCeilingError{StepID: step.ID, Ceiling: ceiling}
+		}
+	}
+	b.complete(step, nil)
+	return flowNext, nil
+}
+
+// forEach runs a `core.for_each`: its body once per element of its `list`, in
+// order, with `steps.<id>.item` bound to that element. An empty list runs the
+// body no times.
+//
+// A `list` that does not resolve fails the loop with a *StepError whose Err is
+// a *TemplateError; one that resolves to anything but a list — null included —
+// fails it with a *StepError whose Err is a *ListError. Either way the body
+// does not run.
+//
+// `item` is bound in the Scope each pass's body runs in, and nowhere else, so
+// nothing reads it after the loop, and the loop is traced with no output.
+func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return flowNext, &StepError{StepID: step.ID, Use: step.Use, Err: err}
+	}
+	list, ok := expressions.Normalize(fields[hatua.ForEachListField]).([]any)
+	if !ok {
+		actual := expressions.TypeOf(fields[hatua.ForEachListField])
+		return flowNext, &StepError{StepID: step.ID, Use: step.Use, Err: &ListError{Actual: actual}}
+	}
+	for _, item := range list {
+		pass := scope.nested()
+		pass.RecordOutput(step.ID, map[string]any{"item": item})
+		next, err := b.steps(ctx, pass, step.Steps)
+		if err != nil || next != flowNext {
+			return next, err
+		}
 	}
 	b.complete(step, nil)
 	return flowNext, nil
