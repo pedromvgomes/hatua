@@ -255,7 +255,8 @@ func (r *record) output(step hatua.Step, output map[string]any) {
 }
 
 // attempt returns a try's body, and the flat children of everything in it, to
-// pending, so the record holds only the attempt that runs last.
+// pending, so the record holds only the attempt that runs last. Before the first
+// attempt every entry is already pending, so the call changes nothing.
 func (r *record) attempt(step hatua.Step) {
 	if r == nil {
 		return

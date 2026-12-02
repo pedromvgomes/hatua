@@ -433,9 +433,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step) (flow
 
 	var failure error
 	for attempt := 1; ; attempt++ {
-		if attempt > 1 {
-			b.record.attempt(step)
-		}
+		b.record.attempt(step)
 		next, err := b.steps(ctx, scope.nested(), step.Steps)
 		if err == nil {
 			if next != flowNext {
