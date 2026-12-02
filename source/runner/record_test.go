@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -397,6 +398,231 @@ func TestRecordShowsATryHandingOverToItsHandler(t *testing.T) {
 	}
 	if guard := stepRun(t, result.Execution.Steps, "guard"); guard.Error != nil {
 		t.Fatalf("guard error = %+v, want none: its handler handled the failure", guard.Error)
+	}
+}
+
+// tryLoopDefinition retries a body whose for_each runs a pass per item before
+// lookup, the Step that fails.
+const tryLoopDefinition = `
+id: wf_try_loop
+name: Try a loop
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: each
+        use: core.for_each
+        with: { list: "{{triggers.start.items}}" }
+        steps:
+          - id: send
+            use: mail.send
+            with: { to: "{{steps.each.item}}" }
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: "{{steps.guard.error.step}}" }
+`
+
+func TestRecordHoldsOnlyTheLastAttemptsPassesOfALoopInATry(t *testing.T) {
+	seen := &emissions{}
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy")), WithRecorder(seen.emit))
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"a", "b"}}
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryLoopDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := sentTo(rec); !slices.Equal(got, []string{"a", "b", "a", "b"}) {
+		t.Fatalf("mail.send calls = %v, want both passes in each of two attempts", got)
+	}
+	failedFirst := slices.Contains(seen.outlines(),
+		"running: guard=running each=succeeded[0=succeeded(send=succeeded) 1=succeeded(send=succeeded)] lookup=failed warn=pending")
+	if !failedFirst {
+		t.Fatalf("emissions =\n%s\nwant one showing the first attempt's passes and failure", strings.Join(seen.outlines(), "\n"))
+	}
+	want := "guard=succeeded each=succeeded[0=succeeded(send=succeeded) 1=succeeded(send=succeeded)] lookup=succeeded warn=skipped"
+	if got := outline(result.Execution.Steps); got != want {
+		t.Fatalf("steps = %s, want %s: the loop holds the last attempt's passes and no others", got, want)
+	}
+}
+
+// tryLoopUnreachedDefinition retries a body whose for_each sits between two
+// lookups, so an attempt can fail before it reaches the loop.
+const tryLoopUnreachedDefinition = `
+id: wf_try_loop_unreached
+name: Try a loop it does not reach
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: first
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+      - id: each
+        use: core.for_each
+        with: { list: "{{triggers.start.items}}" }
+        steps:
+          - id: send
+            use: mail.send
+            with: { to: "{{steps.each.item}}" }
+      - id: second
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: "{{steps.guard.error.step}}" }
+`
+
+func TestRecordDropsTheLoopPassesOfAnAttemptThatIsNotTheLast(t *testing.T) {
+	rec := &recorder{}
+	var mu sync.Mutex
+	calls := 0
+	// The first lookup of the first attempt succeeds and every later one
+	// fails: the first attempt runs the loop and fails after it, the second
+	// fails before reaching it.
+	lookup := func(_ context.Context, f map[string]any) (map[string]any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		calls++
+		if calls > 1 {
+			return nil, errors.New("busy")
+		}
+		return map[string]any{"customer": "cust-" + f["name"].(string)}, nil
+	}
+	engine := tryEngine(t, rec, lookup)
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"a", "b"}}
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryLoopUnreachedDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := sentTo(rec); !slices.Equal(got, []string{"a", "b", "first"}) {
+		t.Fatalf("mail.send calls = %v, want the first attempt's passes then the handler", got)
+	}
+	want := "guard=succeeded first=failed each=skipped second=skipped warn=succeeded"
+	if got := outline(result.Execution.Steps); got != want {
+		t.Fatalf("steps = %s, want %s: the loop the last attempt never reached holds no passes", got, want)
+	}
+}
+
+// vaultManifest declares a component with a secret field beside a plain one.
+const vaultManifest = `
+components:
+  - kind: component
+    use: vault.call
+    name: Call the vault
+    fields:
+      - { k: url, label: URL, kind: text, req: true }
+      - { k: token, label: Token, kind: secret, req: true }
+      - { k: extra, label: Extra, kind: secret }
+      - { k: unset, label: Unset, kind: secret }
+    outputs:
+      - { k: ok, label: OK, t: bool }
+`
+
+// vaultDefinition calls the vault at the root and in each pass of a loop.
+const vaultDefinition = `
+id: wf_vault
+name: Vault
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: call
+    use: vault.call
+    with:
+      url: "https://vault.example/{{triggers.start.name}}"
+      token: s3cr3t-token
+      extra: { nested: s3cr3t-nested }
+  - id: each
+    use: core.for_each
+    with: { list: "{{triggers.start.items}}" }
+    steps:
+      - id: again
+        use: vault.call
+        with:
+          url: "{{steps.each.item}}"
+          token: s3cr3t-token
+`
+
+func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
+	manifests := loadEngineManifests(t)
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	var mu sync.Mutex
+	var received []map[string]any
+	reg := NewRegistry()
+	err = reg.Register("vault.call", func(_ context.Context, f map[string]any) (map[string]any, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		received = append(received, f)
+		return map[string]any{"ok": true}, nil
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	seen := &emissions{}
+	engine, err := NewEngine(reg, append(manifests, vault...), WithRunContext(engineContextKeys), WithRecorder(seen.emit))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	if len(received) != 2 || received[0]["token"] != "s3cr3t-token" || received[1]["token"] != "s3cr3t-token" {
+		t.Fatalf("Handler received %#v, want the real token on both calls", received)
+	}
+	if want := map[string]any{"nested": "s3cr3t-nested"}; !reflect.DeepEqual(received[0]["extra"], want) {
+		t.Fatalf("Handler received extra = %#v, want %#v", received[0]["extra"], want)
+	}
+
+	call := stepRun(t, result.Execution.Steps, "call")
+	want := map[string]any{"url": "https://vault.example/Ada", "token": SecretPlaceholder, "extra": SecretPlaceholder}
+	if !reflect.DeepEqual(call.ResolvedInput, want) {
+		t.Fatalf("call resolved_input = %#v, want %#v", call.ResolvedInput, want)
+	}
+	again := stepRun(t, stepRun(t, result.Execution.Steps, "each").Iterations[0].Steps, "again")
+	want = map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}
+	if !reflect.DeepEqual(again.ResolvedInput, want) {
+		t.Fatalf("again resolved_input = %#v, want %#v", again.ResolvedInput, want)
+	}
+
+	for i, x := range append(seen.got, result.Execution) {
+		text, err := yaml.Marshal(x)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") {
+			t.Fatalf("record %d holds a secret:\n%s", i, text)
+		}
 	}
 }
 

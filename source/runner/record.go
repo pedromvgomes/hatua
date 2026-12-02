@@ -2,6 +2,7 @@ package runner
 
 import (
 	"errors"
+	"maps"
 	"reflect"
 	"time"
 
@@ -29,6 +30,16 @@ func WithClock(now func() time.Time) Option {
 	return func(e *Engine) { e.clock = now }
 }
 
+// SecretPlaceholder is what a run's record holds in place of the value of
+// every field its Component Manifest declares `kind: secret`, in the
+// `resolved_input` of each Step using it. The Handler receives the real value;
+// the record, every copy WithRecorder hands out, and Result.Execution never
+// carry it, so a secret never reaches run history.
+const SecretPlaceholder = "***"
+
+// secretKind is the field kind whose value the record never holds.
+const secretKind = "secret"
+
 // stampLayout is how the record writes an instant: UTC, to the millisecond.
 const stampLayout = "2006-01-02T15:04:05.000Z07:00"
 
@@ -50,8 +61,11 @@ const stampLayout = "2006-01-02T15:04:05.000Z07:00"
 // A nil *record records nothing: the Steps of a Block run on a boardRun
 // without one.
 type record struct {
-	clock    func() time.Time
-	emit     func(hatua.Execution)
+	clock func() time.Time
+	emit  func(hatua.Execution)
+	// byUse is the manifest each verb's fields are typed by, read for the
+	// fields whose value the record masks.
+	byUse    map[string]hatua.Manifest
 	runID    string
 	workflow hatua.WorkflowRef
 	trigger  string
@@ -102,6 +116,7 @@ func newRecord(e *Engine, def hatua.Definition, in RunInput) *record {
 	r := &record{
 		clock:    e.clock,
 		emit:     e.emit,
+		byUse:    e.byUse,
 		runID:    in.RunID,
 		workflow: hatua.WorkflowRef{ID: def.ID, Version: def.Version},
 		trigger:  in.Trigger,
@@ -200,11 +215,36 @@ func (r *record) cancelBefore(step hatua.Step, err error) {
 	r.changed()
 }
 
-// input records what step's `with:` map resolved to.
+// input records what step's `with:` map resolved to, with the value of each
+// field step's manifest declares `kind: secret` replaced by
+// SecretPlaceholder. resolved itself is left as it is: it is what the Handler
+// receives.
 func (r *record) input(step hatua.Step, resolved map[string]any) {
 	if entry := r.entry(step); entry != nil {
-		entry.input = copyValue(expressions.Normalize(resolved))
+		entry.input = copyValue(expressions.Normalize(masked(resolved, r.byUse[step.Use])))
 	}
+}
+
+// masked is resolved with the value of every field manifest declares
+// `kind: secret` replaced, whole, by SecretPlaceholder, so nothing nested in
+// it survives either. A secret field left absent or null stays so: there is
+// no value to hide, and a placeholder would claim one was given. resolved is
+// returned unchanged when manifest declares no secret field it holds.
+func masked(resolved map[string]any, manifest hatua.Manifest) map[string]any {
+	var out map[string]any
+	for _, field := range manifest.Fields {
+		if field.Kind != secretKind || resolved[field.K] == nil {
+			continue
+		}
+		if out == nil {
+			out = maps.Clone(resolved)
+		}
+		out[field.K] = SecretPlaceholder
+	}
+	if out == nil {
+		return resolved
+	}
+	return out
 }
 
 // output records what step recorded under `steps.<id>`.

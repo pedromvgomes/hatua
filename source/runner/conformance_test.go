@@ -111,13 +111,16 @@ type expectedExecution struct {
 type expectSteps []expectedStep
 
 // expectedStep is one entry of a record's `steps`. It is written as its status
-// alone, or as a mapping when it also names the error it records or the passes
-// of a loop.
+// alone, or as a mapping when it also names the error it records, what its
+// `with:` map resolved to, or the passes of a loop.
 type expectedStep struct {
-	ID         string
-	Status     string          `yaml:"status"`
-	Error      *expectedRecord `yaml:"error"`
-	Iterations []expectedPass  `yaml:"iterations"`
+	ID     string
+	Status string          `yaml:"status"`
+	Error  *expectedRecord `yaml:"error"`
+	// ResolvedInput, when set, is the entry's whole `resolved_input`, numbers
+	// compared as float64.
+	ResolvedInput any            `yaml:"resolved_input"`
+	Iterations    []expectedPass `yaml:"iterations"`
 }
 
 // expectedPass is one pass of a loop: its status, the error it records and
@@ -348,6 +351,11 @@ func compareSteps(t *testing.T, where string, want expectSteps, got []hatua.Step
 			t.Errorf("%s status = %q, want %q", at, run.Status, step.Status)
 		}
 		compareError(t, at, step.Error, run.Error)
+		if step.ResolvedInput != nil {
+			if want := expressions.Normalize(step.ResolvedInput); !reflect.DeepEqual(run.ResolvedInput, want) {
+				t.Errorf("%s resolved_input = %#v, want %#v", at, run.ResolvedInput, want)
+			}
+		}
 		if len(run.Iterations) != len(step.Iterations) {
 			t.Errorf("%s has %d passes, want %d", at, len(run.Iterations), len(step.Iterations))
 			continue
