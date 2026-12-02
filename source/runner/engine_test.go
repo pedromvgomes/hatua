@@ -1243,6 +1243,10 @@ steps:
 	if want := map[string]any{"greeting": "Dear Ada", "count": 3.0}; !reflect.DeepEqual(result.Steps[0].Output, want) {
 		t.Fatalf("core.map output = %#v, want %#v", result.Steps[0].Output, want)
 	}
+	shape := stepRun(t, result.Execution.Steps, "shape")
+	if want := map[string]any{"entries": map[string]any{"greeting": "Dear Ada", "count": 3.0}}; !reflect.DeepEqual(shape.ResolvedInput, want) {
+		t.Fatalf("core.map resolved_input = %#v, want %#v", shape.ResolvedInput, want)
+	}
 	if want := "to Dear Ada x3"; result.Steps[1].Output["sent"] != want {
 		t.Fatalf("notify output = %v, want sent %q", result.Steps[1].Output, want)
 	}

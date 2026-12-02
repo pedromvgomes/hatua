@@ -234,6 +234,19 @@ func TestRecordListsAnUntakenBranchAsSkipped(t *testing.T) {
 	}
 }
 
+func TestRecordSkipsAnUntakenBranchAsTheForkCompletes(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(true)); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	forkDone := "running: lookup=succeeded split=succeeded mark=succeeded priority=succeeded standard=skipped after=pending"
+	if !slices.Contains(seen.outlines(), forkDone) {
+		t.Fatalf("emissions =\n%s\nwant one with the fork completed and its untaken Branch skipped:\n%s", strings.Join(seen.outlines(), "\n"), forkDone)
+	}
+}
+
 // eachMailDefinition mails, then looks up, each item of the trigger's list.
 const eachMailDefinition = `
 id: wf_each
@@ -297,6 +310,45 @@ func TestRecordGivesEachLoopPassItsOwnIteration(t *testing.T) {
 	}
 	if each.Error == nil || *each.Error != *second.Error {
 		t.Fatalf("each error = %+v, want the failing pass's %+v", each.Error, second.Error)
+	}
+}
+
+func TestRecordEmitsEachLoopPassAsItStartsAndEnds(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	send := handlers["mail.send"]
+	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if f["to"] == "b" {
+			return nil, errors.New("mailbox b is full")
+		}
+		return send(ctx, f)
+	}
+	seen := &emissions{}
+	engine := recordEngine(t, handlers, WithRecorder(seen.emit))
+	in := startInput()
+	in.Payload = map[string]any{"items": []any{"a", "b"}}
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, eachMailDefinition), in); err == nil {
+		t.Fatal("Run succeeded, want the second pass to fail it")
+	}
+	first := "0=succeeded(send=succeeded find=succeeded)"
+	want := []string{
+		"running: each=pending after=pending",
+		"running: each=running after=pending",
+		"running: each=running[0=running(send=pending find=pending)] after=pending",
+		"running: each=running[0=running(send=running find=pending)] after=pending",
+		"running: each=running[0=running(send=succeeded find=pending)] after=pending",
+		"running: each=running[0=running(send=succeeded find=running)] after=pending",
+		"running: each=running[0=running(send=succeeded find=succeeded)] after=pending",
+		"running: each=running[" + first + "] after=pending",
+		"running: each=running[" + first + " 1=running(send=pending find=pending)] after=pending",
+		"running: each=running[" + first + " 1=running(send=running find=pending)] after=pending",
+		"running: each=running[" + first + " 1=running(send=failed find=pending)] after=pending",
+		"running: each=running[" + first + " 1=failed(send=failed find=skipped)] after=pending",
+		"running: each=failed[" + first + " 1=failed(send=failed find=skipped)] after=pending",
+		"failed: each=failed[" + first + " 1=failed(send=failed find=skipped)] after=skipped",
+	}
+	if got := seen.outlines(); !slices.Equal(got, want) {
+		t.Fatalf("emissions =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
 
@@ -396,8 +448,12 @@ func TestRecordShowsATryHandingOverToItsHandler(t *testing.T) {
 	if lookup.Error == nil || !strings.Contains(lookup.Error.Message, "still busy") {
 		t.Fatalf("lookup error = %+v, want the last attempt's", lookup.Error)
 	}
-	if guard := stepRun(t, result.Execution.Steps, "guard"); guard.Error != nil {
+	guard := stepRun(t, result.Execution.Steps, "guard")
+	if guard.Error != nil {
 		t.Fatalf("guard error = %+v, want none: its handler handled the failure", guard.Error)
+	}
+	if want := map[string]any{"attempts": 2.0}; !reflect.DeepEqual(guard.ResolvedInput, want) {
+		t.Fatalf("guard resolved_input = %#v, want %#v", guard.ResolvedInput, want)
 	}
 }
 
@@ -724,7 +780,8 @@ func TestRecordMarksTheStepACancelledRunStoppedBeforeFailed(t *testing.T) {
 		cancel()
 		return map[string]any{"customer": "cust-Ada"}, nil
 	}
-	engine := recordEngine(t, handlers)
+	seen := &emissions{}
+	engine := recordEngine(t, handlers, WithRecorder(seen.emit))
 
 	result, _ := engine.Run(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if result.Status != StatusCancelled {
@@ -734,6 +791,11 @@ func TestRecordMarksTheStepACancelledRunStoppedBeforeFailed(t *testing.T) {
 	want := "lookup=succeeded split=failed mark=skipped priority=skipped standard=skipped after=skipped"
 	if got := outline(x.Steps); x.Status != hatua.RunFailed || got != want {
 		t.Fatalf("record = %s: %s, want failed: %s", x.Status, got, want)
+	}
+	emitted := seen.outlines()
+	stoppedBefore := "running: lookup=succeeded split=failed mark=pending priority=pending standard=pending after=pending"
+	if len(emitted) < 2 || emitted[len(emitted)-2] != stoppedBefore {
+		t.Fatalf("emissions =\n%s\nwant the one before the run ends to be\n%s", strings.Join(emitted, "\n"), stoppedBefore)
 	}
 	split := stepRun(t, x.Steps, "split")
 	if split.Error == nil || split.Error.Code != ErrorCodeCancelled || split.DurationMS != 0 {
