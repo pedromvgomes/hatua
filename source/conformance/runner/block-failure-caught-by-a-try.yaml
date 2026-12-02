@@ -1,0 +1,52 @@
+# A Step that fails inside a Block fails the call with its own error, so a
+# core.try around the call catches it and reads the Step inside the Block as
+# `error.step`. Neither the failed Step nor the call is traced.
+description: a try around a block call names the failing step inside it
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_failure_try
+  name: Block failure try
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  blocks:
+    - id: fetch
+      name: Fetch
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - { id: call, use: block.fetch }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars:
+    caught: "unavailable|lookup|crm is busy"

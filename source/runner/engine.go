@@ -68,8 +68,8 @@ func (e *InvalidDefinitionError) Error() string {
 		len(e.Diagnostics), first.Code, subject, first.Message)
 }
 
-// MissingHandlersError reports the verbs on the root Board that the Registry
-// has no Handler for. Verbs lists each once, in ascending order. It unwraps
+// MissingHandlersError reports the verbs on the root Board, and on every Block
+// it calls, that the Registry has no Handler for. Verbs lists each once, in ascending order. It unwraps
 // to ErrUnregisteredVerb, so errors.Is matches it as a Registry lookup's
 // error would.
 type MissingHandlersError struct {
@@ -85,16 +85,18 @@ func (e *MissingHandlersError) Error() string {
 func (e *MissingHandlersError) Unwrap() error { return ErrUnregisteredVerb }
 
 // UnsupportedStepError names a Step the engine cannot execute: a parallel
-// `core.fork`, a `core.return`, a block call, or a Step holding a region its
-// verb does not own.
+// `core.fork`, a `core.return` on the root Board, or a Step holding a region
+// its verb does not own. StepID is the Step's id on its Board, and Board the
+// Block it sits on, or hatua.RootBoard.
 type UnsupportedStepError struct {
 	StepID string
+	Board  hatua.BoardID
 	Use    string
 }
 
-// Error names the Step and its verb.
+// Error names the Step, as hatua.StepKey names it, and its verb.
 func (e *UnsupportedStepError) Error() string {
-	return fmt.Sprintf("runner: step %q (%s): %v", e.StepID, e.Use, ErrUnsupportedStep)
+	return fmt.Sprintf("runner: step %q (%s): %v", hatua.StepKey(e.Board, e.StepID), e.Use, ErrUnsupportedStep)
 }
 
 // Unwrap exposes ErrUnsupportedStep.
@@ -120,15 +122,21 @@ func (e *VariableError) Unwrap() error { return e.Err }
 // or a condition did not resolve, or its Handler returned an error. Err is
 // that error, as it was returned; errorType reads the failure's type from it.
 // A StepError is catchable by a `core.try` (see isCatchable).
+//
+// StepID is the Step's id on its Board, and Board the Block it sits on, or
+// hatua.RootBoard. A Step in a Block fails the call that ran it with this
+// same error, unwrapped, so the innermost StepError names the Step in the
+// Block rather than the call.
 type StepError struct {
 	StepID string
+	Board  hatua.BoardID
 	Use    string
 	Err    error
 }
 
-// Error names the Step alongside the reason.
+// Error names the Step, as hatua.StepKey names it, alongside the reason.
 func (e *StepError) Error() string {
-	return fmt.Sprintf("runner: step %q (%s): %v", e.StepID, e.Use, e.Err)
+	return fmt.Sprintf("runner: step %q (%s): %v", hatua.StepKey(e.Board, e.StepID), e.Use, e.Err)
 }
 
 // Unwrap exposes the cause.
@@ -163,12 +171,14 @@ func WithRepeatCeiling(n int) Option {
 // Engine runs Workflow Definitions against the Handlers a Host registered.
 //
 // An Engine executes the root Board's Steps in order, descending into each
-// container it reaches. Every Step on the Board, however deeply nested, must
-// be one the engine interprets — a condition `core.fork`, `core.repeat`,
-// `core.for_each`, `core.try`, `core.set_var`, `core.map` or `core.end` — or a
-// Host Step whose verb has a Handler; a definition holding any other Step is
-// refused before anything runs, so a run never stops halfway because it
-// reached something it cannot execute.
+// container it reaches and running each Block a Step calls. Every Step on the
+// root Board and on every Block it reaches, however deeply nested, must be one
+// the engine interprets — a condition `core.fork`, `core.repeat`,
+// `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`, a Block
+// call or, inside a Block, `core.return` — or a Host Step whose verb has a
+// Handler; a definition holding any other Step there is refused before
+// anything runs, so a run never stops halfway because it reached something it
+// cannot execute.
 //
 // An Engine is safe for concurrent use: each Run builds its own Scope, and
 // every Scope shares the Engine's function registry, which nothing writes to
@@ -250,8 +260,10 @@ type RunInput struct {
 // and an error, when:
 //
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
-//   - a root Board Step is not executable: *UnsupportedStepError;
-//   - a root Board verb has no Handler: *MissingHandlersError;
+//   - a Step on the root Board, or on a Block it reaches, is not executable:
+//     *UnsupportedStepError;
+//   - a verb on the root Board, or on a Block it reaches, has no Handler:
+//     *MissingHandlersError;
 //   - in.Trigger is not a Trigger the definition declares: ErrUnknownTrigger;
 //   - the Trigger is a `core.manual` and in.Payload lacks one of its declared
 //     inputs, or gives one a value of another type: *PayloadError;
@@ -275,7 +287,18 @@ type RunInput struct {
 // `attempts`, waiting `backoff_ms` between them, and when the last attempt
 // fails runs its handler with the failure bound as `steps.<id>.error`; a
 // `core.set_var` writes a Board variable; a `core.map` records its entries as
-// its output; a `core.end`, at any depth, stops the run.
+// its output; a `core.end`, at any depth and on any Board, stops the run.
+//
+// A Block call runs the Block's Steps in a Scope of their own: the call's
+// `with:` map resolved against the caller's Scope and typed by the Block's
+// params, the Run Context, and the Block's variables, seeded afresh on every
+// call — never the Trigger, the workflow's variables or the caller's Steps. A
+// `core.return` binds the Block's declared outputs and ends the call,
+// wherever in the Block it sits: no loop around it runs another pass, and no
+// `core.try` around it retries or handles anything, because a return is not a
+// failure. What it bound is the call's output, an empty object when the Block
+// ran out of Steps without one, recorded under `steps.<call id>`. A Step in a
+// Block that fails fails the call with the inner Step's own *StepError.
 //
 // A Step reads exactly its ancestors and the Steps that completed before it
 // beside one of them: a container's children run in a Scope nested in the
@@ -360,40 +383,50 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 
 // check refuses a definition the engine must not start: one the validator
 // rejects, one holding a Step the engine cannot execute, or one using a verb
-// with no Handler. Only the root Board is checked for the last two, since no
-// Step that could enter a block is accepted.
+// with no Handler. The last two are checked on the root Board and on every
+// Block it reaches through calls, at any depth; a Block nothing reaches never
+// runs, so it is not checked.
 //
-// It returns the Handler for every Host verb on the root Board, looked up
-// once, so the run executes exactly the Handlers it checked.
+// It returns the Handler for every Host verb on those Boards, looked up once,
+// so the run executes exactly the Handlers it checked.
 func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context})
 	if len(validity.All) > 0 {
 		return nil, &InvalidDefinitionError{Diagnostics: validity.All}
 	}
 
+	boards := reachableBoards(def)
+
 	var unsupported *UnsupportedStepError
-	hatua.WalkSteps(def.Steps, func(step hatua.Step) {
-		if unsupported == nil && !executable(step) {
-			unsupported = &UnsupportedStepError{StepID: step.ID, Use: step.Use}
-		}
-	})
+	for _, board := range boards {
+		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
+			if unsupported == nil && !executable(board.ID, step) {
+				unsupported = &UnsupportedStepError{StepID: step.ID, Board: board.ID, Use: step.Use}
+			}
+		})
+	}
 	if unsupported != nil {
 		return nil, unsupported
 	}
 
 	handlers := map[string]Handler{}
 	var missing []string
-	hatua.WalkSteps(def.Steps, func(step hatua.Step) {
-		if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || slices.Contains(missing, step.Use) {
-			return
-		}
-		h, err := e.registry.Lookup(step.Use)
-		if err != nil {
-			missing = append(missing, step.Use)
-			return
-		}
-		handlers[step.Use] = h
-	})
+	for _, board := range boards {
+		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
+			if _, call := hatua.BlockIDOf(step.Use); call {
+				return
+			}
+			if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || slices.Contains(missing, step.Use) {
+				return
+			}
+			h, err := e.registry.Lookup(step.Use)
+			if err != nil {
+				missing = append(missing, step.Use)
+				return
+			}
+			handlers[step.Use] = h
+		})
+	}
 	if len(missing) > 0 {
 		slices.Sort(missing)
 		return nil, &MissingHandlersError{Verbs: missing}
@@ -401,14 +434,43 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	return handlers, nil
 }
 
-// executable reports whether the engine can run step: a condition
+// reachableBoards is the root Board followed by every Block a call reaches
+// from it, directly or through other Blocks, each once, in the order a
+// depth-first walk of the calls first reaches it. A call naming no declared
+// Block reaches nothing.
+func reachableBoards(def hatua.Definition) []hatua.Board {
+	boards := []hatua.Board{*hatua.BoardOf(def, hatua.RootBoard)}
+	seen := map[string]bool{}
+	var visit func(steps []hatua.Step)
+	visit = func(steps []hatua.Step) {
+		hatua.WalkSteps(steps, func(step hatua.Step) {
+			id, call := hatua.BlockIDOf(step.Use)
+			if !call || id == hatua.RootBoard || seen[id] {
+				return
+			}
+			seen[id] = true
+			board := hatua.BoardOf(def, id)
+			if board == nil {
+				return
+			}
+			boards = append(boards, *board)
+			visit(board.Steps)
+		})
+	}
+	visit(def.Steps)
+	return boards
+}
+
+// executable reports whether the engine can run step on board: a condition
 // `core.fork` holding only Branches, a `core.repeat` or `core.for_each`
 // holding only a body, a `core.try` holding only a body and a handler, or a
-// leaf that is a `core.end`, `core.set_var`, `core.map` or a Host verb.
+// leaf that is a `core.end`, `core.set_var`, `core.map`, a Block call, a
+// `core.return` on a Block's Board, or a Host verb.
 //
 // A fork is a condition fork when any Branch carries a `when`; one where
-// none does is a parallel fork, which the engine does not run.
-func executable(step hatua.Step) bool {
+// none does is a parallel fork, which the engine does not run. A
+// `core.return` on the root Board has no Block call to end.
+func executable(board hatua.BoardID, step hatua.Step) bool {
 	if step.Use == hatua.ForkVerb {
 		return len(step.Steps) == 0 && len(step.Handler) == 0 &&
 			slices.ContainsFunc(step.Branches, func(b hatua.Branch) bool { return b.When != "" })
@@ -425,9 +487,11 @@ func executable(step hatua.Step) bool {
 	switch step.Use {
 	case EndVerb, hatua.SetVarVerb, hatua.MappingVerb:
 		return true
+	case hatua.ReturnVerb:
+		return board != hatua.RootBoard
 	}
 	if _, call := hatua.BlockIDOf(step.Use); call {
-		return false
+		return true
 	}
 	return !strings.HasPrefix(step.Use, corePrefix)
 }

@@ -80,15 +80,20 @@ func (e *cancelError) uncatchable()  {}
 // after Ceiling passes of its body, the most one entry into the loop may run.
 // It fails the run and is uncatchable: a `core.try` that caught it would only
 // run the loop again, which is what the ceiling exists to stop.
+//
+// StepID is the repeat's id on its Board, and Board the Block it sits on, or
+// hatua.RootBoard.
 type RepeatCeilingError struct {
 	StepID  string
+	Board   hatua.BoardID
 	Ceiling int
 }
 
-// Error names the Step and the ceiling it reached.
+// Error names the Step, as hatua.StepKey names it, and the ceiling it
+// reached.
 func (e *RepeatCeilingError) Error() string {
 	return fmt.Sprintf("runner: step %q (%s): until did not hold after %d passes, the repeat ceiling",
-		e.StepID, hatua.RepeatVerb, e.Ceiling)
+		hatua.StepKey(e.Board, e.StepID), hatua.RepeatVerb, e.Ceiling)
 }
 
 func (e *RepeatCeilingError) uncatchable() {}

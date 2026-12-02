@@ -1,0 +1,43 @@
+# A Step that fails inside a Block, with no core.try around it, fails the run
+# at that Step: the run's failed Step is its id on the Block's Board, and the
+# error names it with the Block, as `<block>/<step>`.
+description: a failure inside a block fails the run at the inner step
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_failure
+  name: Block failure
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  blocks:
+    - id: fetch
+      name: Fetch
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+  steps:
+    - { id: call, use: block.fetch }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: '"fetch/lookup"'
+    type: unavailable
+    step: lookup

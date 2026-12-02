@@ -1,0 +1,65 @@
+# A Block call resolves its `with:` map against the caller's Scope, typed by
+# the Block's params, and the Block reads them as `params.<k>` — from its
+# Steps and from its own variables' Templates. What its core.return binds is
+# the call's output, read by the caller as `steps.<call>.<k>`. The Block's
+# Steps are traced as they complete, and the call once, after them.
+description: a block call binds its params and returns its outputs
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_block_params
+  name: Block params
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: name, label: Name, t: text }
+  vars:
+    - { key: greeting, t: text, value: none }
+  blocks:
+    - id: greet
+      name: Greet
+      params:
+        - { k: name, label: Name, t: text }
+      outputs:
+        - { k: greeting, label: Greeting, t: text }
+      vars:
+        - { key: salutation, t: text, value: "Dear {{params.name}}" }
+      steps:
+        - id: send
+          use: mail.send
+          with: { to: "{{params.name}}" }
+        - id: ret
+          use: core.return
+          with: { greeting: "{{var.salutation}}, {{steps.send.sent}}" }
+  steps:
+    - id: hello
+      use: block.greet
+      with: { name: "{{triggers.start.name}}" }
+    - id: record
+      use: core.set_var
+      with: { key: greeting, value: "{{steps.hello.greeting}}" }
+
+host:
+  mail.send:
+    - output: { sent: sent to Ada }
+
+expect:
+  status: succeeded
+  trace: [send, ret, hello, record]
+  vars:
+    greeting: Dear Ada, sent to Ada

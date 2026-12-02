@@ -1,0 +1,45 @@
+# A Block's variables are its own and seeded afresh on every call: two calls
+# each start from the declared value, and neither reads what the other wrote.
+# A root variable under the same key is the workflow's, which no Block
+# reads or writes.
+description: each block call starts with fresh variables
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_vars
+  name: Block vars
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: n, t: number, value: 10 }
+    - { key: seen, t: text, value: none }
+  blocks:
+    - id: bump
+      name: Bump
+      outputs:
+        - { k: count, label: Count, t: number }
+      vars:
+        - { key: n, t: number, value: 0 }
+      steps:
+        - id: inc
+          use: core.set_var
+          with: { key: n, value: "{{var.n + 1}}" }
+        - id: ret
+          use: core.return
+          with: { count: "{{var.n}}" }
+  steps:
+    - { id: first, use: block.bump }
+    - { id: second, use: block.bump }
+    - id: record
+      use: core.set_var
+      with: { key: seen, value: "{{steps.first.count}}|{{steps.second.count}}|{{var.n}}" }
+
+expect:
+  status: succeeded
+  trace: [inc, ret, first, inc, ret, second, record]
+  vars:
+    n: 10
+    seen: "1|1|10"

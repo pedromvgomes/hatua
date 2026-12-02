@@ -1,0 +1,57 @@
+# A core.return inside a core.repeat ends the Block call: the loop runs no
+# further pass and its `until` is not tested again, so a loop whose `until`
+# never holds stops well short of the repeat ceiling.
+description: a return inside a repeat ends the block call
+repeat_ceiling: 5
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_return_repeat
+  name: Block return repeat
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: result, t: number, value: 0 }
+  blocks:
+    - id: count
+      name: Count
+      outputs:
+        - { k: total, label: Total, t: number }
+      vars:
+        - { key: n, t: number, value: 0 }
+      steps:
+        - id: loop
+          use: core.repeat
+          until: "{{false}}"
+          steps:
+            - id: bump
+              use: core.set_var
+              with: { key: n, value: "{{var.n + 1}}" }
+            - id: check
+              use: core.fork
+              branches:
+                - label: Enough
+                  when: "{{var.n >= 2}}"
+                  steps:
+                    - id: done
+                      use: core.return
+                      with: { total: "{{var.n}}" }
+                - label: Otherwise
+                  steps: []
+        - id: never
+          use: core.return
+          with: { total: "{{var.n}}" }
+  steps:
+    - { id: call, use: block.count }
+    - id: record
+      use: core.set_var
+      with: { key: result, value: "{{steps.call.total}}" }
+
+expect:
+  status: succeeded
+  trace: [bump, check, bump, done, call, record]
+  vars:
+    result: 2

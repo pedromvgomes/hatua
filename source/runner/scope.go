@@ -117,6 +117,27 @@ func (s *Scope) nested() *Scope {
 	return child
 }
 
+// callee returns the Scope a Block's Steps run in when it is called from s:
+// params as its parameters, s's Run Context, instant and functions, and
+// nothing else. It has no Trigger, no Step outputs, and variables of its own,
+// so a Block reads only what its Board declares and the Run Context, and
+// nothing it writes reaches the caller or a later call.
+func (s *Scope) callee(params map[string]any) *Scope {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	child := &Scope{
+		params:    normalizeMap(params),
+		run:       s.run,
+		vars:      &variables{},
+		functions: s.functions,
+	}
+	if s.now != nil {
+		now := *s.now
+		child.now = &now
+	}
+	return child
+}
+
 // mergeFunctions merges Hatua's core functions with the Host's functions in
 // host, which may be nil, refusing a Host function that shares a qualified
 // name with a core one.
