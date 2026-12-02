@@ -68,7 +68,7 @@ export const logEntry = z.strictObject({
 export type LogEntry = z.infer<typeof logEntry>
 
 /**
- * The record of one run of a Workflow Definition, handed to Hatua by the Host and rendered as run history. Read-only: Hatua never produces one, because it never executes anything.
+ * The record of one run of a Workflow Definition, rendered as run history. The Runner (hatua.dev/runner) produces one for each run, and a Host may also hand one in from its own runner. Hatua only reads it: the designer never edits an execution.
  * An execution REFERENCES its definition by version rather than embedding it. That is why published versions are immutable and retained — painting a three-week-old run against today's definition would put durations on steps that did not exist and silently drop steps that did.
  * There is no run-level metadata block. Totals and pivots (`tokens per model`, `tokens per step`) are derived by Hatua from the per-step values below, using the `measure` / `dimension` roles the component manifests declare. That keeps runners from each inventing their own summary shape.
  */

@@ -22,7 +22,8 @@ const (
 	StepSkipped   StepStatus = "skipped"
 )
 
-// Execution records one run. It references its Definition by version rather
+// Execution records one run. The Runner (hatua.dev/runner) produces one for
+// each run, and a Host may also hand one in from its own runner. It references its Definition by version rather
 // than embedding it: painting an old run against today's definition would put
 // durations on steps that did not exist and silently drop steps that did.
 //
