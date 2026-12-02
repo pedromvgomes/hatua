@@ -14,28 +14,10 @@ import (
 	"hatua.dev/go/expressions"
 )
 
-// engineManifests declares every verb the engine tests use, core verbs
-// included: the validator holds a core verb to a manifest exactly as it holds
-// a Host's.
+// engineManifests declares every non-core verb the engine tests use; the
+// engine resolves core verbs through the SDK's core manifests.
 const engineManifests = `
 components:
-  - kind: trigger
-    use: core.manual
-    name: Manual
-    fields: []
-    outputs:
-      - { k: name, label: Name, t: text }
-      - { k: count, label: Count, t: number }
-  - kind: component
-    use: core.end
-    name: End
-    fields: []
-    outputs: []
-  - kind: component
-    use: core.fork
-    name: Fork
-    fields: []
-    outputs: []
   - kind: component
     use: crm.lookup
     name: Look up customer

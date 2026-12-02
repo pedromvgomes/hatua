@@ -165,8 +165,10 @@ type Engine struct {
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
-// validates every definition against manifests, which must declare every
-// verb a definition uses, the core ones included.
+// validates every definition against manifests, the Host's own, which must
+// declare every non-core verb a definition uses. The core verbs resolve
+// through hatua.CoreManifests; a Host manifest under a core verb wins over
+// the SDK's, as it does in the SDK's validator.
 //
 // It returns ErrNilRegistry when reg is nil, and an error when a Host
 // function given through WithFunctions shares a name with a core function.
@@ -179,9 +181,12 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		manifests: slices.Clone(manifests),
 		byUse:     make(map[string]hatua.Manifest, len(manifests)),
 	}
-	// The last manifest declaring a verb wins, as it does in the SDK's
-	// validator, so a Step's fields are typed by the manifest they were
-	// checked against.
+	// The last manifest declaring a verb wins, Host manifests after the core
+	// ones, as in the SDK's validator, so a Step's fields are typed by the
+	// manifest they were checked against.
+	for _, manifest := range hatua.CoreManifests() {
+		e.byUse[manifest.Use] = manifest
+	}
 	for _, manifest := range e.manifests {
 		e.byUse[manifest.Use] = manifest
 	}
