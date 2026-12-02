@@ -921,3 +921,169 @@ func TestRecordIsNotChangedByAHostEditingItsCopy(t *testing.T) {
 		t.Fatalf("RunInput payload = %#v, want it untouched", in.Payload)
 	}
 }
+
+// bag is a named map type: a value of it in a Handler's output is copied
+// through reflection rather than as a map[string]any.
+type bag map[string]any
+
+// typedOutput is what a Handler returns that holds a container of every kind
+// the record copies, nested, typed and nil.
+func typedOutput() map[string]any {
+	return map[string]any{
+		"customer": "cust-Ada",
+		"nested":   map[string]any{"list": []any{"a", map[string]any{"deep": "b"}}},
+		"tags":     []string{"x", "y"},
+		"scores":   map[string]int{"x": 1},
+		"rows":     []map[string]any{{"k": "v"}},
+		"bag":      bag{"none": nil, "list": []any{"z"}},
+		"noTags":   []string(nil),
+		"noScores": map[string]int(nil),
+		"count":    3,
+	}
+}
+
+// typedOutputWant is typedOutput as the record holds it: numbers normalised,
+// every container of the same type and contents.
+func typedOutputWant() map[string]any {
+	out := typedOutput()
+	out["count"] = 3.0
+	return out
+}
+
+// scribble overwrites, in place, every container typedOutput holds.
+func scribble(output map[string]any) {
+	output["customer"] = "scribbled"
+	nested := output["nested"].(map[string]any)
+	nested["list"].([]any)[0] = "scribbled"
+	nested["list"].([]any)[1].(map[string]any)["deep"] = "scribbled"
+	output["tags"].([]string)[0] = "scribbled"
+	output["scores"].(map[string]int)["x"] = 99
+	output["rows"].([]map[string]any)[0]["k"] = "scribbled"
+	b := output["bag"].(bag)
+	b["none"] = "scribbled"
+	b["list"].([]any)[0] = "scribbled"
+}
+
+func TestRecordHoldsADeepCopyOfAHandlersOutput(t *testing.T) {
+	var returned map[string]any
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		returned = typedOutput()
+		return returned, nil
+	}
+	send := handlers["mail.send"]
+	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		scribble(returned)
+		return send(ctx, f)
+	}
+	engine := recordEngine(t, handlers)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if returned["customer"] != "scribbled" {
+		t.Fatalf("the Handler's own output = %#v, want it scribbled by the later Step", returned)
+	}
+	lookup := stepRun(t, result.Execution.Steps, "lookup")
+	if want := typedOutputWant(); !reflect.DeepEqual(lookup.Output, want) {
+		t.Fatalf("lookup output = %#v, want %#v as the Handler returned it", lookup.Output, want)
+	}
+	output := lookup.Output.(map[string]any)
+	if output["noTags"].([]string) != nil || output["noScores"].(map[string]int) != nil {
+		t.Fatalf("nil containers recorded as %#v and %#v, want them nil", output["noTags"], output["noScores"])
+	}
+	if b := output["bag"].(bag); b["none"] != nil {
+		t.Fatalf("bag none = %#v, want nil", b["none"])
+	}
+}
+
+func TestRecordIsNotChangedByAHostEditingTypedValuesInItsCopy(t *testing.T) {
+	emit := func(x hatua.Execution) {
+		for _, step := range x.Steps {
+			if output, ok := step.Output.(map[string]any); ok && step.ID == "lookup" {
+				scribble(output)
+			}
+		}
+	}
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		return typedOutput(), nil
+	}
+	engine := recordEngine(t, handlers, WithRecorder(emit))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	lookup := stepRun(t, result.Execution.Steps, "lookup")
+	if want := typedOutputWant(); !reflect.DeepEqual(lookup.Output, want) {
+		t.Fatalf("lookup output = %#v, want %#v", lookup.Output, want)
+	}
+}
+
+func TestRecordHoldsNoPayloadForARunFiredWithout(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+	def := loadDefinition(t, `
+id: wf_bare
+name: Bare
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - { id: send, use: mail.send, with: { to: Ada } }
+`)
+	in := startInput()
+	in.Payload = nil
+
+	result, err := engine.Run(context.Background(), def, in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for i, x := range append(seen.got, result.Execution) {
+		if x.Trigger == nil || x.Trigger.ID != "start" || x.Trigger.Payload != nil {
+			t.Fatalf("record %d trigger = %+v, want start with no payload", i, x.Trigger)
+		}
+	}
+}
+
+func TestRecordListsOnlyTheCallWhenARunIsCancelledInsideABlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handlers := standardHandlers(&recorder{})
+	send := handlers["mail.send"]
+	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		cancel()
+		return send(ctx, f)
+	}
+	seen := &emissions{}
+	engine := recordEngine(t, handlers, WithRecorder(seen.emit))
+	def := loadDefinition(t, blockDefinition(greetBlock, `
+  - id: hello
+    use: block.greet
+    with: { who: "{{triggers.start.name}}" }
+  - id: after
+    use: crm.lookup
+    with: { name: Ada }`))
+
+	result, _ := engine.Run(ctx, def, startInput())
+	if result.Status != StatusCancelled {
+		t.Fatalf("status = %q, want cancelled", result.Status)
+	}
+	x := result.Execution
+	if got, want := outline(x.Steps), "hello=failed after=skipped"; x.Status != hatua.RunFailed || got != want {
+		t.Fatalf("record = %s: %s, want failed: %s", x.Status, got, want)
+	}
+	hello := stepRun(t, x.Steps, "hello")
+	if hello.Error == nil || hello.Error.Code != ErrorCodeCancelled || !strings.Contains(hello.Error.Message, fmt.Sprintf("%q", hatua.StepKey("greet", "ret"))) {
+		t.Fatalf("hello error = %+v, want code %q naming greet/ret", hello.Error, ErrorCodeCancelled)
+	}
+	for i, got := range seen.outlines() {
+		if strings.Contains(got, "send=") || strings.Contains(got, "ret=") {
+			t.Fatalf("emission %d = %s, want the Block's Steps never listed", i, got)
+		}
+	}
+}
