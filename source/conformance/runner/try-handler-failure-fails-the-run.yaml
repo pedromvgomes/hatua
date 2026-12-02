@@ -42,3 +42,10 @@ expect:
     message: fallback is down
     type: offline
     step: fallback
+  execution:
+    status: failed
+    steps:
+      guard: { status: failed, error: { code: offline, message: fallback is down } }
+      lookup: { status: failed, error: { code: unavailable, message: crm is busy } }
+      fallback: { status: failed, error: { code: offline, message: fallback is down } }
+      after: skipped

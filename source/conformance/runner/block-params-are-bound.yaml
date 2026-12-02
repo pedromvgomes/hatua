@@ -63,3 +63,8 @@ expect:
   trace: [send, ret, hello, record]
   vars:
     greeting: Dear Ada, sent to Ada
+  execution:
+    status: succeeded
+    steps:
+      hello: succeeded
+      record: succeeded

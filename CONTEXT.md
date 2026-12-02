@@ -15,8 +15,9 @@ and the next step's inputs, branches and loops. Read *and* written by Hatua.
 _Avoid_: workflow, spec, pipeline, DAG
 
 **Workflow Execution**:
-The record of one past or in-flight run of a **Workflow Definition**, handed to Hatua by the **Host**
-and rendered as run history. Read-only — Hatua never produces one.
+The record of one past or in-flight run of a **Workflow Definition**, rendered as run history. The
+**Runner** produces one for each run, and a **Host** may also hand one in from its own runner. Hatua
+only reads it.
 _Avoid_: run, history, trace, instance
 
 **Host**:
@@ -28,8 +29,8 @@ _Avoid_: consumer, client, parent app
 The program that executes a **Workflow Definition**, calling for each **Step** the handler a **Host**
 registered for its **Component**. Hatua ships one, separate from the SDKs, so that reading and
 validating a definition never carries execution with it — the SDKs themselves never execute. A Runner
-supplies the walk and nothing else: the code behind a **Component** or a **Function** is the
-**Host**'s.
+produces a **Workflow Execution** for each run. It supplies the walk and the record of it, and
+nothing else: the code behind a **Component** or a **Function** is the **Host**'s.
 _Avoid_: engine, executor, interpreter, scheduler
 
 **Component Manifest**:

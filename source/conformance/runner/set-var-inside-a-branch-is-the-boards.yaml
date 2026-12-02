@@ -53,3 +53,9 @@ expect:
   trace: [mark, split, notify]
   vars:
     route: priority
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      mark: succeeded
+      notify: succeeded

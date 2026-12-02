@@ -43,3 +43,13 @@ expect:
   error:
     message: repeat ceiling
     step: loop
+  execution:
+    status: failed
+    steps:
+      loop:
+        status: failed
+        error: { code: repeat_ceiling, message: repeat ceiling }
+        iterations:
+          - { status: succeeded, steps: { send: succeeded } }
+          - { status: succeeded, steps: { send: succeeded } }
+      after: skipped

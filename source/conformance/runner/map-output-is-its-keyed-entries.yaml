@@ -53,3 +53,10 @@ expect:
   vars:
     label: cust-Ada (2)
     next: 3
+  execution:
+    status: succeeded
+    steps:
+      lookup: succeeded
+      shape: succeeded
+      keep_label: succeeded
+      keep_next: succeeded

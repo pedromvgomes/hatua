@@ -55,3 +55,8 @@ expect:
   trace: [bump, check, bump, done, call, record]
   vars:
     result: 2
+  execution:
+    status: succeeded
+    steps:
+      call: succeeded
+      record: succeeded

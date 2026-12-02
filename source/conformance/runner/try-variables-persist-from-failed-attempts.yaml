@@ -48,3 +48,10 @@ expect:
   status: succeeded
   trace: [count, count, count, catch, guard]
   vars: { tries: 3, caught: "after 3 tries" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      count: succeeded
+      lookup: { status: failed, error: { code: error, message: crm is busy } }
+      catch: succeeded

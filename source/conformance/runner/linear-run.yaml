@@ -45,3 +45,8 @@ host:
 expect:
   status: succeeded
   trace: [lookup, notify]
+  execution:
+    status: succeeded
+    steps:
+      lookup: succeeded
+      notify: succeeded

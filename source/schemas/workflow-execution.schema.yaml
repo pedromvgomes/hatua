@@ -3,8 +3,9 @@ $schema: https://json-schema.org/draft/2020-12/schema
 $id: https://hatua.dev/schemas/workflow-execution.json
 title: Workflow Execution
 description: >-
-  The record of one run of a Workflow Definition, handed to Hatua by the Host and rendered as run
-  history. Read-only: Hatua never produces one, because it never executes anything.
+  The record of one run of a Workflow Definition, rendered as run history.
+  The Runner (hatua.dev/runner) produces one for each run, and a Host may also hand one in from its
+  own runner. Hatua only reads it: the designer never edits an execution.
 
   An execution REFERENCES its definition by version rather than embedding it. That is why published
   versions are immutable and retained — painting a three-week-old run against today's definition

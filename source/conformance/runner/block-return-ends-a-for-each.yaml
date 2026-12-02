@@ -75,3 +75,8 @@ expect:
   trace: [send, check, send, hit, search, record]
   vars:
     found: grace
+  execution:
+    status: succeeded
+    steps:
+      search: succeeded
+      record: succeeded

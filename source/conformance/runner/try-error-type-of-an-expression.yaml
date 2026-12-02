@@ -47,3 +47,10 @@ expect:
   status: succeeded
   trace: [catch, guard]
   vars: { caught: "expression|decide" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      decide: { status: failed, error: { code: expression, message: not a boolean } }
+      lookup: skipped
+      catch: succeeded

@@ -48,3 +48,9 @@ expect:
   status: succeeded
   trace: [catch, guard]
   vars: { caught: "list|each|runner: list resolved to text, not a list" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      each: { status: failed, error: { code: list, message: not a list } }
+      catch: succeeded

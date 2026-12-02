@@ -92,6 +92,67 @@ type conformanceExpect struct {
 	// must hold exactly these keys and values, numbers compared as float64.
 	Vars  map[string]any `yaml:"vars"`
 	Error *expectedError `yaml:"error"`
+	// Execution is the record the run ends with: its status and the state of
+	// every Step in it.
+	Execution *expectedExecution `yaml:"execution"`
+}
+
+// expectedExecution is the Workflow Execution a run must end with. Steps lists
+// every entry of the record's `steps`, in order; a case that leaves out a Step
+// the record holds, or lists one it does not, fails.
+type expectedExecution struct {
+	Status string      `yaml:"status"`
+	Steps  expectSteps `yaml:"steps"`
+}
+
+// expectSteps is a list of Step entries written as a mapping from Step id to
+// what the entry must hold, so a case reads as `id: status` per line. The
+// mapping's order is the record's order.
+type expectSteps []expectedStep
+
+// expectedStep is one entry of a record's `steps`. It is written as its status
+// alone, or as a mapping when it also names the error it records, what its
+// `with:` map resolved to, or the passes of a loop.
+type expectedStep struct {
+	ID     string
+	Status string          `yaml:"status"`
+	Error  *expectedRecord `yaml:"error"`
+	// ResolvedInput, when set, is the entry's whole `resolved_input`, numbers
+	// compared as float64.
+	ResolvedInput any            `yaml:"resolved_input"`
+	Iterations    []expectedPass `yaml:"iterations"`
+}
+
+// expectedPass is one pass of a loop: its status, the error it records and
+// the entries of its own `steps`.
+type expectedPass struct {
+	Status string          `yaml:"status"`
+	Error  *expectedRecord `yaml:"error"`
+	Steps  expectSteps     `yaml:"steps"`
+}
+
+// expectedRecord is an error a record holds. Code must match; Message is a
+// substring of the recorded message.
+type expectedRecord struct {
+	Code    string `yaml:"code"`
+	Message string `yaml:"message"`
+}
+
+func (s *expectSteps) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: steps is a mapping from Step id to its state", node.Line)
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		step := expectedStep{ID: node.Content[i].Value}
+		value := node.Content[i+1]
+		if value.Kind == yaml.ScalarNode {
+			step.Status = value.Value
+		} else if err := value.Decode(&step); err != nil {
+			return err
+		}
+		*s = append(*s, step)
+	}
+	return nil
 }
 
 // expectedError is the failure a run must end with. Every field that is set
@@ -144,12 +205,15 @@ func runConformanceCase(t *testing.T, path string) {
 	if c.RepeatCeiling != nil {
 		opts = append(opts, WithRepeatCeiling(*c.RepeatCeiling))
 	}
+	var emitted []hatua.Execution
+	opts = append(opts, WithRecorder(func(x hatua.Execution) { emitted = append(emitted, x) }))
 	engine, err := NewEngine(reg, manifests, opts...)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
 
 	result, runErr := engine.Run(context.Background(), def, RunInput{
+		RunID:   "run_conformance",
 		Trigger: c.Trigger,
 		Payload: c.Payload,
 		Run:     c.Run,
@@ -189,6 +253,144 @@ func runConformanceCase(t *testing.T, path string) {
 		}
 	}
 	checkExpectedError(t, c.Expect.Error, result, runErr)
+	if c.Expect.Status != "refused" {
+		checkExecution(t, c.Expect.Execution, result.Execution, emitted)
+	}
+}
+
+// checkExecution holds the record a run ends with to the case's expectation,
+// to the SDK's loader, and to the stream of copies the run handed the Host:
+// the first shows a run just begun, the last is the record the run ends with,
+// and every one loads.
+func checkExecution(t *testing.T, want *expectedExecution, got hatua.Execution, emitted []hatua.Execution) {
+	t.Helper()
+	if want == nil {
+		t.Error("case has no expect.execution")
+	} else {
+		if string(got.Status) != want.Status {
+			t.Errorf("execution status = %q, want %q", got.Status, want.Status)
+		}
+		compareSteps(t, "execution", want.Steps, got.Steps)
+	}
+	assertLoads(t, "Result.Execution", got)
+	if len(emitted) == 0 {
+		t.Fatal("the recorder was never called")
+	}
+	for i, x := range emitted {
+		assertLoads(t, fmt.Sprintf("emission %d", i), x)
+	}
+	if first := emitted[0]; first.Status != hatua.RunRunning || first.FinishedAt != "" {
+		t.Errorf("first emission = %s %q, want a running record with no finish", first.Status, first.FinishedAt)
+	}
+	for _, step := range emitted[0].Steps {
+		if step.Status != hatua.StepPending {
+			t.Errorf("first emission holds %s as %s, want pending", step.ID, step.Status)
+		}
+	}
+	if last := emitted[len(emitted)-1]; !reflect.DeepEqual(last, got) {
+		t.Errorf("last emission = %+v, want Result.Execution %+v", last, got)
+	}
+	if got.Status == hatua.RunRunning || got.FinishedAt == "" {
+		t.Errorf("final record is %s with finish %q, want a finished run", got.Status, got.FinishedAt)
+	}
+	if left := unsettled(got.Steps); left != "" {
+		t.Errorf("final record leaves %s pending or running", left)
+	}
+}
+
+// unsettled is the id of the first Step in steps, in any loop pass too, that is
+// still pending or running, or "".
+func unsettled(steps []hatua.StepRun) string {
+	for _, step := range steps {
+		if step.Status == hatua.StepPending || step.Status == hatua.StepRunning {
+			return step.ID
+		}
+		for _, pass := range step.Iterations {
+			if id := unsettled(pass.Steps); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
+// assertLoads marshals x as the SDK reads a Workflow Execution and loads it
+// back.
+func assertLoads(t *testing.T, what string, x hatua.Execution) {
+	t.Helper()
+	data, err := yaml.Marshal(x)
+	if err != nil {
+		t.Errorf("%s: marshal: %v", what, err)
+		return
+	}
+	if _, err := hatua.LoadExecution(data); err != nil {
+		t.Errorf("%s: LoadExecution: %v\n%s", what, err, data)
+	}
+}
+
+// compareSteps holds got to want entry by entry, naming where in the record a
+// difference is.
+func compareSteps(t *testing.T, where string, want expectSteps, got []hatua.StepRun) {
+	t.Helper()
+	ids := make([]string, 0, len(got))
+	for _, run := range got {
+		ids = append(ids, run.ID)
+	}
+	wantIDs := make([]string, 0, len(want))
+	for _, step := range want {
+		wantIDs = append(wantIDs, step.ID)
+	}
+	if !reflect.DeepEqual(ids, wantIDs) {
+		t.Errorf("%s steps = %v, want %v", where, ids, wantIDs)
+		return
+	}
+	for i, step := range want {
+		run := got[i]
+		at := where + "/" + step.ID
+		if string(run.Status) != step.Status {
+			t.Errorf("%s status = %q, want %q", at, run.Status, step.Status)
+		}
+		compareError(t, at, step.Error, run.Error)
+		if step.ResolvedInput != nil {
+			if want := expressions.Normalize(step.ResolvedInput); !reflect.DeepEqual(run.ResolvedInput, want) {
+				t.Errorf("%s resolved_input = %#v, want %#v", at, run.ResolvedInput, want)
+			}
+		}
+		if len(run.Iterations) != len(step.Iterations) {
+			t.Errorf("%s has %d passes, want %d", at, len(run.Iterations), len(step.Iterations))
+			continue
+		}
+		for j, pass := range step.Iterations {
+			iteration := run.Iterations[j]
+			passAt := fmt.Sprintf("%s[%d]", at, j)
+			if iteration.Index != j {
+				t.Errorf("%s index = %d, want %d", passAt, iteration.Index, j)
+			}
+			if string(iteration.Status) != pass.Status {
+				t.Errorf("%s status = %q, want %q", passAt, iteration.Status, pass.Status)
+			}
+			compareError(t, passAt, pass.Error, iteration.Error)
+			compareSteps(t, passAt, pass.Steps, iteration.Steps)
+		}
+	}
+}
+
+// compareError holds a record's error to the one a case expects, or to none.
+func compareError(t *testing.T, at string, want *expectedRecord, got *hatua.RunError) {
+	t.Helper()
+	switch {
+	case want == nil && got != nil:
+		t.Errorf("%s records error %+v, want none", at, *got)
+	case want != nil && got == nil:
+		t.Errorf("%s records no error, want code %q", at, want.Code)
+	case want != nil:
+		if got.Code != want.Code {
+			t.Errorf("%s error code = %q, want %q", at, got.Code, want.Code)
+		}
+		if !strings.Contains(got.Message, want.Message) {
+			t.Errorf("%s error message %q does not contain %q", at, got.Message, want.Message)
+		}
+	}
 }
 
 func checkExpectedError(t *testing.T, want *expectedError, result Result, err error) {

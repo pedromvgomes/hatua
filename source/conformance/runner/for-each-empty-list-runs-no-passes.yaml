@@ -40,3 +40,8 @@ host:
 expect:
   status: succeeded
   trace: [each, after]
+  execution:
+    status: succeeded
+    steps:
+      each: succeeded
+      after: succeeded

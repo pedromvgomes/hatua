@@ -1054,8 +1054,8 @@ relationship between them.
 
 ## The Runs view
 
-A **Workflow Execution** is history: Hatua renders what the **Host** hands over and never produces
-one. What makes it drawable at all is that an execution **references** its definition by version, so
+A **Workflow Execution** is history: the designer only reads one, rendering what the **Host** hands
+over. The **Runner** produces one for each run, and a Host's own runner may as well. What makes it drawable at all is that an execution **references** its definition by version, so
 the map is drawn against the version that ran and not against today's Draft — a three-week-old run
 painted on the current definition puts durations on Steps that did not exist and silently drops the
 ones that did.

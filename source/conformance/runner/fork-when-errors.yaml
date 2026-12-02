@@ -52,3 +52,10 @@ expect:
   error:
     type: expression
     step: split
+  execution:
+    status: failed
+    steps:
+      check: succeeded
+      split: { status: failed, error: { code: expression, message: is not present } }
+      approve: skipped
+      reject: skipped

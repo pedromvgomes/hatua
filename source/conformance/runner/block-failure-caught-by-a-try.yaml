@@ -50,3 +50,9 @@ expect:
   trace: [catch, guard]
   vars:
     caught: "unavailable|lookup|crm is busy"
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      call: { status: failed, error: { code: unavailable, message: crm is busy } }
+      catch: succeeded

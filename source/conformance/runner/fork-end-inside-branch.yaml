@@ -48,3 +48,11 @@ host:
 expect:
   status: succeeded
   trace: [some, stop]
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      some: succeeded
+      stop: succeeded
+      fallback: skipped
+      after: skipped

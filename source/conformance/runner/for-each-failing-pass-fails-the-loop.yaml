@@ -1,0 +1,71 @@
+# A pass of a core.for_each whose Step fails ends failed with that Step's
+# error, its Steps not yet reached are skipped, and the loop fails with it: no
+# later pass starts and the Steps after the loop are skipped. The passes
+# before it stay succeeded.
+description: a failing pass fails the for_each and stops its later passes
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { people: [ada, grace, linus] }
+
+workflow:
+  id: wf_for_each_failing_pass
+  name: For each failing pass
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: people, label: People, t: list }
+  steps:
+    - id: each
+      use: core.for_each
+      with: { list: "{{triggers.start.people}}" }
+      steps:
+        - id: send
+          use: mail.send
+          with: { to: "{{steps.each.item}}" }
+        - id: log
+          use: mail.send
+          with: { to: "logged {{steps.each.item}}" }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  mail.send:
+    - output: { sent: to ada }
+    - output: { sent: logged ada }
+    - error: { message: mailbox full, type: unavailable }
+
+expect:
+  status: failed
+  trace: [send, log]
+  error:
+    message: mailbox full
+    type: unavailable
+    step: send
+  execution:
+    status: failed
+    steps:
+      each:
+        status: failed
+        error: { code: unavailable, message: mailbox full }
+        iterations:
+          - { status: succeeded, steps: { send: succeeded, log: succeeded } }
+          - status: failed
+            error: { code: unavailable, message: mailbox full }
+            steps:
+              send: { status: failed, error: { code: unavailable, message: mailbox full } }
+              log: skipped
+      after: skipped

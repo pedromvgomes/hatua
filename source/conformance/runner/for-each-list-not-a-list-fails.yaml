@@ -42,3 +42,7 @@ expect:
     message: not a list
     type: list
     step: each
+  execution:
+    status: failed
+    steps:
+      each: { status: failed, error: { code: list, message: resolved to text, not a list } }

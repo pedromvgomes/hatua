@@ -53,3 +53,11 @@ expect:
   status: succeeded
   trace: [first, first, second, guard, after]
   vars: { caught: none }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      first: succeeded
+      second: succeeded
+      catch: skipped
+      after: succeeded

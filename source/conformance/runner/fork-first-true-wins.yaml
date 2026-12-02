@@ -54,3 +54,11 @@ host:
 expect:
   status: succeeded
   trace: [some, split, after]
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      many: skipped
+      some: succeeded
+      any: skipped
+      after: succeeded
