@@ -1,5 +1,7 @@
 package runner
 
+import hatua "hatua.dev/go"
+
 // Status says how a run finished.
 type Status string
 
@@ -27,15 +29,21 @@ type StepResult struct {
 
 // Result describes one run that started executing Steps.
 //
-// Steps lists every Step that completed, nested ones included, in the order
-// each completed. A container completes when its children do, so it is
-// listed after them; one whose children stopped the run, at a `core.end` or
-// by failing, did not complete and is not listed. A Step that failed, or that
-// was running when the context was cancelled, is not among them: FailedStep
-// names it instead.
+// Execution is the record of the run: every Step the run reached, with its
+// status, inputs, output and failure, and each pass of a loop on its own. It
+// is the copy WithRecorder hands out last, and shares nothing with the run.
+//
+// Steps is the order Steps completed in, nested ones and those inside a Block
+// included, each attempt of a `core.try` and each pass of a loop counted
+// again. A container completes when its children do, so it is listed after
+// them; one whose children stopped the run, at a `core.end` or by failing,
+// did not complete and is not listed. A Step that failed, or that was running
+// when the context was cancelled, is not among them: FailedStep names it
+// instead.
 type Result struct {
-	Status Status
-	Steps  []StepResult
+	Status    Status
+	Execution hatua.Execution
+	Steps     []StepResult
 	// Vars is the root Board's variables as the run stopped, keyed by
 	// variable key, with every number a float64. It is nil when the workflow
 	// declares no variables.

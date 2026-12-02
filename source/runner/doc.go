@@ -16,6 +16,12 @@
 // engine's repeat ceiling (DefaultRepeatCeiling unless WithRepeatCeiling says
 // otherwise).
 //
+// Every run produces its record, a Workflow Execution (hatua.Execution), built
+// while the run proceeds rather than reconstructed after it: each Step's
+// status, resolved inputs, output, duration and failure, and each pass of a
+// loop on its own. Engine.Run returns it as Result.Execution, and WithRecorder
+// hands the Host a copy at every change, so a run can be watched as it goes.
+//
 // The dependency runs one way. The runner imports the SDK; the SDK never
 // imports the runner, so a program that only reads or validates Workflow
 // Definitions carries none of the execution machinery.

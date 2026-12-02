@@ -1,0 +1,445 @@
+package runner
+
+import (
+	"errors"
+	"reflect"
+	"time"
+
+	hatua "hatua.dev/go"
+	"hatua.dev/go/expressions"
+)
+
+// WithRecorder hands the Host the Workflow Execution of every run as it is
+// built. emit is called synchronously, on the goroutine running Engine.Run,
+// with an independent deep copy of the record each time it changes: when the
+// run starts, when each Step starts, completes or fails, when each pass of a
+// loop starts and ends, and when the run ends. Nothing the run does afterwards
+// changes a copy it has handed out, so emit may keep it.
+//
+// An Engine running several runs at once calls emit from each of them, so an
+// emit that shares state across runs guards it itself.
+func WithRecorder(emit func(hatua.Execution)) Option {
+	return func(e *Engine) { e.emit = emit }
+}
+
+// WithClock sets the wall clock a run's record reads for `started_at`,
+// `finished_at` and every `duration_ms`; time.Now when not given. It is not
+// the instant dt.now() reads, which RunInput.Now sets.
+func WithClock(now func() time.Time) Option {
+	return func(e *Engine) { e.clock = now }
+}
+
+// stampLayout is how the record writes an instant: UTC, to the millisecond.
+const stampLayout = "2006-01-02T15:04:05.000Z07:00"
+
+// record builds the Workflow Execution of one run while the run proceeds. A
+// boardRun tells it when a Step starts, completes, fails or is skipped, at the
+// places it already traces, so it never walks a Board of its own.
+//
+// Its `steps` are flat: the children of a `core.fork`'s Branches, and of a
+// `core.try`'s body and handler, are listed after their container in the
+// container's own list. Only a loop nests, through its iterations, each pass
+// with a list of its own. A Block call is one entry, and the Steps of the
+// Block are not listed.
+//
+// A list is entered with every Step in it `pending`. A Step is `running` from
+// its start until it completes or fails; one still `pending` when the region
+// holding it stops — a fork's untaken Branch, a try's handler that did not
+// run, everything after a failure or a `core.end` — is `skipped`.
+//
+// A nil *record records nothing: the Steps of a Block run on a boardRun
+// without one.
+type record struct {
+	clock    func() time.Time
+	emit     func(hatua.Execution)
+	runID    string
+	workflow hatua.WorkflowRef
+	trigger  string
+	payload  map[string]any
+	status   hatua.RunStatus
+	started  time.Time
+	finished time.Time
+	root     *frame
+	// frames is the list each Step the run reaches is found in: the root
+	// list first, then the steps of each loop pass the run is inside.
+	frames []*frame
+	// passes is the loop pass each frame after the root one belongs to.
+	passes []*iterationEntry
+}
+
+// frame is one flat list of Step entries: the run's `steps`, or one loop
+// pass's. A Step id is unique on its Board, so it names one entry in a frame.
+type frame struct {
+	steps []*stepEntry
+	byID  map[string]*stepEntry
+}
+
+// stepEntry is one Step's account in a frame.
+type stepEntry struct {
+	id         string
+	status     hatua.StepStatus
+	started    time.Time
+	durationMS float64
+	input      any
+	output     any
+	err        *hatua.RunError
+	iterations []*iterationEntry
+}
+
+// iterationEntry is one pass of a loop.
+type iterationEntry struct {
+	index      int
+	status     hatua.StepStatus
+	started    time.Time
+	durationMS float64
+	err        *hatua.RunError
+	steps      *frame
+}
+
+// newRecord starts the record of a run of def fired as in, with every Step of
+// the root list pending, and emits it.
+func newRecord(e *Engine, def hatua.Definition, in RunInput) *record {
+	r := &record{
+		clock:    e.clock,
+		emit:     e.emit,
+		runID:    in.RunID,
+		workflow: hatua.WorkflowRef{ID: def.ID, Version: def.Version},
+		trigger:  in.Trigger,
+		payload:  copyMap(in.Payload),
+		status:   hatua.RunRunning,
+		root:     newFrame(def.Steps),
+	}
+	r.started = r.clock()
+	r.frames = []*frame{r.root}
+	r.changed()
+	return r
+}
+
+// newFrame is a frame holding list, and the flat children of every container
+// in it, each pending.
+func newFrame(list []hatua.Step) *frame {
+	f := &frame{byID: map[string]*stepEntry{}}
+	for _, step := range flatList(list) {
+		entry := &stepEntry{id: step.ID, status: hatua.StepPending}
+		f.steps = append(f.steps, entry)
+		f.byID[step.ID] = entry
+	}
+	return f
+}
+
+// flatList is list with the flat children of each Step after it, depth first.
+func flatList(list []hatua.Step) []hatua.Step {
+	var out []hatua.Step
+	for _, step := range list {
+		out = append(out, step)
+		out = append(out, flatChildren(step)...)
+	}
+	return out
+}
+
+// flatChildren is every Step listed flat after step: each Branch of a fork,
+// and a try's body then its handler, in order, with their own flat children.
+// A loop's body is recorded in its iterations, and a Block call's Steps not at
+// all, so neither has flat children.
+func flatChildren(step hatua.Step) []hatua.Step {
+	switch step.Use {
+	case hatua.ForkVerb:
+		var out []hatua.Step
+		for _, branch := range step.Branches {
+			out = append(out, flatList(branch.Steps)...)
+		}
+		return out
+	case hatua.TryVerb:
+		return append(flatList(step.Steps), flatList(step.Handler)...)
+	}
+	return nil
+}
+
+// entry is step's account in the list the run is in, or nil when there is
+// none.
+func (r *record) entry(step hatua.Step) *stepEntry {
+	if r == nil {
+		return nil
+	}
+	return r.frames[len(r.frames)-1].byID[step.ID]
+}
+
+// start marks step running.
+func (r *record) start(step hatua.Step) {
+	entry := r.entry(step)
+	if entry == nil {
+		return
+	}
+	*entry = stepEntry{id: entry.id, status: hatua.StepRunning, started: r.clock()}
+	r.changed()
+}
+
+// finish marks step succeeded, or failed with err, and skips each of its
+// flat children still pending: a Branch the fork did not take, a handler the
+// try did not run, and whatever a failure or a `core.end` left unstarted.
+func (r *record) finish(step hatua.Step, err error) {
+	entry := r.entry(step)
+	if entry == nil {
+		return
+	}
+	entry.durationMS = since(entry.started, r.clock())
+	entry.status, entry.err = outcome(err)
+	r.skip(flatChildren(step))
+	r.changed()
+}
+
+// cancelBefore marks step, which a cancelled run stopped before starting,
+// failed with err: it is the Step the run stopped at, and the record has no
+// other place to say why.
+func (r *record) cancelBefore(step hatua.Step, err error) {
+	entry := r.entry(step)
+	if entry == nil {
+		return
+	}
+	entry.status, entry.err = outcome(err)
+	r.changed()
+}
+
+// input records what step's `with:` map resolved to.
+func (r *record) input(step hatua.Step, resolved map[string]any) {
+	if entry := r.entry(step); entry != nil {
+		entry.input = copyValue(expressions.Normalize(resolved))
+	}
+}
+
+// output records what step recorded under `steps.<id>`.
+func (r *record) output(step hatua.Step, output map[string]any) {
+	if entry := r.entry(step); entry != nil && output != nil {
+		entry.output = copyValue(expressions.Normalize(output))
+	}
+}
+
+// attempt returns a try's body, and the flat children of everything in it, to
+// pending, so the record holds only the attempt that runs last.
+func (r *record) attempt(step hatua.Step) {
+	if r == nil {
+		return
+	}
+	for _, child := range flatList(step.Steps) {
+		if entry := r.entry(child); entry != nil {
+			*entry = stepEntry{id: entry.id, status: hatua.StepPending}
+		}
+	}
+}
+
+// skip marks each of steps still pending skipped.
+func (r *record) skip(steps []hatua.Step) {
+	for _, step := range steps {
+		if entry := r.entry(step); entry != nil && entry.status == hatua.StepPending {
+			entry.status = hatua.StepSkipped
+		}
+	}
+}
+
+// beginPass starts pass index of loop, with every Step of its body pending,
+// and makes its list the one the run is in until endPass.
+func (r *record) beginPass(loop hatua.Step, index int) {
+	if r == nil {
+		return
+	}
+	pass := &iterationEntry{index: index, status: hatua.StepRunning, started: r.clock(), steps: newFrame(loop.Steps)}
+	if entry := r.entry(loop); entry != nil {
+		entry.iterations = append(entry.iterations, pass)
+	}
+	r.frames = append(r.frames, pass.steps)
+	r.passes = append(r.passes, pass)
+	r.changed()
+}
+
+// endPass ends the pass beginPass started: succeeded, or failed with err, and
+// every Step of it still pending skipped.
+func (r *record) endPass(err error) {
+	if r == nil || len(r.passes) == 0 {
+		return
+	}
+	pass := r.passes[len(r.passes)-1]
+	r.passes = r.passes[:len(r.passes)-1]
+	r.frames = r.frames[:len(r.frames)-1]
+	pass.durationMS = since(pass.started, r.clock())
+	pass.status, pass.err = outcome(err)
+	pass.steps.skipPending()
+	r.changed()
+}
+
+// end closes the record: the run's status, when it finished, and every Step
+// still pending skipped.
+func (r *record) end(status Status) {
+	r.finished = r.clock()
+	r.status = hatua.RunFailed
+	if status == StatusSucceeded {
+		r.status = hatua.RunSucceeded
+	}
+	r.root.skipPending()
+	r.changed()
+}
+
+// skipPending marks every entry still pending skipped, in every pass of every
+// loop in the frame too.
+func (f *frame) skipPending() {
+	for _, entry := range f.steps {
+		if entry.status == hatua.StepPending {
+			entry.status = hatua.StepSkipped
+		}
+		for _, pass := range entry.iterations {
+			pass.steps.skipPending()
+		}
+	}
+}
+
+// changed hands the Host a copy of the record, when it asked for one.
+func (r *record) changed() {
+	if r.emit != nil {
+		r.emit(r.execution())
+	}
+}
+
+// execution is the record as a Workflow Execution, sharing nothing with it.
+func (r *record) execution() hatua.Execution {
+	x := hatua.Execution{
+		RunID:     r.runID,
+		Status:    r.status,
+		Workflow:  r.workflow,
+		Trigger:   &hatua.TriggerFired{ID: r.trigger, Payload: copyMap(r.payload)},
+		StartedAt: stamp(r.started),
+		Steps:     r.root.runs(),
+	}
+	if r.status != hatua.RunRunning {
+		x.FinishedAt = stamp(r.finished)
+		x.DurationMS = since(r.started, r.finished)
+	}
+	return x
+}
+
+// runs is the frame's entries as StepRuns.
+func (f *frame) runs() []hatua.StepRun {
+	out := make([]hatua.StepRun, 0, len(f.steps))
+	for _, entry := range f.steps {
+		run := hatua.StepRun{
+			ID:            entry.id,
+			Status:        entry.status,
+			DurationMS:    entry.durationMS,
+			ResolvedInput: copyValue(entry.input),
+			Output:        copyValue(entry.output),
+			Error:         copyError(entry.err),
+		}
+		for _, pass := range entry.iterations {
+			run.Iterations = append(run.Iterations, hatua.Iteration{
+				Index:      pass.index,
+				Status:     pass.status,
+				DurationMS: pass.durationMS,
+				Steps:      pass.steps.runs(),
+				Error:      copyError(pass.err),
+			})
+		}
+		out = append(out, run)
+	}
+	return out
+}
+
+// outcome is the status a Step or a pass ends with, and the error it records:
+// succeeded with none when err is nil, failed with err otherwise.
+func outcome(err error) (hatua.StepStatus, *hatua.RunError) {
+	if err == nil {
+		return hatua.StepSucceeded, nil
+	}
+	return hatua.StepFailed, &hatua.RunError{Message: err.Error(), Code: errorCode(err)}
+}
+
+// errorCode is the code the record gives err: ErrorCodeCancelled for a
+// cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling, and
+// the error's type as errorType reads it otherwise.
+func errorCode(err error) string {
+	var cancelled *cancelError
+	if errors.As(err, &cancelled) {
+		return ErrorCodeCancelled
+	}
+	var ceiling *RepeatCeilingError
+	if errors.As(err, &ceiling) {
+		return ErrorCodeRepeatCeiling
+	}
+	return errorType(err)
+}
+
+// since is the milliseconds from start to end, never below 0.
+func since(start, end time.Time) float64 {
+	return max(0, float64(end.Sub(start))/float64(time.Millisecond))
+}
+
+// stamp writes t as the record writes an instant.
+func stamp(t time.Time) string {
+	return t.UTC().Format(stampLayout)
+}
+
+func copyError(err *hatua.RunError) *hatua.RunError {
+	if err == nil {
+		return nil
+	}
+	out := *err
+	return &out
+}
+
+func copyMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	return copyValue(m).(map[string]any)
+}
+
+// copyValue is a deep copy of v: every map and slice in it, at any depth, is
+// a new one of the same type. Anything else — a pointer, a struct — is copied
+// as Go copies it.
+func copyValue(v any) any {
+	switch value := v.(type) {
+	case nil:
+		return nil
+	case map[string]any:
+		out := make(map[string]any, len(value))
+		for k, item := range value {
+			out[k] = copyValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = copyValue(item)
+		}
+		return out
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		if rv.IsNil() {
+			return v
+		}
+		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(iter.Key(), copyAs(rv.Type().Elem(), iter.Value()))
+		}
+		return out.Interface()
+	case reflect.Slice:
+		if rv.IsNil() {
+			return v
+		}
+		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := range rv.Len() {
+			out.Index(i).Set(copyAs(rv.Type().Elem(), rv.Index(i)))
+		}
+		return out.Interface()
+	}
+	return v
+}
+
+// copyAs is a deep copy of v, an element of type t.
+func copyAs(t reflect.Type, v reflect.Value) reflect.Value {
+	c := copyValue(v.Interface())
+	if c == nil {
+		return reflect.Zero(t)
+	}
+	return reflect.ValueOf(c)
+}

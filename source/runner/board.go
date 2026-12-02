@@ -42,6 +42,10 @@ type boardRun struct {
 	// returned is what the `core.return` that ended this Block call bound,
 	// keyed by the Block's declared outputs.
 	returned map[string]any
+	// record is the run's record, told of every Step this Board starts and
+	// ends. It is nil on a Block's Board: a call is one entry in the record,
+	// and the Steps of the Block are not listed.
+	record *record
 }
 
 // steps runs list in order against scope. It stops at the first Step that
@@ -49,11 +53,14 @@ type boardRun struct {
 // returning flowEnd or flowReturn.
 //
 // The context is checked before each Step: a run cancelled between Steps
-// stops with a *cancelError naming the Step it did not start.
+// stops with a *cancelError naming the Step it did not start, which the record
+// marks failed with it.
 func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (flow, error) {
 	for _, step := range list {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return flowNext, &cancelError{err: fmt.Errorf("runner: run cancelled before step %q: %w", hatua.StepKey(b.board, step.ID), ctxErr)}
+			err := &cancelError{err: fmt.Errorf("runner: run cancelled before step %q: %w", hatua.StepKey(b.board, step.ID), ctxErr)}
+			b.record.cancelBefore(step, err)
+			return flowNext, err
 		}
 		next, err := b.step(ctx, scope, step)
 		if err != nil || next != flowNext {
@@ -73,7 +80,19 @@ func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (
 // the Block call did not complete, so it is not traced, and neither is a Step
 // that fails. A Block call is traced once its Block completes, after the
 // Block's own Steps.
+//
+// The record marks step running before it runs and, once it hands control
+// back, succeeded — a `core.end` or `core.return` included — or failed with
+// its error.
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
+	b.record.start(step)
+	next, err := b.execute(ctx, scope, step)
+	b.record.finish(step, err)
+	return next, err
+}
+
+// execute runs step by its verb.
+func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
 	if blockID, ok := hatua.BlockIDOf(step.Use); ok {
 		return b.call(ctx, scope, step, blockID)
 	}
@@ -99,9 +118,10 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step) (flo
 	return flowNext, b.component(ctx, scope, step)
 }
 
-// complete traces step as completed with output.
+// complete traces step as completed with output, and records the output.
 func (b *boardRun) complete(step hatua.Step, output map[string]any) {
 	b.trace = append(b.trace, StepResult{ID: step.ID, Use: step.Use, Output: output})
+	b.record.output(step, output)
 }
 
 // fail is the *StepError for step, on this Board, failing with err.
@@ -140,6 +160,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, bloc
 	if err != nil {
 		return flowNext, b.fail(step, err)
 	}
+	b.record.input(step, params)
 	inner := scope.callee(params)
 	for _, v := range block.Vars {
 		value, err := seedValue(inner, v)
@@ -244,6 +265,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step)
 	if err != nil {
 		return b.fail(step, err)
 	}
+	b.record.input(step, fields)
 	out, err := b.handlers[step.Use](ctx, fields)
 	if err != nil {
 		stepErr := b.fail(step, err)
@@ -304,10 +326,15 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step) (flo
 // Each entry into the loop runs the body at most the engine's repeat ceiling
 // times. When `until` still does not hold after the last of those passes the
 // run fails with a *RepeatCeilingError, which no `core.try` catches.
+//
+// Each pass is one iteration in the record, indexed from 0, holding its
+// body's own values.
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
 	ceiling := b.engine.repeatCeiling
 	for pass := 1; ; pass++ {
+		b.record.beginPass(step, pass-1)
 		next, err := b.steps(ctx, scope.nested(), step.Steps)
+		b.record.endPass(err)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -337,20 +364,25 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step) (f
 //
 // `item` is bound in the Scope each pass's body runs in, and nowhere else, so
 // nothing reads it after the loop, and the loop is traced with no output.
+// Each pass is one iteration in the record, indexed from 0, holding its
+// body's own values.
 func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
 	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 	if err != nil {
 		return flowNext, b.fail(step, err)
 	}
+	b.record.input(step, fields)
 	list, ok := expressions.Normalize(fields[hatua.ForEachListField]).([]any)
 	if !ok {
 		actual := expressions.TypeOf(fields[hatua.ForEachListField])
 		return flowNext, b.fail(step, &ListError{Actual: actual})
 	}
-	for _, item := range list {
+	for i, item := range list {
 		pass := scope.nested()
 		pass.RecordOutput(step.ID, map[string]any{"item": item})
+		b.record.beginPass(step, i)
 		next, err := b.steps(ctx, pass, step.Steps)
+		b.record.endPass(err)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -388,16 +420,22 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step) (
 //
 // The try is traced once, after the region that completed it, with no output:
 // its failure is a binding for the handler, not something a later Step reads.
+// The record returns the body to pending before each attempt after the first,
+// so it holds the body of the attempt that ran last.
 func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
 	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 	if err != nil {
 		return flowNext, b.fail(step, err)
 	}
+	b.record.input(step, fields)
 	attempts := max(1, int(numberField(fields, "attempts")))
 	backoff := time.Duration(max(0, numberField(fields, "backoff_ms")) * float64(time.Millisecond))
 
 	var failure error
 	for attempt := 1; ; attempt++ {
+		if attempt > 1 {
+			b.record.attempt(step)
+		}
 		next, err := b.steps(ctx, scope.nested(), step.Steps)
 		if err == nil {
 			if next != flowNext {
@@ -522,6 +560,7 @@ func (b *boardRun) setVar(scope *Scope, step hatua.Step) error {
 		}
 		value = resolved
 	}
+	b.record.input(step, map[string]any{"key": key, "value": value})
 	scope.SetVar(key, value)
 	b.complete(step, nil)
 	return nil
@@ -535,6 +574,7 @@ func (b *boardRun) mapping(scope *Scope, step hatua.Step) error {
 	if err != nil {
 		return b.fail(step, err)
 	}
+	b.record.input(step, fields)
 	out, _ := fields["entries"].(map[string]any)
 	if out == nil {
 		out = map[string]any{}

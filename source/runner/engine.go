@@ -37,6 +37,9 @@ var (
 	// ErrUnknownTrigger reports a run started by a Trigger the Workflow
 	// Definition does not declare.
 	ErrUnknownTrigger = errors.New("runner: trigger is not declared by the workflow")
+	// ErrNoRunID reports a run started without a RunInput.RunID, which its
+	// record needs to name it.
+	ErrNoRunID = errors.New("runner: run id is empty")
 )
 
 // InvalidDefinitionError reports a Workflow Definition the SDK's validator
@@ -194,6 +197,10 @@ type Engine struct {
 	context   []hatua.ContextKey
 	// repeatCeiling is the most body passes per entry into a `core.repeat`.
 	repeatCeiling int
+	// emit is the Host's recorder, as WithRecorder gave it, or nil.
+	emit func(hatua.Execution)
+	// clock is the wall clock a run's record reads.
+	clock func() time.Time
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
@@ -228,6 +235,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	for _, opt := range opts {
 		opt(e)
 	}
+	if e.clock == nil {
+		e.clock = time.Now
+	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
 	}
@@ -241,6 +251,8 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 
 // RunInput is what starts one run.
 type RunInput struct {
+	// RunID names the run, as the `run_id` of its record. It is required.
+	RunID string
 	// Trigger is the id of the Trigger that fired, which the definition must
 	// declare.
 	Trigger string
@@ -259,6 +271,7 @@ type RunInput struct {
 // Before any Step runs, Run refuses the definition, returning a zero Result
 // and an error, when:
 //
+//   - in.RunID is empty: ErrNoRunID;
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
@@ -312,7 +325,24 @@ type RunInput struct {
 // *RepeatCeilingError, for StatusFailed; and for StatusCancelled an error
 // that wraps ctx.Err(), checked before each Step, after a Handler fails and
 // throughout a `core.try`'s wait between attempts.
+//
+// Once Steps have started, the run also builds its Workflow Execution, the
+// record of the run, and returns it as Result.Execution. Its `run_id` is
+// in.RunID, its `workflow` def's id and version, and its `trigger` in.Trigger
+// with in.Payload. Its `started_at`, `finished_at` and every `duration_ms`
+// read the clock WithClock gives, time.Now otherwise — never in.Now. Its
+// status is `running` until the run ends, then `succeeded`, or `failed` for a
+// run that failed or was cancelled; a cancelled one names the code
+// ErrorCodeCancelled on the Step it stopped at and on each container around
+// it. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
+// and its `output` what it recorded under `steps.<id>`; each pass of a loop
+// records its body's own values in its iteration. With WithRecorder, the
+// Host's recorder receives a copy of the record at every change while the
+// run proceeds.
 func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
+	if in.RunID == "" {
+		return Result{}, ErrNoRunID
+	}
 	handlers, err := e.check(def)
 	if err != nil {
 		return Result{}, err
@@ -341,7 +371,8 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		scope.SetVar(v.Key, value)
 	}
 
-	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}}
+	rec := newRecord(e, def, in)
+	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec}
 	next, err := run.steps(ctx, scope, def.Steps)
 
 	result := Result{Steps: run.trace, Vars: scope.currentVars(), Ended: next == flowEnd}
@@ -364,6 +395,8 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		result.FailedStep = ceiling.StepID
 	}
 	result.Err = err
+	rec.end(result.Status)
+	result.Execution = rec.execution()
 	return result, err
 }
 

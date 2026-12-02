@@ -26,6 +26,17 @@ const (
 	ErrorTypeList = "list"
 )
 
+// The codes a run's record gives the failures no `core.try` catches, in place
+// of the error's type. Every other failure's code is its type, as errorType
+// reads it.
+const (
+	// ErrorCodeCancelled is the code of a run stopped because its context was
+	// cancelled or its deadline passed.
+	ErrorCodeCancelled = "cancelled"
+	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
+	ErrorCodeRepeatCeiling = "repeat_ceiling"
+)
+
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
 // handler can branch on; any other error's type is "error".

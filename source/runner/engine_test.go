@@ -124,6 +124,7 @@ func standardHandlers(rec *recorder) map[string]Handler {
 
 func startInput() RunInput {
 	return RunInput{
+		RunID:   "run_1",
 		Trigger: "start",
 		Payload: map[string]any{"name": "Ada"},
 		Run:     map[string]any{"tenant": "acme"},
@@ -170,6 +171,7 @@ func TestEngineRunsHostStepsToCoreEnd(t *testing.T) {
 		},
 		Ended: true,
 	}
+	result.Execution = hatua.Execution{}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("result =\n%#v\nwant\n%#v", result, want)
 	}
@@ -1025,6 +1027,7 @@ func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
 		},
 		Vars: map[string]any{"route": "priority for cust-Ada"},
 	}
+	result.Execution = hatua.Execution{}
 	if !reflect.DeepEqual(result, want) {
 		t.Fatalf("result =\n%#v\nwant\n%#v", result, want)
 	}
@@ -1319,6 +1322,7 @@ func TestEngineAcceptsAManualPayloadThatFitsItsInputs(t *testing.T) {
 	engine := newEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), RunInput{
+		RunID:   "run_1",
 		Trigger: "start",
 		Payload: map[string]any{"name": "Ada", "vip": false, "extra": 1},
 		Now:     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
@@ -2878,7 +2882,7 @@ steps:
   - { id: send, use: mail.send, with: { to: "{{triggers.nightly.at}}" } }
 `)
 
-	result, err := engine.Run(context.Background(), def, RunInput{Trigger: "nightly", Payload: map[string]any{"at": "07:00", "extra": 1}})
+	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "07:00", "extra": 1}})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}

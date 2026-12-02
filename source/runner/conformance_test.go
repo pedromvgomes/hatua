@@ -150,6 +150,7 @@ func runConformanceCase(t *testing.T, path string) {
 	}
 
 	result, runErr := engine.Run(context.Background(), def, RunInput{
+		RunID:   "run_conformance",
 		Trigger: c.Trigger,
 		Payload: c.Payload,
 		Run:     c.Run,
