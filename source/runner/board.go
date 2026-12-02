@@ -440,20 +440,21 @@ func numberField(fields map[string]any, key string) float64 {
 	return n
 }
 
-// wait blocks for d, the wait between a try's attempts, or until ctx is done,
-// when it returns a *cancelError naming step.
+// wait blocks for d, the wait between a try's attempts, or until ctx is done.
+// When ctx is done as the wait ends it returns a *cancelError naming step,
+// whichever ended it, so a zero wait in a cancelled run reports the
+// cancellation rather than racing the timer for it.
 func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
-	if d <= 0 {
-		return nil
-	}
 	timer := time.NewTimer(d)
 	defer timer.Stop()
 	select {
 	case <-timer.C:
-		return nil
 	case <-ctx.Done():
-		return &cancelError{err: fmt.Errorf("runner: run cancelled while step %q waited to retry: %w", step.ID, ctx.Err())}
 	}
+	if err := ctx.Err(); err != nil {
+		return &cancelError{err: fmt.Errorf("runner: run cancelled while step %q waited to retry: %w", step.ID, err)}
+	}
+	return nil
 }
 
 // failureOf is the `error` a try's handler reads for err: the cause's text,
@@ -480,26 +481,23 @@ func innermostStepError(err error) *StepError {
 			return found
 		}
 		found = stepErr
-		if stepErr.Err == nil {
-			return found
-		}
 		err = stepErr.Err
 	}
 }
 
 // condition resolves a boolean Slot against scope. A Template that does not
 // resolve, or resolves to anything but a boolean — null included — is a
-// *TemplateError named field.
+// *TemplateError named field, and the condition does not hold.
 func condition(scope *Scope, field string, slot expressions.Slot) (bool, error) {
 	value, err := expressions.Resolve(scope.Context(), slot)
-	if err != nil {
-		return false, &TemplateError{Field: field, Err: err}
-	}
 	holds, ok := value.(bool)
-	if !ok {
-		return false, &TemplateError{Field: field, Err: &ConditionError{Actual: expressions.TypeOf(value)}}
+	if err == nil && !ok {
+		err = &ConditionError{Actual: expressions.TypeOf(value)}
 	}
-	return holds, nil
+	if err != nil {
+		err = &TemplateError{Field: field, Err: err}
+	}
+	return holds, err
 }
 
 // setVar runs a `core.set_var`: it writes the variable its `key` names on

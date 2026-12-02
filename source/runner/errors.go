@@ -48,21 +48,15 @@ func errorType(err error) string {
 	return ErrorTypeError
 }
 
-// uncatchable is implemented by an error that ends the run wherever it is
-// raised: no `core.try` catches it, and none retries the region it came from.
-// A cancelled run and a breached repeat ceiling are uncatchable, because a
-// handler that caught either would keep running a run that has been told to
-// stop.
-type uncatchable interface {
-	error
-	uncatchable()
-}
-
 // isCatchable reports whether a `core.try` may catch err: every Step error
-// is, unless an uncatchable error is anywhere in its chain.
+// is, unless a *cancelError or a *RepeatCeilingError is anywhere in its chain.
+// Those two end the run wherever they are raised: no `core.try` catches
+// either, and none retries the region it came from, because a handler that
+// caught one would keep running a run that has been told to stop.
 func isCatchable(err error) bool {
-	var stop uncatchable
-	return !errors.As(err, &stop)
+	var cancelled *cancelError
+	var ceiling *RepeatCeilingError
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
 }
 
 // cancelError is a run stopped because its context was cancelled or its
@@ -74,7 +68,6 @@ type cancelError struct {
 
 func (e *cancelError) Error() string { return e.err.Error() }
 func (e *cancelError) Unwrap() error { return e.err }
-func (e *cancelError) uncatchable()  {}
 
 // RepeatCeilingError reports a `core.repeat` whose `until` still did not hold
 // after Ceiling passes of its body, the most one entry into the loop may run.
@@ -95,8 +88,6 @@ func (e *RepeatCeilingError) Error() string {
 	return fmt.Sprintf("runner: step %q (%s): until did not hold after %d passes, the repeat ceiling",
 		hatua.StepKey(e.Board, e.StepID), hatua.RepeatVerb, e.Ceiling)
 }
-
-func (e *RepeatCeilingError) uncatchable() {}
 
 // ConditionError reports a condition that resolved to a value that is not a
 // boolean. It reaches a caller as the Err of a *TemplateError naming the
