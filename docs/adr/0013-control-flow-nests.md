@@ -448,6 +448,58 @@ this: they are rebuilt on every invocation, so a Block called twice starts clean
 whose body must not carry state across passes can therefore be extracted into a Block instead of
 reset by hand — which is the same flattening move paying for itself twice.
 
+## What the runner does with them
+
+The scope rules above are the static half of the contract. This is the run-time half, and it is
+what a Host runner implements.
+
+**A Fork runs the first Branch, in order, whose `when` holds.** The last Branch may carry no `when`
+and then always matches. A fork no Branch matches runs nothing and the run continues after it. A
+`when` that does not resolve, or resolves to anything but a boolean, fails the fork with an error a
+`core.try` can catch. A fork in parallel mode is not executed by the runner.
+
+**A `core.repeat` runs its body, then evaluates `until`.** The ceiling is the most body passes one
+entry into the loop may run; it defaults to 1000 and is configured on the runner. A loop whose
+`until` still does not hold after the last of them fails the execution, and no `core.try` catches
+that failure. The ceiling bounds `core.repeat` only.
+
+**A `core.for_each` binds `steps.<id>.item` to each element in turn.** An empty list runs the body
+zero times. A `list` that resolves to null, or to anything that is not a list, fails the step with
+an error of type `list`, which a `core.try` can catch.
+
+**A `core.try` counts `attempts` as the total number of tries, and the default is 1.** `backoff_ms`
+is a fixed wait between tries and defaults to 0; cancelling the run interrupts it. Each attempt
+re-runs the whole body. When the attempts run out the handler runs, with `steps.<id>.error` bound to
+`{message, type, step}`:
+
+- `step` is the innermost Step that failed.
+- `type` is what an `ErrorType() string` method on the error returns when it has one, and `error`
+  otherwise. The runner's own failures are `expression`, `decode` and `list`.
+- A handler that completes has handled the failure, and the run continues after the try. A handler
+  that fails fails the try with its own error.
+
+A breached repeat ceiling and a cancelled run are uncatchable: a `core.try` neither retries nor
+handles them, because a handler that caught either would keep running a run that has been told to
+stop.
+
+**Variables are the Board's, and nothing resets them.** A write made inside a failed attempt of a
+`core.try` persists, as does one made in an earlier pass of a loop.
+
+**A `core.map`'s output is the keyed object of its entries.**
+
+**A Block call runs in a fresh scope** holding `params`, the Block's own `vars`, rebuilt on every
+call, and its own `steps` and `run`. It holds no Triggers and none of the workflow's variables. Its
+output is what the `core.return` that ended it bound.
+
+**A `core.return` ends only the Block call it sits in.** It unwinds through any loop or `core.try`
+around it. It is not an error, so nothing catches it and nothing retries it.
+
+**Nothing inside a container is readable after it.** A body Step's output is recorded afresh on
+every pass, and is read only by Steps that sit inside the same pass.
+
+**A run whose payload does not fit its `core.manual` Trigger is refused before any Step runs.** A
+declared input the payload lacks, or gives the wrong type, is the refusal.
+
 ## Deferred, not refused
 
 A jump is **not built**, and the condition that reopens this is written down rather than left to
