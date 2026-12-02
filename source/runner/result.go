@@ -4,11 +4,11 @@ package runner
 type Status string
 
 const (
-	// StatusSucceeded is a run that executed every Step on the root Board, or
+	// StatusSucceeded is a run that ran out of Steps on the root Board, or
 	// stopped at a `core.end`.
 	StatusSucceeded Status = "succeeded"
-	// StatusFailed is a run stopped by a Step whose fields did not resolve or
-	// whose Handler returned an error.
+	// StatusFailed is a run stopped by a Step whose fields or condition did
+	// not resolve, or whose Handler returned an error.
 	StatusFailed Status = "failed"
 	// StatusCancelled is a run stopped because its context was cancelled or
 	// its deadline passed.
@@ -16,8 +16,9 @@ const (
 )
 
 // StepResult is one Step that completed: its id, the verb it used, and the
-// output its Handler returned. A `core.end` has no Handler, so its Output is
-// nil.
+// output it recorded under `steps.<id>` — what its Handler returned, or a
+// `core.map`'s keyed entries. A `core.end`, `core.fork` or `core.set_var`
+// records none, so its Output is nil.
 type StepResult struct {
 	ID     string
 	Use    string
@@ -26,12 +27,19 @@ type StepResult struct {
 
 // Result describes one run that started executing Steps.
 //
-// Steps lists every Step that completed, in the order it ran. A Step that
-// failed, or that was running when the context was cancelled, is not among
-// them: FailedStep names it instead.
+// Steps lists every Step that completed, nested ones included, in the order
+// each completed. A container completes when its children do, so it is
+// listed after them; one whose children stopped the run, at a `core.end` or
+// by failing, did not complete and is not listed. A Step that failed, or that
+// was running when the context was cancelled, is not among them: FailedStep
+// names it instead.
 type Result struct {
 	Status Status
 	Steps  []StepResult
+	// Vars is the root Board's variables as the run stopped, keyed by
+	// variable key, with every number a float64. It is nil when the workflow
+	// declares no variables.
+	Vars map[string]any
 	// FailedStep is the id of the Step that stopped the run: the one that
 	// failed, or the one running when the context was cancelled. It is empty
 	// when the run succeeded or was cancelled between Steps.

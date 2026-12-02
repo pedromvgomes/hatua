@@ -1,0 +1,36 @@
+# A core.end inside a Block ends the whole run, not only the call: the call
+# is not traced, and no Step after it on the root Board runs.
+description: a core.end inside a block stops the run
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_end
+  name: Block end
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: after, t: text, value: none }
+  blocks:
+    - id: stop
+      name: Stop
+      vars:
+        - { key: seen, t: text, value: none }
+      steps:
+        - id: mark
+          use: core.set_var
+          with: { key: seen, value: yes }
+        - { id: halt, use: core.end }
+  steps:
+    - { id: call, use: block.stop }
+    - id: record
+      use: core.set_var
+      with: { key: after, value: ran }
+
+expect:
+  status: succeeded
+  trace: [mark, halt]
+  vars:
+    after: none

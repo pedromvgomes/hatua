@@ -1,0 +1,59 @@
+# A `when` that resolves to anything but a boolean — here null, which a Host
+# output declared boolean may still hold — fails the fork as an expression
+# error. No Branch runs, the fallback included, and nothing after the fork.
+description: a condition that is not a boolean fails the fork
+manifests:
+  components:
+    - kind: component
+      use: review.check
+      name: Check
+      fields: []
+      outputs:
+        - { k: approved, label: Approved, t: boolean }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_null
+  name: Fork null
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: check
+      use: review.check
+    - id: split
+      use: core.fork
+      branches:
+        - label: Approved
+          when: "{{steps.check.approved}}"
+          steps:
+            - { id: approve, use: mail.send, with: { to: approved } }
+        - label: Otherwise
+          steps:
+            - { id: reject, use: mail.send, with: { to: rejected } }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  review.check:
+    - output: { approved: null }
+  mail.send: []
+
+expect:
+  status: failed
+  trace: [check]
+  error:
+    message: not a boolean
+    type: expression
+    step: split

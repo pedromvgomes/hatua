@@ -1,0 +1,42 @@
+# A core.map entry that does not resolve fails the Step as an expression error.
+description: a core.map entry that does not resolve fails the Step
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: orders, label: Orders, t: number }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_map_fails
+  name: Map fails
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: Ada }
+    - id: shape
+      use: core.map
+      with:
+        entries:
+          - { key: next, value: "{{steps.lookup.orders + 1}}", type: number }
+
+host:
+  crm.lookup:
+    - output: {}
+
+expect:
+  status: failed
+  trace: [lookup]
+  error:
+    type: expression
+    step: shape

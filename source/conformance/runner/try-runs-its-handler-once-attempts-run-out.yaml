@@ -1,0 +1,50 @@
+# When the last attempt fails, the handler runs with steps.<try>.error bound:
+# the failure's message, its type, and the Step that failed. A handler that
+# completes handles the failure: the run succeeds and continues after the try.
+description: a try whose attempts all fail runs its handler with the failure
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_handler
+  name: Try handler
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      with: { attempts: 2 }
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+    - { id: after, use: crm.lookup, with: { name: done } }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: crm is down, type: unavailable }
+    - output: { customer: done }
+
+expect:
+  status: succeeded
+  trace: [catch, guard, after]
+  vars: { caught: "unavailable|lookup|crm is down" }

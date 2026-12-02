@@ -1,0 +1,57 @@
+# A core.for_each runs its body once per element of its list, in order, with
+# `steps.<id>.item` bound to that element. Variables written in the body are
+# the Board's and persist across passes. The loop is traced once, after its
+# last pass.
+description: a for_each binds each item for its body
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { people: [ada, grace] }
+
+workflow:
+  id: wf_for_each_items
+  name: For each items
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: people, label: People, t: list }
+  vars:
+    - { key: last, t: text, value: nobody }
+  steps:
+    - id: each
+      use: core.for_each
+      with: { list: "{{triggers.start.people}}" }
+      steps:
+        - id: send
+          use: mail.send
+          with: { to: "{{steps.each.item}} after {{var.last}}" }
+        - id: remember
+          use: core.set_var
+          with: { key: last, value: "{{steps.each.item}}" }
+    - id: after
+      use: mail.send
+      with: { to: "{{var.last}}" }
+
+host:
+  mail.send:
+    - output: { sent: to ada after nobody }
+    - output: { sent: to grace after ada }
+    - output: { sent: to grace }
+
+expect:
+  status: succeeded
+  trace: [send, remember, send, remember, each, after]
+  vars:
+    last: grace

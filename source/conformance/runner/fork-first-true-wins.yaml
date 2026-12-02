@@ -1,0 +1,56 @@
+# A condition fork runs the first Branch whose `when` holds, in Branch order,
+# even when a later Branch's `when` holds too. The run continues after the
+# fork, and the fork is traced after the Branch it ran.
+description: the first Branch whose condition holds is the only one that runs
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { count: 5 }
+
+workflow:
+  id: wf_fork_first
+  name: Fork first
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: count, label: Count, t: number }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: Many
+          when: "{{triggers.start.count > 10}}"
+          steps:
+            - { id: many, use: mail.send, with: { to: many } }
+        - label: Some
+          when: "{{triggers.start.count > 1}}"
+          steps:
+            - { id: some, use: mail.send, with: { to: some } }
+        - label: Any
+          when: "{{triggers.start.count > 0}}"
+          steps:
+            - { id: any, use: mail.send, with: { to: any } }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  mail.send:
+    - output: { sent: to some }
+    - output: { sent: to after }
+
+expect:
+  status: succeeded
+  trace: [some, split, after]

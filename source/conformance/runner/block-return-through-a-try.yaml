@@ -1,0 +1,60 @@
+# A core.return is not a failure: a core.try around it neither retries its
+# body nor runs its handler, and is not traced, because the return ended the
+# Block call before the try completed. The Host verb before the return runs
+# once, so a retry would exhaust its script.
+description: a return inside a try is never retried or handled
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_return_try
+  name: Block return try
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: got, t: text, value: none }
+  blocks:
+    - id: fetch
+      name: Fetch
+      outputs:
+        - { k: customer, label: Customer, t: text }
+      steps:
+        - id: guard
+          use: core.try
+          with: { attempts: 3 }
+          steps:
+            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+            - id: ret
+              use: core.return
+              with: { customer: "{{steps.lookup.customer}}" }
+          handler:
+            - id: fallback
+              use: core.return
+              with: { customer: handled }
+  steps:
+    - { id: call, use: block.fetch }
+    - id: record
+      use: core.set_var
+      with: { key: got, value: "{{steps.call.customer}}" }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+
+expect:
+  status: succeeded
+  trace: [lookup, ret, call, record]
+  vars:
+    got: cust-Ada

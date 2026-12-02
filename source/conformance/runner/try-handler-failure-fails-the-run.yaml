@@ -1,0 +1,44 @@
+# A handler that fails fails the try with the handler's own error: neither the
+# try nor anything after it is traced.
+description: a try whose handler fails fails the run at the handler's Step
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_handler_fails
+  name: Try handler fails
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+      handler:
+        - { id: fallback, use: crm.lookup, with: { name: "{{steps.guard.error.message}}" } }
+    - { id: after, use: crm.lookup, with: { name: done } }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: fallback is down, type: offline }
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: fallback is down
+    type: offline
+    step: fallback

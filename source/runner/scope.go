@@ -42,10 +42,35 @@ type Scope struct {
 	triggers  map[string]any
 	params    map[string]any
 	run       map[string]any
-	vars      map[string]any
+	vars      *variables
 	steps     map[string]any
 	now       *time.Time
 	functions expressions.Registry
+}
+
+// variables is a Board's variables. A Scope and every Scope nested in it hold
+// the same one, so a write anywhere on the Board is read everywhere on it.
+type variables struct {
+	mu     sync.RWMutex
+	values map[string]any
+}
+
+// set writes one variable.
+func (v *variables) set(key string, value any) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.values == nil {
+		v.values = make(map[string]any)
+	}
+	v.values[key] = expressions.Normalize(value)
+}
+
+// snapshot copies the variables' top-level map, or returns nil when none is
+// set.
+func (v *variables) snapshot() map[string]any {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return maps.Clone(v.values)
 }
 
 // NewScope returns an empty Scope whose expressions can call Hatua's core
@@ -65,7 +90,52 @@ func NewScope(host expressions.Registry) (*Scope, error) {
 // mergeFunctions built. The registry is shared, not copied, so every Scope
 // given the same one must treat it as read-only.
 func newScope(functions expressions.Registry) *Scope {
-	return &Scope{functions: functions}
+	return &Scope{functions: functions, vars: &variables{}}
+}
+
+// nested returns the Scope a container's children run in: it reads
+// everything s reads, and shares s's variables, so a variable written inside
+// the container is the Board's. A Step output recorded in it stays in it, so
+// nothing a container's children produce is readable after the container —
+// the exact ancestor scope the validator types a Reference against.
+func (s *Scope) nested() *Scope {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	child := &Scope{
+		trigger:   s.trigger,
+		triggers:  s.triggers,
+		params:    s.params,
+		run:       s.run,
+		vars:      s.vars,
+		steps:     maps.Clone(s.steps),
+		functions: s.functions,
+	}
+	if s.now != nil {
+		now := *s.now
+		child.now = &now
+	}
+	return child
+}
+
+// callee returns the Scope a Block's Steps run in when it is called from s:
+// params as its parameters, s's Run Context, instant and functions, and
+// nothing else. It has no Trigger, no Step outputs, and variables of its own,
+// so a Block reads only what its Board declares and the Run Context, and
+// nothing it writes reaches the caller or a later call.
+func (s *Scope) callee(params map[string]any) *Scope {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	child := &Scope{
+		params:    normalizeMap(params),
+		run:       s.run,
+		vars:      &variables{},
+		functions: s.functions,
+	}
+	if s.now != nil {
+		now := *s.now
+		child.now = &now
+	}
+	return child
 }
 
 // mergeFunctions merges Hatua's core functions with the Host's functions in
@@ -104,14 +174,16 @@ func (s *Scope) SetRun(run map[string]any) {
 	s.run = normalizeMap(run)
 }
 
-// SetVar sets one variable, addressed as `var.<key>`.
+// SetVar sets one variable, addressed as `var.<key>`. Every Scope nested in
+// this one reads the write.
 func (s *Scope) SetVar(key string, value any) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.vars == nil {
-		s.vars = make(map[string]any)
-	}
-	s.vars[key] = expressions.Normalize(value)
+	s.vars.set(key, value)
+}
+
+// currentVars returns a copy of the variables as they stand, or nil when none
+// is set.
+func (s *Scope) currentVars() map[string]any {
+	return s.vars.snapshot()
 }
 
 // RecordOutput records a Step's output, addressed as `steps.<stepID>.…`.
@@ -145,7 +217,7 @@ func (s *Scope) Context() expressions.Context {
 		Triggers:  maps.Clone(s.triggers),
 		Params:    maps.Clone(s.params),
 		Run:       maps.Clone(s.run),
-		Vars:      maps.Clone(s.vars),
+		Vars:      s.vars.snapshot(),
 		Steps:     maps.Clone(s.steps),
 		Trigger:   s.trigger,
 		OnMissing: expressions.OnMissingError,
@@ -158,10 +230,12 @@ func (s *Scope) Context() expressions.Context {
 	return ctx
 }
 
-// TemplateError reports a field whose Template did not resolve. Field is the
-// field's path within the Step's `with:` map — `subject`, `body.title`,
-// `to[1]` — and Err is the *expressions.Error the evaluator returned, whose
-// diagnostics carry the same path as their Slot.
+// TemplateError reports a Template that did not resolve, or resolved to a
+// value its position cannot use. Field is where the Template sits: a path
+// within the Step's `with:` map — `subject`, `body.title`, `to[1]` — or a
+// condition's position, `branches[1].when`. Err is the *expressions.Error the
+// evaluator returned, whose diagnostics carry the same path as their Slot, or
+// a *ConditionError for a condition that is not a boolean.
 type TemplateError struct {
 	Field string
 	Err   error
@@ -171,6 +245,9 @@ type TemplateError struct {
 func (e *TemplateError) Error() string {
 	return fmt.Sprintf("runner: field %s: %v", e.Field, e.Err)
 }
+
+// ErrorType is ErrorTypeExpression.
+func (e *TemplateError) ErrorType() string { return ErrorTypeExpression }
 
 // Unwrap exposes the evaluator's error, so errors.As recovers its diagnostics.
 func (e *TemplateError) Unwrap() error { return e.Err }

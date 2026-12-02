@@ -7,6 +7,15 @@
 // exactly the semantics the builder shows: the runner adds execution, not a
 // second reading of the contract.
 //
+// Control flow runs in the runner itself. The engine takes the Host's manifests
+// only and resolves the core verbs through hatua.CoreManifests, so a Host
+// registers handlers for its own Components and nothing else. core.fork,
+// core.set_var, core.map, core.repeat, core.for_each, core.try, block calls and
+// core.return execute by walking Boards recursively. A core.repeat stops with
+// an uncatchable error once a single entry into the loop runs its body past the
+// engine's repeat ceiling (DefaultRepeatCeiling unless WithRepeatCeiling says
+// otherwise).
+//
 // The dependency runs one way. The runner imports the SDK; the SDK never
 // imports the runner, so a program that only reads or validates Workflow
 // Definitions carries none of the execution machinery.

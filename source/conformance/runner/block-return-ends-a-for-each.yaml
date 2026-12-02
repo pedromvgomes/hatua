@@ -1,0 +1,77 @@
+# A core.return ends the Block call wherever it sits: here inside a fork
+# inside a core.for_each, so the loop runs no further pass, neither the fork
+# nor the loop it ended is traced, and the return after the loop never runs.
+description: a return inside a for_each ends the block call
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { people: [ada, grace, linus] }
+
+workflow:
+  id: wf_block_return_for_each
+  name: Block return for each
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: people, label: People, t: list }
+  vars:
+    - { key: found, t: text, value: none }
+  blocks:
+    - id: find
+      name: Find
+      params:
+        - { k: people, label: People, t: list }
+      outputs:
+        - { k: who, label: Who, t: text }
+      steps:
+        - id: each
+          use: core.for_each
+          with: { list: "{{params.people}}" }
+          steps:
+            - id: send
+              use: mail.send
+              with: { to: "{{steps.each.item}}" }
+            - id: check
+              use: core.fork
+              branches:
+                - label: Grace
+                  when: "{{steps.each.item == 'grace'}}"
+                  steps:
+                    - id: hit
+                      use: core.return
+                      with: { who: "{{steps.each.item}}" }
+                - label: Otherwise
+                  steps: []
+        - id: miss
+          use: core.return
+          with: { who: nobody }
+  steps:
+    - id: search
+      use: block.find
+      with: { people: "{{triggers.start.people}}" }
+    - id: record
+      use: core.set_var
+      with: { key: found, value: "{{steps.search.who}}" }
+
+host:
+  mail.send:
+    - output: { sent: to ada }
+    - output: { sent: to grace }
+
+expect:
+  status: succeeded
+  trace: [send, check, send, hit, search, record]
+  vars:
+    found: grace

@@ -1,0 +1,52 @@
+# error.step names the Step that failed, however deeply it is nested: here the
+# handler of an inner core.try, whose own failure the outer try catches. The
+# inner try did not complete, so it is not traced.
+description: a try's error names the innermost failing Step
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_nested
+  name: Try nested
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - id: inner
+          use: core.try
+          steps:
+            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+          handler:
+            - { id: fallback, use: crm.lookup, with: { name: "{{steps.inner.error.step}}" } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: fallback is down, type: offline }
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars: { caught: "offline|fallback|fallback is down" }

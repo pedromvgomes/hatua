@@ -8,8 +8,9 @@ saw:
 ---
 - `ValidateDefinition` runs `UnknownComponents`, which reports COMPONENT_UNKNOWN for any `use` with no
   manifest. The SDK adds its own manifest for each `core.*` verb the caller does not declare
-  (core.go, `withCoreManifests`), so a runner need not declare them; the engine tests still declare
-  their own inline (engine_test.go) and a host's entry wins.
+  (core.go, `withCoreManifests`), so a runner need not declare them. `NewEngine` seeds its per-verb
+  field lookup from `hatua.CoreManifests()` and overlays the Host's manifests, so a Host's entry
+  wins there as it does in the validator (engine.go).
 - `ExpressionRules` checks Steps only (validity.go), so a variable's `value` template is never
   validated. `hatua.VariableSlot` (slots.go) is the typed Slot for it, and `Engine.Run` resolves
   variables through it in declaration order before any Step (engine.go, `seedValue`). A literal that

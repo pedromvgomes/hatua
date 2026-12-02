@@ -1,0 +1,55 @@
+# Variables belong to the Board, not to the container a write sits in: a
+# core.set_var inside a Branch is read after the fork, and the run ends with
+# it.
+description: a variable written inside a Branch is read after the fork
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { vip: true }
+
+workflow:
+  id: wf_set_var_branch
+  name: Set var in a branch
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: vip, label: VIP, t: boolean }
+  vars:
+    - { key: route, t: text, value: standard }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: VIP
+          when: "{{triggers.start.vip}}"
+          steps:
+            - id: mark
+              use: core.set_var
+              with: { key: route, value: priority }
+        - label: Otherwise
+          steps: []
+    - id: notify
+      use: mail.send
+      with: { to: "{{var.route}}" }
+
+host:
+  mail.send:
+    - output: { sent: to priority }
+
+expect:
+  status: succeeded
+  trace: [mark, split, notify]
+  vars:
+    route: priority

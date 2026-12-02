@@ -1,0 +1,41 @@
+# A run of a core.manual Trigger whose payload lacks a declared input is
+# refused before any Step runs.
+description: a payload missing a declared input is refused
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_payload_missing
+  name: Payload missing
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: name, label: Name, t: text }
+          - { k: email, label: Email, t: text }
+  steps:
+    - id: notify
+      use: mail.send
+      with: { to: "{{triggers.start.email}}" }
+
+host:
+  mail.send: []
+
+expect:
+  status: refused
+  trace: []
+  error:
+    message: input "email" (text) is missing

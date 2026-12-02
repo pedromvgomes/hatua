@@ -1,0 +1,47 @@
+# Host Steps run in order, each reading the previous one's output, and a run
+# that reaches the end of the root Board succeeds.
+description: two Steps in sequence, the second reading the first's output
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_linear
+  name: Linear
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: "{{triggers.start.name}}" }
+    - id: notify
+      use: mail.send
+      with: { to: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+  mail.send:
+    - output: { sent: to cust-Ada }
+
+expect:
+  status: succeeded
+  trace: [lookup, notify]

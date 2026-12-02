@@ -1,0 +1,50 @@
+# A Handler error fails the run at that Step: the Step is not in the trace,
+# the Steps after it never run, and the scripted error type survives wrapping.
+description: a failing Step stops the run and names itself
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_failing
+  name: Failing
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: "{{triggers.start.name}}" }
+    - id: notify
+      use: mail.send
+      with: { to: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - error: { message: crm is down, type: unavailable }
+  mail.send: []
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: crm is down
+    type: unavailable
+    step: lookup

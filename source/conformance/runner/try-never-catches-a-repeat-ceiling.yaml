@@ -1,0 +1,55 @@
+# A breached repeat ceiling is uncatchable: the try neither retries its body
+# nor runs its handler, and the run fails at the repeat.
+description: a try lets a breached repeat ceiling fail the run
+repeat_ceiling: 2
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_ceiling
+  name: Try ceiling
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      with: { attempts: 3 }
+      steps:
+        - id: loop
+          use: core.repeat
+          until: "{{false}}"
+          steps:
+            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+    - output: { customer: cust-Ada }
+
+expect:
+  status: failed
+  trace: [lookup, lookup]
+  vars: { caught: none }
+  error:
+    message: repeat ceiling
+    step: loop
