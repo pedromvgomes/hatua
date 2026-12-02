@@ -1,0 +1,50 @@
+# A core.end inside a Branch stops the whole run. The fork holding it did not
+# complete, so it is not traced, and nothing after it runs.
+description: a core.end inside a Branch stops the run
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { count: 3 }
+
+workflow:
+  id: wf_fork_end
+  name: Fork end
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: count, label: Count, t: number }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: Some
+          when: "{{triggers.start.count > 1}}"
+          steps:
+            - { id: some, use: mail.send, with: { to: some } }
+            - { id: stop, use: core.end }
+        - label: Otherwise
+          steps:
+            - { id: fallback, use: mail.send, with: { to: fallback } }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  mail.send:
+    - output: { sent: to some }
+
+expect:
+  status: succeeded
+  trace: [some, stop]

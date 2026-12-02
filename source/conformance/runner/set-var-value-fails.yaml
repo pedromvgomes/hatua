@@ -1,0 +1,45 @@
+# A core.set_var whose value does not resolve fails as an expression error,
+# and the variable keeps the value it had.
+description: a core.set_var whose value does not resolve fails the Step
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_set_var_fails
+  name: Set var fails
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: who, t: text, value: nobody }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: Ada }
+    - id: remember
+      use: core.set_var
+      with: { key: who, value: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - output: {}
+
+expect:
+  status: failed
+  trace: [lookup]
+  vars:
+    who: nobody
+  error:
+    type: expression
+    step: remember

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -948,5 +949,456 @@ steps:
 	}
 	if want := []string{"crm.lookup", "data.shape", "mail.send"}; !slices.Equal(missing.Verbs, want) {
 		t.Fatalf("missing verbs = %v, want %v", missing.Verbs, want)
+	}
+}
+
+// controlFlowDefinition forks on a boolean manual input: the Branch taken
+// writes `route` and sends to it, and a Step after the fork reads the
+// variable.
+const controlFlowDefinition = `
+id: wf_control
+name: Control
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+    with:
+      inputs:
+        - { k: name, label: Name, t: text }
+        - { k: vip, label: VIP, t: boolean }
+vars:
+  - { key: route, t: text, value: standard }
+steps:
+  - id: lookup
+    use: crm.lookup
+    with:
+      name: "{{triggers.start.name}}"
+  - id: split
+    use: core.fork
+    branches:
+      - label: VIP
+        when: "{{triggers.start.vip}}"
+        steps:
+          - id: mark
+            use: core.set_var
+            with: { key: route, value: "priority for {{steps.lookup.customer}}" }
+          - id: priority
+            use: mail.send
+            with:
+              to: "{{var.route}}"
+      - label: Otherwise
+        steps:
+          - id: standard
+            use: mail.send
+            with:
+              to: "{{steps.lookup.customer}}"
+  - id: after
+    use: mail.send
+    with:
+      to: "{{var.route}}"
+`
+
+func controlInput(vip any) RunInput {
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "vip": vip}
+	return in
+}
+
+func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(true))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := Result{
+		Status: StatusSucceeded,
+		Steps: []StepResult{
+			{ID: "lookup", Use: "crm.lookup", Output: map[string]any{"customer": "cust-Ada"}},
+			{ID: "mark", Use: "core.set_var"},
+			{ID: "priority", Use: "mail.send", Output: map[string]any{"sent": "to priority for cust-Ada"}},
+			{ID: "split", Use: "core.fork"},
+			{ID: "after", Use: "mail.send", Output: map[string]any{"sent": "to priority for cust-Ada"}},
+		},
+		Vars: map[string]any{"route": "priority for cust-Ada"},
+	}
+	if !reflect.DeepEqual(result, want) {
+		t.Fatalf("result =\n%#v\nwant\n%#v", result, want)
+	}
+}
+
+func TestEngineRunsTheFallbackBranchWhenNoConditionHolds(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(false))
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var trace []string
+	for _, step := range result.Steps {
+		trace = append(trace, step.ID)
+	}
+	if want := []string{"lookup", "standard", "split", "after"}; !slices.Equal(trace, want) {
+		t.Fatalf("trace = %v, want %v", trace, want)
+	}
+	if want := map[string]any{"route": "standard"}; !reflect.DeepEqual(result.Vars, want) {
+		t.Fatalf("vars = %v, want %v", result.Vars, want)
+	}
+}
+
+func TestEngineFailsAForkWhoseConditionIsNotABoolean(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, `
+id: wf_null_when
+name: Null when
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: split
+    use: core.fork
+    branches:
+      - label: Never
+        when: "{{triggers.start.name == 'Bob'}}"
+        steps:
+          - { id: bob, use: mail.send, with: { to: bob } }
+      - label: Null
+        when: "{{null}}"
+        steps:
+          - { id: never, use: mail.send, with: { to: never } }
+      - label: Otherwise
+        steps:
+          - { id: fallback, use: mail.send, with: { to: fallback } }
+`)
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "split" || stepErr.Use != "core.fork" {
+		t.Fatalf("err = %v, want a *StepError naming split", err)
+	}
+	var templateErr *TemplateError
+	if !errors.As(err, &templateErr) || templateErr.Field != "branches[1].when" {
+		t.Fatalf("err = %v, want a *TemplateError naming branches[1].when", err)
+	}
+	var conditionErr *ConditionError
+	if !errors.As(err, &conditionErr) || conditionErr.Actual != expressions.TypeNull {
+		t.Fatalf("err = %v, want a *ConditionError for null", err)
+	}
+	if got := errorType(err); got != ErrorTypeExpression {
+		t.Fatalf("errorType = %q, want %q", got, ErrorTypeExpression)
+	}
+	if !isCatchable(err) {
+		t.Fatalf("isCatchable(%v) = false, want a failed condition catchable", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "split" || len(result.Steps) != 0 {
+		t.Fatalf("result = %+v, want failed at split with nothing completed", result)
+	}
+	if got := rec.verbs(); len(got) != 0 {
+		t.Fatalf("handlers called = %v, want none", got)
+	}
+}
+
+func TestEngineCancelledDuringANestedStep(t *testing.T) {
+	rec := &recorder{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handlers := standardHandlers(rec)
+	handlers["mail.send"] = rec.handler("mail.send", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		return nil, ctx.Err()
+	})
+	engine := newEngine(t, handlers)
+
+	result, err := engine.Run(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
+	}
+	var cancelled *cancelError
+	if errors.As(err, &cancelled) {
+		t.Fatalf("err = %#v, want the cancellation without the engine's internal marker", err)
+	}
+	if result.Status != StatusCancelled || result.FailedStep != "priority" || result.Err != err {
+		t.Fatalf("result = %+v, want cancelled at priority", result)
+	}
+	var trace []string
+	for _, step := range result.Steps {
+		trace = append(trace, step.ID)
+	}
+	if want := []string{"lookup", "mark"}; !slices.Equal(trace, want) {
+		t.Fatalf("trace = %v, want %v", trace, want)
+	}
+}
+
+func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
+	for _, tc := range []struct {
+		name, use, yaml string
+	}{
+		{"parallel fork", "core.fork", `
+          - id: inner
+            use: core.fork
+            branches:
+              - label: A
+                steps: [{ id: a, use: mail.send, with: { to: a } }]
+              - label: B
+                steps: [{ id: b, use: mail.send, with: { to: b } }]`},
+		{"repeat", "core.repeat", `
+          - id: inner
+            use: core.repeat
+            until: "{{true}}"
+            steps: [{ id: a, use: mail.send, with: { to: a } }]`},
+		{"for_each", "core.for_each", `
+          - id: inner
+            use: core.for_each
+            with: { list: "{{triggers.start.items}}" }
+            steps: [{ id: a, use: mail.send, with: { to: a } }]`},
+		{"try", "core.try", `
+          - id: inner
+            use: core.try
+            steps: [{ id: a, use: mail.send, with: { to: a } }]
+            handler: [{ id: b, use: mail.send, with: { to: b } }]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := newEngine(t, standardHandlers(rec))
+			def, err := hatua.LoadDefinition([]byte(`
+id: wf_nested
+name: Nested
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: lookup
+    use: crm.lookup
+    with: { name: Ada }
+  - id: split
+    use: core.fork
+    branches:
+      - label: Ada
+        when: "{{triggers.start.name == 'Ada'}}"
+        steps:` + tc.yaml + `
+      - label: Otherwise
+        steps: []
+`))
+			if err != nil {
+				t.Fatalf("LoadDefinition: %v", err)
+			}
+
+			result, err := engine.Run(context.Background(), *def, startInput())
+			var unsupported *UnsupportedStepError
+			if !errors.As(err, &unsupported) || unsupported.StepID != "inner" || unsupported.Use != tc.use {
+				var invalid *InvalidDefinitionError
+				if errors.As(err, &invalid) {
+					t.Fatalf("definition refused as invalid: %v", invalid.Diagnostics)
+				}
+				t.Fatalf("err = %v, want *UnsupportedStepError naming inner / %s", err, tc.use)
+			}
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+			}
+		})
+	}
+}
+
+func TestEngineRefusesAMissingHandlerNestedInABranch(t *testing.T) {
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	delete(handlers, "mail.send")
+	engine := newEngine(t, handlers)
+
+	_, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(false))
+	var missing *MissingHandlersError
+	if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"mail.send"}) {
+		t.Fatalf("err = %v, want *MissingHandlersError naming mail.send", err)
+	}
+	if got := rec.verbs(); len(got) != 0 {
+		t.Fatalf("handlers called = %v, want none", got)
+	}
+}
+
+func TestEngineRecordsACoreMapsEntriesAsItsOutput(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, `
+id: wf_map
+name: Map
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: shape
+    use: core.map
+    with:
+      entries:
+        - { key: greeting, value: "Dear {{triggers.start.name}}", type: text }
+        - { key: count, value: "{{1 + 2}}", type: number }
+  - id: notify
+    use: mail.send
+    with:
+      to: "{{steps.shape.greeting}} x{{steps.shape.count}}"
+`)
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := map[string]any{"greeting": "Dear Ada", "count": 3.0}; !reflect.DeepEqual(result.Steps[0].Output, want) {
+		t.Fatalf("core.map output = %#v, want %#v", result.Steps[0].Output, want)
+	}
+	if want := "to Dear Ada x3"; result.Steps[1].Output["sent"] != want {
+		t.Fatalf("notify output = %v, want sent %q", result.Steps[1].Output, want)
+	}
+}
+
+func TestEngineRefusesAManualPayloadThatDoesNotFitItsInputs(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_payload
+name: Payload
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+    with:
+      inputs:
+        - { k: name, label: Name, t: text }
+        - { k: count, label: Count, t: number }
+        - k: lines
+          label: Lines
+          t: list
+          of:
+            - { k: sku, label: SKU, t: text }
+steps:
+  - id: lookup
+    use: crm.lookup
+    with:
+      name: "{{triggers.start.name}}"
+`)
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    []PayloadInput
+	}{
+		{
+			name:    "missing and null inputs",
+			payload: map[string]any{"name": nil, "lines": []any{}},
+			want: []PayloadInput{
+				{Path: "name", Want: "text"},
+				{Path: "count", Want: "number"},
+			},
+		},
+		{
+			name:    "wrong types at every level",
+			payload: map[string]any{"name": 7, "count": "7", "lines": []any{map[string]any{"sku": 1}, "x"}},
+			want: []PayloadInput{
+				{Path: "name", Want: "text", Got: expressions.TypeNumber},
+				{Path: "count", Want: "number", Got: expressions.TypeText},
+				{Path: "lines[0].sku", Want: "text", Got: expressions.TypeNumber},
+				{Path: "lines[1]", Want: "object", Got: expressions.TypeText},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := newEngine(t, standardHandlers(rec))
+			in := startInput()
+			in.Payload = tc.payload
+
+			result, err := engine.Run(context.Background(), def, in)
+			var payloadErr *PayloadError
+			if !errors.As(err, &payloadErr) || payloadErr.Trigger != "start" {
+				t.Fatalf("err = %v, want *PayloadError naming start", err)
+			}
+			if !reflect.DeepEqual(payloadErr.Inputs, tc.want) {
+				t.Fatalf("inputs = %+v, want %+v", payloadErr.Inputs, tc.want)
+			}
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+			}
+		})
+	}
+}
+
+func TestEngineAcceptsAManualPayloadThatFitsItsInputs(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), RunInput{
+		Trigger: "start",
+		Payload: map[string]any{"name": "Ada", "vip": false, "extra": 1},
+		Now:     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+	})
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %+v, %v; want a payload with an undeclared extra key accepted", result, err)
+	}
+}
+
+func TestScopeNestedSharesVariablesButKeepsItsOutputs(t *testing.T) {
+	scope := newScope(expressions.CoreFunctions())
+	scope.RecordOutput("before", map[string]any{"x": 1})
+	scope.SetVar("v", "outer")
+
+	child := scope.nested()
+	child.RecordOutput("inside", map[string]any{"y": 2})
+	child.SetVar("v", "inner")
+
+	if _, ok := child.Context().Steps["before"]; !ok {
+		t.Fatalf("nested scope cannot read a Step recorded before it")
+	}
+	if _, ok := scope.Context().Steps["inside"]; ok {
+		t.Fatalf("an output recorded in a nested scope is readable outside it")
+	}
+	if got := scope.Context().Vars["v"]; got != "inner" {
+		t.Fatalf("var.v = %v after a nested write, want inner", got)
+	}
+}
+
+// typedTestError names its own type, as a Host's error does.
+type typedTestError struct{ kind string }
+
+func (e *typedTestError) Error() string     { return "typed: " + e.kind }
+func (e *typedTestError) ErrorType() string { return e.kind }
+
+func TestErrorTypeReadsTheFirstTypeInTheChain(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{"untyped", errors.New("boom"), ErrorTypeError},
+		{"host type through a StepError", &StepError{StepID: "s", Use: "x.y", Err: &typedTestError{kind: "timeout"}}, "timeout"},
+		{"template", &StepError{Err: &TemplateError{Field: "to", Err: errors.New("missing")}}, ErrorTypeExpression},
+		{"joined templates", errors.Join(&TemplateError{Field: "a"}, &TemplateError{Field: "b"}), ErrorTypeExpression},
+		{"node field", &StepError{Err: &FieldError{Field: "count", Err: ErrFieldType}}, ErrorTypeDecode},
+		{"list", &StepError{Err: &ListError{Actual: expressions.TypeText}}, ErrorTypeList},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := errorType(tc.err); got != tc.want {
+				t.Fatalf("errorType(%v) = %q, want %q", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestIsCatchableRefusesACancellationAnywhereInTheChain(t *testing.T) {
+	stepErr := &StepError{StepID: "s", Use: "x.y", Err: errors.New("boom")}
+	if !isCatchable(stepErr) {
+		t.Fatalf("isCatchable(%v) = false, want a Step error catchable", stepErr)
+	}
+	cancelled := &cancelError{err: fmt.Errorf("runner: run cancelled: %w", stepErr)}
+	if isCatchable(cancelled) {
+		t.Fatalf("isCatchable(%v) = true, want a cancellation uncatchable", cancelled)
+	}
+	if wrapped := fmt.Errorf("outer: %w", cancelled); isCatchable(wrapped) {
+		t.Fatalf("isCatchable(%v) = true, want a wrapped cancellation uncatchable", wrapped)
 	}
 }

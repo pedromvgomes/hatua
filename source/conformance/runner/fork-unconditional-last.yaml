@@ -1,0 +1,50 @@
+# The last Branch of a condition fork may carry no `when`: it runs when no
+# Branch before it holds.
+description: the unconditional last Branch runs when no condition holds
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { count: 0 }
+
+workflow:
+  id: wf_fork_fallback
+  name: Fork fallback
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: count, label: Count, t: number }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: Many
+          when: "{{triggers.start.count > 10}}"
+          steps:
+            - { id: many, use: mail.send, with: { to: many } }
+        - label: Otherwise
+          steps:
+            - { id: fallback, use: mail.send, with: { to: fallback } }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  mail.send:
+    - output: { sent: to fallback }
+    - output: { sent: to after }
+
+expect:
+  status: succeeded
+  trace: [fallback, split, after]

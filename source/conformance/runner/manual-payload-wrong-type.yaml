@@ -1,0 +1,49 @@
+# A run of a core.manual Trigger whose payload gives a declared input a value
+# of another type is refused before any Step runs — a number is not text,
+# though a text field would accept one.
+description: a payload giving an input the wrong type is refused
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload:
+  email: 42
+  customer: { name: Ada, tier: gold }
+
+workflow:
+  id: wf_payload_type
+  name: Payload type
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: email, label: Email, t: text }
+          - k: customer
+            label: Customer
+            t: object
+            of:
+              - { k: name, label: Name, t: text }
+              - { k: tier, label: Tier, t: number }
+  steps:
+    - id: notify
+      use: mail.send
+      with: { to: "{{triggers.start.email}}" }
+
+host:
+  mail.send: []
+
+expect:
+  status: refused
+  trace: []
+  error:
+    message: input "email" is number, want text; input "customer.tier" is text, want number

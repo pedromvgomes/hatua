@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -15,6 +14,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	hatua "hatua.dev/go"
+	"hatua.dev/go/expressions"
 )
 
 // corpusDir is the behaviour corpus: one YAML file per case, each a Workflow
@@ -52,8 +52,8 @@ type hostResult struct {
 	Error  *hostError     `yaml:"error"`
 }
 
-// hostError is a scripted failure. Type is a label the case can assert on,
-// carried by the error the Handler returns so it survives wrapping.
+// hostError is a scripted failure. Type is the error type the Handler's error
+// names through ErrorType, so a case can assert on it after wrapping.
 type hostError struct {
 	Message string `yaml:"message"`
 	Type    string `yaml:"type"`
@@ -67,22 +67,34 @@ type scriptedError struct {
 
 func (e *scriptedError) Error() string { return e.Message }
 
+// ErrorType is the scripted type, or "error" when the script names none, as
+// for any error that names no type.
+func (e *scriptedError) ErrorType() string {
+	if e.Type == "" {
+		return ErrorTypeError
+	}
+	return e.Type
+}
+
 // conformanceExpect is what a run must produce.
 type conformanceExpect struct {
-	// Status is "succeeded" or "failed".
+	// Status is "succeeded", "failed" or "cancelled", or "refused" for a run
+	// Engine.Run refuses before any Step runs: one that returns the zero
+	// Result and an error.
 	Status string `yaml:"status"`
 	// Trace lists the ids of the Steps that completed, in order. A Step that
 	// failed is not in it; Error.Step names it.
 	Trace []string `yaml:"trace"`
-	// Vars is the root variables as the run ends. A Result does not report
-	// them, so a case that sets it fails.
+	// Vars, when set, is every root variable as the run ends: Result.Vars
+	// must hold exactly these keys and values, numbers compared as float64.
 	Vars  map[string]any `yaml:"vars"`
 	Error *expectedError `yaml:"error"`
 }
 
 // expectedError is the failure a run must end with. Every field that is set
-// must match; Message is a substring of the error's text, Type the scripted
-// type found anywhere in its chain, and Step the Step the run failed at.
+// must match; Message is a substring of the error's text, Type the error type
+// the runner reads from it — a scripted Handler's type, or one of the
+// runner's own such as "expression" — and Step the Step the run failed at.
 type expectedError struct {
 	Message string `yaml:"message"`
 	Type    string `yaml:"type"`
@@ -115,10 +127,6 @@ func runConformanceCase(t *testing.T, path string) {
 	if err := dec.Decode(&c); err != nil {
 		t.Fatalf("decode case: %v", err)
 	}
-	if c.Expect.Vars != nil {
-		t.Fatalf("expect.vars cannot be checked: a Result does not report the root variables")
-	}
-
 	manifests := nodeManifests(t, c.Manifests)
 	def := nodeDefinition(t, c.Workflow)
 
@@ -144,7 +152,12 @@ func runConformanceCase(t *testing.T, path string) {
 		t.Error(problem)
 	}
 
-	if string(result.Status) != c.Expect.Status {
+	switch {
+	case c.Expect.Status == "refused":
+		if !reflect.DeepEqual(result, Result{}) || runErr == nil {
+			t.Errorf("result = %+v, err = %v; want the run refused with the zero Result", result, runErr)
+		}
+	case string(result.Status) != c.Expect.Status:
 		t.Errorf("status = %q, want %q (err: %v)", result.Status, c.Expect.Status, runErr)
 	}
 	trace := make([]string, 0, len(result.Steps))
@@ -157,6 +170,16 @@ func runConformanceCase(t *testing.T, path string) {
 	}
 	if !reflect.DeepEqual(trace, want) {
 		t.Errorf("trace = %v, want %v", trace, want)
+	}
+	if c.Expect.Vars != nil {
+		want := expressions.Normalize(c.Expect.Vars).(map[string]any)
+		got := result.Vars
+		if got == nil {
+			got = map[string]any{}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("vars = %v, want %v", got, want)
+		}
 	}
 	checkExpectedError(t, c.Expect.Error, result, runErr)
 }
@@ -177,12 +200,8 @@ func checkExpectedError(t *testing.T, want *expectedError, result Result, err er
 		t.Errorf("error %q does not contain %q", err.Error(), want.Message)
 	}
 	if want.Type != "" {
-		var scripted *scriptedError
-		switch {
-		case !errors.As(err, &scripted):
-			t.Errorf("error %q carries no scripted type, want %q", err.Error(), want.Type)
-		case scripted.Type != want.Type:
-			t.Errorf("error type = %q, want %q", scripted.Type, want.Type)
+		if got := errorType(err); got != want.Type {
+			t.Errorf("error type = %q, want %q (err: %v)", got, want.Type, err)
 		}
 	}
 	if want.Step != "" && result.FailedStep != want.Step {

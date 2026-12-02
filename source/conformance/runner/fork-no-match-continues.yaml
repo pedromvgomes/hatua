@@ -1,0 +1,50 @@
+# A condition fork whose every Branch is conditional can match none of them.
+# It then runs nothing, completes, and the run continues after it.
+description: a fork no Branch matches runs nothing and the run continues
+manifests:
+  components:
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { count: 0 }
+
+workflow:
+  id: wf_fork_none
+  name: Fork none
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: count, label: Count, t: number }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: Many
+          when: "{{triggers.start.count > 10}}"
+          steps:
+            - { id: many, use: mail.send, with: { to: many } }
+        - label: Some
+          when: "{{triggers.start.count > 1}}"
+          steps:
+            - { id: some, use: mail.send, with: { to: some } }
+    - id: after
+      use: mail.send
+      with: { to: after }
+
+host:
+  mail.send:
+    - output: { sent: to after }
+
+expect:
+  status: succeeded
+  trace: [split, after]

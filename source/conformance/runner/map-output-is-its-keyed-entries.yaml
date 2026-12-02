@@ -1,0 +1,55 @@
+# A core.map's output is the object keyed by its entries, each resolved
+# against the type it declares, so a later Step reads one as
+# `steps.<id>.<key>`.
+description: a core.map publishes its entries under its own id
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+        - { k: orders, label: Orders, t: number }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_map
+  name: Map
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: label, t: text, value: "" }
+    - { key: next, t: number, value: 0 }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: Ada }
+    - id: shape
+      use: core.map
+      with:
+        entries:
+          - { key: label, value: "{{steps.lookup.customer}} ({{steps.lookup.orders}})", type: text }
+          - { key: next, value: "{{steps.lookup.orders + 1}}", type: number }
+    - id: keep_label
+      use: core.set_var
+      with: { key: label, value: "{{steps.shape.label}}" }
+    - id: keep_next
+      use: core.set_var
+      with: { key: next, value: "{{steps.shape.next}}" }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada, orders: 2 }
+
+expect:
+  status: succeeded
+  trace: [lookup, shape, keep_label, keep_next]
+  vars:
+    label: cust-Ada (2)
+    next: 3

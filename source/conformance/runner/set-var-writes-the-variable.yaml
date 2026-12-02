@@ -1,0 +1,53 @@
+# A core.set_var resolves its value against the variable's declared type and
+# writes it; a Step after it reads the new value, and the run ends with it.
+description: a core.set_var writes a root variable that later Steps read
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+        - { k: orders, label: Orders, t: number }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_set_var
+  name: Set var
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: who, t: text, value: nobody }
+    - { key: total, t: number, value: 0 }
+    - { key: echo, t: text, value: "" }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: Ada }
+    - id: remember
+      use: core.set_var
+      with: { key: who, value: "{{steps.lookup.customer}}" }
+    - id: count
+      use: core.set_var
+      with: { key: total, value: "{{steps.lookup.orders + 1}}" }
+    - id: copy
+      use: core.set_var
+      with: { key: echo, value: "seen {{var.who}}" }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada, orders: 2 }
+
+expect:
+  status: succeeded
+  trace: [lookup, remember, count, copy]
+  vars:
+    who: cust-Ada
+    total: 3
+    echo: seen cust-Ada
