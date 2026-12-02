@@ -36,6 +36,6 @@
     "@hatua/schema": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^26.5.0"
+    "@types/node": "^26.6.7"
   }
 }
