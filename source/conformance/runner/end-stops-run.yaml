@@ -1,0 +1,47 @@
+# A core.end succeeds the run and the Steps after it never run.
+description: a core.end stops the run before the Step after it
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_end
+  name: End
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      with: { name: "{{triggers.start.name}}" }
+    - id: stop
+      use: core.end
+    - id: notify
+      use: mail.send
+      with: { to: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+  mail.send: []
+
+expect:
+  status: succeeded
+  trace: [lookup, stop]

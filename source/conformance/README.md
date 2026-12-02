@@ -36,6 +36,11 @@ manifest/*.yaml             must parse; which schema a file is held to comes
                             its Components tab shows the same catalogue both
                             SDKs are held to
 expression/                 the {{ … }} language — see its own README
+runner/*.yaml               behaviour cases for the Go runner alone: a definition, the
+                            results its host Steps are scripted to return, and the
+                            status, step trace and error a run must end with. Read
+                            by source/runner's tests; the TypeScript side does not
+                            load them
 ```
 
 Invalid fixtures carry their expectation inline rather than in a sidecar file, so
