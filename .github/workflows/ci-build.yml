@@ -45,7 +45,7 @@ jobs:
       # below compares the emitters' raw output against files a developer
       # committed after gofmt ran, and any formatting the emitters get wrong
       # fails here as staleness rather than as what it is.
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: source/sdk/go/go.mod
           cache-dependency-path: source/sdk/go/go.sum
