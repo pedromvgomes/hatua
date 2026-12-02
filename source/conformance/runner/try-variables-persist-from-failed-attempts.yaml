@@ -1,0 +1,50 @@
+# Variables are the Board's: a write inside an attempt that then fails keeps
+# its value, and nothing resets it for the next attempt or the handler.
+description: a variable written in a failed attempt keeps its value
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_vars
+  name: Try vars
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: tries, t: number, value: 0 }
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      with: { attempts: 3 }
+      steps:
+        - id: count
+          use: core.set_var
+          with: { key: tries, value: "{{var.tries + 1}}" }
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with: { key: caught, value: "after {{var.tries}} tries" }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy }
+    - error: { message: crm is busy }
+    - error: { message: crm is busy }
+
+expect:
+  status: succeeded
+  trace: [count, count, count, catch, guard]
+  vars: { tries: 3, caught: "after 3 tries" }

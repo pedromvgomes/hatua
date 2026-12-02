@@ -1,0 +1,50 @@
+# A core.for_each whose list is not a list fails with error type "list".
+description: a try's handler reads list as the type of a loop over a non-list
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: { people: [ada] }
+
+workflow:
+  id: wf_try_list
+  name: Try list
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: people, label: People, t: list }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - id: each
+          use: core.for_each
+          with: { list: "{{triggers.start.people[0]}}" }
+          steps: [{ id: lookup, use: crm.lookup, with: { name: "{{steps.each.item}}" } }]
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host:
+  crm.lookup: []
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars: { caught: "list|each|runner: list resolved to text, not a list" }

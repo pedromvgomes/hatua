@@ -1,0 +1,49 @@
+# A condition that is not a boolean fails with error type "expression", and
+# the handler reads it like any other failure.
+description: a try's handler reads expression as the type of a failed condition
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_expression
+  name: Try expression
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - id: decide
+          use: core.fork
+          branches:
+            - label: Never
+              when: "{{null}}"
+              steps: [{ id: lookup, use: crm.lookup, with: { name: Ada } }]
+            - label: Otherwise
+              steps: []
+      handler:
+        - id: catch
+          use: core.set_var
+          with: { key: caught, value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" }
+
+host:
+  crm.lookup: []
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars: { caught: "expression|decide" }

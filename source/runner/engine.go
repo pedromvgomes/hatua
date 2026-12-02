@@ -85,8 +85,8 @@ func (e *MissingHandlersError) Error() string {
 func (e *MissingHandlersError) Unwrap() error { return ErrUnregisteredVerb }
 
 // UnsupportedStepError names a Step the engine cannot execute: a parallel
-// `core.fork`, a `core.try` or `core.return`, a block call, or a Step holding
-// a region its verb does not own.
+// `core.fork`, a `core.return`, a block call, or a Step holding a region its
+// verb does not own.
 type UnsupportedStepError struct {
 	StepID string
 	Use    string
@@ -165,10 +165,10 @@ func WithRepeatCeiling(n int) Option {
 // An Engine executes the root Board's Steps in order, descending into each
 // container it reaches. Every Step on the Board, however deeply nested, must
 // be one the engine interprets — a condition `core.fork`, `core.repeat`,
-// `core.for_each`, `core.set_var`, `core.map` or `core.end` — or a Host Step
-// whose verb has a Handler; a definition holding any other Step is refused
-// before anything runs, so a run never stops halfway because it reached
-// something it cannot execute.
+// `core.for_each`, `core.try`, `core.set_var`, `core.map` or `core.end` — or a
+// Host Step whose verb has a Handler; a definition holding any other Step is
+// refused before anything runs, so a run never stops halfway because it
+// reached something it cannot execute.
 //
 // An Engine is safe for concurrent use: each Run builds its own Scope, and
 // every Scope shares the Engine's function registry, which nothing writes to
@@ -271,9 +271,11 @@ type RunInput struct {
 // holds, or its unconditional last Branch, or none; a `core.repeat` runs its
 // body, then again until its `until` holds, at most the engine's repeat
 // ceiling times per entry; a `core.for_each` runs its body once per element of
-// its list, binding `steps.<id>.item`; a `core.set_var` writes a Board
-// variable; a `core.map` records its entries as its output; a `core.end`, at
-// any depth, stops the run.
+// its list, binding `steps.<id>.item`; a `core.try` runs its body up to its
+// `attempts`, waiting `backoff_ms` between them, and when the last attempt
+// fails runs its handler with the failure bound as `steps.<id>.error`; a
+// `core.set_var` writes a Board variable; a `core.map` records its entries as
+// its output; a `core.end`, at any depth, stops the run.
 //
 // A Step reads exactly its ancestors and the Steps that completed before it
 // beside one of them: a container's children run in a Scope nested in the
@@ -285,7 +287,8 @@ type RunInput struct {
 // Once Steps have started, Run always returns a Result, and returns its Err
 // as the error: nil for StatusSucceeded; a *StepError, or a
 // *RepeatCeilingError, for StatusFailed; and for StatusCancelled an error
-// that wraps ctx.Err(), checked before each Step and after a Handler fails.
+// that wraps ctx.Err(), checked before each Step, after a Handler fails and
+// throughout a `core.try`'s wait between attempts.
 func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
 	handlers, err := e.check(def)
 	if err != nil {
@@ -400,8 +403,8 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 
 // executable reports whether the engine can run step: a condition
 // `core.fork` holding only Branches, a `core.repeat` or `core.for_each`
-// holding only a body, or a leaf that is a `core.end`, `core.set_var`,
-// `core.map` or a Host verb.
+// holding only a body, a `core.try` holding only a body and a handler, or a
+// leaf that is a `core.end`, `core.set_var`, `core.map` or a Host verb.
 //
 // A fork is a condition fork when any Branch carries a `when`; one where
 // none does is a parallel fork, which the engine does not run.
@@ -412,6 +415,9 @@ func executable(step hatua.Step) bool {
 	}
 	if step.Use == hatua.RepeatVerb || step.Use == hatua.ForEachVerb {
 		return len(step.Branches) == 0 && len(step.Handler) == 0
+	}
+	if step.Use == hatua.TryVerb {
+		return len(step.Branches) == 0
 	}
 	if len(step.Branches) > 0 || len(step.Steps) > 0 || len(step.Handler) > 0 {
 		return false

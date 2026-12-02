@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
@@ -68,6 +69,8 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step) (flo
 		return b.repeat(ctx, scope, step)
 	case hatua.ForEachVerb:
 		return b.forEach(ctx, scope, step)
+	case hatua.TryVerb:
+		return b.try(ctx, scope, step)
 	case hatua.SetVarVerb:
 		return flowNext, b.setVar(scope, step)
 	case hatua.MappingVerb:
@@ -206,6 +209,133 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step) (
 	}
 	b.complete(step, nil)
 	return flowNext, nil
+}
+
+// try runs a `core.try`: its body, again after a wait of `backoff_ms` for as
+// long as it fails and `attempts` allows, and its handler once the last
+// attempt has failed. `attempts` counts every run of the body, the first
+// included, and is 1 when left empty; `backoff_ms` is 0 when left empty. A
+// value below either default counts as the default, so the body always runs
+// once and a wait is never negative.
+//
+// Each attempt runs the whole body in a fresh Scope nested in scope, so an
+// attempt reads nothing an earlier one recorded, and nothing the body records
+// is readable after the try. A variable written in a failed attempt keeps its
+// value: variables are the Board's, and a try resets nothing.
+//
+// The handler runs in its own Scope nested in scope, the only one in which
+// `steps.<id>.error` is bound: the failure's `message`, its `type` as
+// errorType reads it, and the id of the innermost Step that failed. A handler
+// that completes handles the failure, and the run continues after the try; a
+// handler that fails fails the try with its own error.
+//
+// An uncatchable error — a cancelled run, a breached repeat ceiling — is never
+// retried and never handled: it leaves the try at once, as does anything the
+// body hands back that is not a failure, such as a `core.end`. A run cancelled
+// during a wait between attempts stops with a *cancelError naming the try.
+//
+// `attempts` or `backoff_ms` that do not resolve fail the try before its body
+// runs, with a *StepError naming the try, which this try does not catch.
+//
+// The try is traced once, after the region that completed it, with no output:
+// its failure is a binding for the handler, not something a later Step reads.
+func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step) (flow, error) {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return flowNext, &StepError{StepID: step.ID, Use: step.Use, Err: err}
+	}
+	attempts := max(1, int(numberField(fields, "attempts")))
+	backoff := time.Duration(max(0, numberField(fields, "backoff_ms")) * float64(time.Millisecond))
+
+	var failure error
+	for attempt := 1; ; attempt++ {
+		next, err := b.steps(ctx, scope.nested(), step.Steps)
+		if err == nil {
+			if next != flowNext {
+				return next, nil
+			}
+			b.complete(step, nil)
+			return flowNext, nil
+		}
+		if !isCatchable(err) {
+			return next, err
+		}
+		failure = err
+		if attempt >= attempts {
+			break
+		}
+		if err := wait(ctx, step, backoff); err != nil {
+			return flowNext, err
+		}
+	}
+
+	// The validator refuses a try with no handler, so only a definition
+	// validated against something else reaches here; the failure has nowhere
+	// to go but out.
+	if len(step.Handler) == 0 {
+		return flowNext, failure
+	}
+	handler := scope.nested()
+	handler.RecordOutput(step.ID, map[string]any{"error": failureOf(failure)})
+	next, err := b.steps(ctx, handler, step.Handler)
+	if err != nil || next != flowNext {
+		return next, err
+	}
+	b.complete(step, nil)
+	return flowNext, nil
+}
+
+// numberField is the number a resolved field holds, or 0 when it holds none.
+func numberField(fields map[string]any, key string) float64 {
+	n, _ := expressions.Normalize(fields[key]).(float64)
+	return n
+}
+
+// wait blocks for d, the wait between a try's attempts, or until ctx is done,
+// when it returns a *cancelError naming step.
+func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
+	if d <= 0 {
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return &cancelError{err: fmt.Errorf("runner: run cancelled while step %q waited to retry: %w", step.ID, ctx.Err())}
+	}
+}
+
+// failureOf is the `error` a try's handler reads for err: the cause's text,
+// its type, and the id of the innermost Step that failed. An error carrying no
+// *StepError names no Step, and its message is its whole text.
+func failureOf(err error) map[string]any {
+	failure := map[string]any{"message": err.Error(), "type": errorType(err), "step": ""}
+	if stepErr := innermostStepError(err); stepErr != nil {
+		failure["step"] = stepErr.StepID
+		if stepErr.Err != nil {
+			failure["message"] = stepErr.Err.Error()
+		}
+	}
+	return failure
+}
+
+// innermostStepError is the deepest *StepError in err's chain, or nil when
+// there is none.
+func innermostStepError(err error) *StepError {
+	var found *StepError
+	for {
+		var stepErr *StepError
+		if !errors.As(err, &stepErr) {
+			return found
+		}
+		found = stepErr
+		if stepErr.Err == nil {
+			return found
+		}
+		err = stepErr.Err
+	}
 }
 
 // condition resolves a boolean Slot against scope. A Template that does not

@@ -1,0 +1,55 @@
+# A core.try with attempts runs its whole body again after each failure, up
+# to attempts runs in all. The attempt that succeeds completes the try, the
+# handler never runs, and the run continues after it. Body Steps are traced
+# as each attempt completes them, and the try once, after the last.
+description: a try retries its body until an attempt succeeds
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_retry
+  name: Try retry
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      with: { attempts: 3 }
+      steps:
+        - { id: first, use: crm.lookup, with: { name: Ada } }
+        - { id: second, use: crm.lookup, with: { name: "{{steps.first.customer}}" } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+    - { id: after, use: crm.lookup, with: { name: done } }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy }
+    - output: { customer: cust-Ada }
+    - error: { message: crm is busy }
+    - output: { customer: cust-Ada }
+    - output: { customer: cust-Ada-2 }
+    - output: { customer: done }
+
+expect:
+  status: succeeded
+  trace: [first, first, second, guard, after]
+  vars: { caught: none }

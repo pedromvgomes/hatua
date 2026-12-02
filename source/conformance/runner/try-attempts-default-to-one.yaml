@@ -1,0 +1,45 @@
+# A core.try with no attempts runs its body once: the first failure goes
+# straight to the handler.
+description: a try with no attempts runs its body once
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_try_once
+  name: Try once
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: Ada } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy }
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars: { caught: "error|lookup|crm is busy" }
