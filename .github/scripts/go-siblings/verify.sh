@@ -174,8 +174,10 @@ for gomod in "${gomods[@]}"; do
     read -r sibling _ _ <<<"$entry"
     [[ "$sibling" != "$module" ]] || continue
     # An import of the sibling or of any package under it, outside testdata/,
-    # which the go command never builds.
-    pattern="\"${sibling//./\\.}(/[^\"]*)?\""
+    # which the go command never builds. Only a line that is an import spec
+    # counts, optionally aliased, so a quoted path in a comment or a string
+    # literal is not an import.
+    pattern="^[[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?\"${sibling//./\\.}(/[^\"]*)?\"[[:space:]]*(//.*)?\$"
     imports=""
     while IFS= read -r -d '' source_file; do
       if grep -qE -- "$pattern" "$source_file"; then imports=yes; break; fi

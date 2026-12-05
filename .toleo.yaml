@@ -17,4 +17,3 @@ modules:
     tag_prefix: runner
     distribution: assets
     initial_version: v0.1.0
-    bump_on: [source/sdk/go]

@@ -66,6 +66,9 @@ check "a module that imports the sibling without requiring it is refused" refuse
 
 rm "$repo/source/runner/run.go"
 check "a module that imports no sibling and requires none is accepted" accept ""
+printf '%s' $'package runner\n\n// see "hatua.dev/go/schema" for the layout\nvar path = "hatua.dev/go"\n' > "$repo/source/runner/run.go"
+check "a quoted sibling path in a comment or a string is not an import" accept ""
+rm "$repo/source/runner/run.go"
 printf '%s' "$importing" > "$repo/source/runner/run.go"
 
 printf 'module hatua.dev/elsewhere\n\ngo 1.26.0\n' > "$repo/source/runner/go.mod"

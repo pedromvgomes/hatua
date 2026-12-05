@@ -148,6 +148,14 @@ jobs:
               echo "::error::${tag} is not a ${PREFIX}/ tag, so it has no version in ${REPO}"
               exit 1
             fi
+            # The chain can reach this stage with its tag job skipped, since a failure two jobs
+            # back arrives here as `skipped`. A commit that carries no tag was never built and
+            # tagged by this release, and it is never mirrored.
+            tagged_at="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
+            if [[ "$tagged_at" != "$commit" ]]; then
+              echo "::error::${tag} does not name ${commit} in this repository, so it was not tagged by this release and is not mirrored"
+              exit 1
+            fi
             mirror_tag="${tag#"${PREFIX}/"}"
             split="$(git subtree split --prefix "$MODULE" "$commit")"
             echo "${tag} at ${commit} is ${split} in ${REPO}"

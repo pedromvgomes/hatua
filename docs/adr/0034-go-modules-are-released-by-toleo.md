@@ -56,9 +56,11 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
    `v0.2.0` in an ordinary pull request and run `GOWORK=off go mod tidy`.
 3. Release the runner.
 
-The runner declares `bump_on: [source/sdk/go]`, so every SDK release cascades into a runner
-release. toleo does not rewrite the `require`, so a cascaded runner release is refused while its
-`require` is stale. The first release is a person's step.
+The runner declares no `bump_on`, so an SDK release does not plan a runner release: the runner
+releases when its own files change, and the hand-made move of its `require` is such a change.
+`bump_on` would plan a runner release for every SDK release, and the guard accepts it as long as the
+`require` names any tagged SDK version, so it would ship a runner version that carries none of the
+SDK change. The first release is a person's step.
 
 ## Considered options
 
