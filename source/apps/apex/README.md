@@ -16,8 +16,8 @@ answer for them, and a path cannot be moved once a `go.mod` anywhere depends on 
 
 Each module path maps to the generated mirror Go clones it from:
 
-| Import path        | Mirror                                       | Source in this repository |
-| ------------------ | -------------------------------------------- | ------------------------- |
+| Import path        | Mirror                                         | Source in this repository |
+| ------------------ | ---------------------------------------------- | ------------------------- |
 | `hatua.dev/go`     | `https://github.com/pedromvgomes/hatua-go`     | `source/sdk/go`           |
 | `hatua.dev/runner` | `https://github.com/pedromvgomes/hatua-runner` | `source/runner`           |
 
