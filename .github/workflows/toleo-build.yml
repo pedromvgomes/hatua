@@ -1,0 +1,165 @@
+# toleo-build — this file is yours.
+# toleo created it once and will never modify or delete it again.
+#
+# The build stage of the toleo pipeline. toleo.yml calls it once for each module the release plan
+# lists, after the build of every module that one requires and before any tag of the module
+# exists, so a build that fails leaves no tag behind.
+#
+# toleo-scaffold-contract: 1
+#
+# The contract with toleo.yml:
+#
+# - It keeps `on: workflow_call` and the inputs `module`, `pending`, `unfinished` and `artifact`.
+#   toleo.yml calls it with all four, and fails when one is missing.
+# - It runs without credentials: toleo.yml passes it no secret, and its token holds exactly the
+#   permissions pipeline.stages.build in .toleo.yaml grants, `contents: read` and what that adds.
+#   This file declares no `permissions:` of its own, so it never narrows or widens that grant.
+# - `module` is the path of the module to build. `pending` and `unfinished` are the JSON arrays of
+#   that module's versions to build, the ones with no tag yet and the ones whose tag exists but
+#   whose Release is still a draft or missing. Each entry has `tag`, `module`, `path`, `version`,
+#   `level` and `commit`, the release commit to build at.
+# - It uploads one artifact, named by the input `artifact`, laid out `<tag>/<files>`, such as
+#   `libs/a/v0.2.0/a_linux_amd64.tar.gz`. The tag stage of the module attaches each tag's files to
+#   its draft Release.
+# - It reports the files it uploaded in the workflow output `assets`: a JSON array of their paths
+#   relative to the artifact root (`<tag>/<file>`), `[]` when it uploads nothing. The tag stage
+#   tags nothing unless exactly those files arrived, so a download that failed or came up short
+#   stops the release before any tag exists. A build that declares no output, or whose output is
+#   not a JSON array, is refused the same way. `upload-artifact` skips hidden files by default,
+#   so a dotfile listed here never arrives.
+#
+# Both modules are Go modules distributed as assets: hatua.dev/go is served from the mirror
+# hatua-go and hatua.dev/runner from hatua-runner, which toleo-ship.yml fills. For every version
+# this builds and tests the module at its release commit with GOWORK=off, so the module resolves
+# its dependencies from its own go.mod and go.sum exactly as a consumer of the release does, and
+# then attaches one source archive of the module's directory at that commit:
+# `<tag>/<mirror>-<version>.tar.gz`, such as `go/v0.2.0/hatua-go-v0.2.0.tar.gz`, whose contents
+# sit under one `<mirror>-<version>/` directory. A tag's directory holds that one regular file and
+# nothing else, which is what `toleo publish --assets` accepts.
+name: toleo-build
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        description: The path of the module to build.
+        type: string
+        required: true
+      pending:
+        description: The versions of the module with no tag yet, as a JSON array.
+        type: string
+        default: '[]'
+      unfinished:
+        description: The tagged versions of the module whose Release is a draft or missing, as a JSON array.
+        type: string
+        default: '[]'
+      artifact:
+        description: The name of the artifact that holds the built files, laid out as <tag>/<files>.
+        type: string
+        required: true
+    outputs:
+      assets:
+        description: The files the build uploaded, as a JSON array of <tag>/<file> paths; [] for none.
+        value: ${{ jobs.build.outputs.assets }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    outputs:
+      assets: ${{ steps.assets.outputs.assets }}
+    env:
+      # The go.work at the repository root puts every module's source beside the others. A
+      # release is consumed without it, so it is built and tested without it.
+      GOWORK: "off"
+    steps:
+      # Every entry names the module this run builds; the archive is named after the module's
+      # mirror. A module with no mirror has no archive name and fails here, before anything is
+      # built.
+      - id: entries
+        name: Read the versions to build
+        env:
+          MODULE: ${{ inputs.module }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          case "$MODULE" in
+            source/sdk/go) name=hatua-go ;;
+            source/runner) name=hatua-runner ;;
+            *)
+              echo "::error::toleo-build.yml has no archive name for ${MODULE}"
+              exit 1
+              ;;
+          esac
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+          if ! jq -e --arg module "$MODULE" 'length > 0 and all(.path == $module)' <<< "$entries" > /dev/null; then
+            echo "::error::the versions to build are not all versions of ${MODULE}, or there are none: ${entries}"
+            exit 1
+          fi
+          {
+            echo "name=${name}"
+            echo "entries=${entries}"
+            echo "commit=$(jq -r '.[0].commit' <<< "$entries")"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.entries.outputs.commit }}
+          # An unfinished version can name an older release commit than a pending one, and the
+          # build checks each of them out in turn.
+          fetch-depth: 0
+          persist-credentials: false
+
+      # No cache: a release is built from nothing a pull request run could have written.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ inputs.module }}/go.mod
+          cache: false
+
+      - id: build
+        name: Build, test and archive each version
+        env:
+          MODULE: ${{ inputs.module }}
+          NAME: ${{ steps.entries.outputs.name }}
+          ENTRIES: ${{ steps.entries.outputs.entries }}
+        run: |
+          set -euo pipefail
+          dist="${RUNNER_TEMP}/toleo-dist"
+          rm -rf "$dist"
+          mkdir -p "$dist"
+          # The versions are read from descriptor 3, so nothing the loop runs can consume them
+          # from stdin.
+          while IFS=$'\t' read -r -u 3 tag version commit; do
+            if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ || "$tag" == *..* ]]; then
+              echo "::error::${tag} is not a tag this build can lay out as a directory"
+              exit 1
+            fi
+            git -c advice.detachedHead=false checkout --quiet --detach "$commit"
+            echo "::group::${tag} at ${commit}"
+            go -C "$MODULE" build ./...
+            go -C "$MODULE" test -race ./...
+            echo "::endgroup::"
+            mkdir -p "${dist}/${tag}"
+            git archive --format=tar.gz --prefix="${NAME}-${version}/" \
+              --output="${dist}/${tag}/${NAME}-${version}.tar.gz" "${commit}:${MODULE}"
+          done 3< <(jq -r '.[] | [.tag, .version, .commit] | @tsv' <<< "$ENTRIES")
+          echo "dist=${dist}" >> "$GITHUB_OUTPUT"
+
+      # Listed from what is on disk, so the output names exactly the files the upload carries.
+      - id: assets
+        name: List the built files
+        env:
+          DIST: ${{ steps.build.outputs.dist }}
+        run: |
+          set -euo pipefail
+          assets="$(cd "$DIST" && find . -type f | sed 's|^\./||' | LC_ALL=C sort \
+            | jq -R -s -c 'split("\n") | map(select(length > 0))')"
+          echo "assets=${assets}" >> "$GITHUB_OUTPUT"
+
+      # `overwrite` lets a re-run of this job replace the artifact an earlier attempt uploaded.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ steps.build.outputs.dist }}/
+          if-no-files-found: error
+          overwrite: true

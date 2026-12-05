@@ -3,8 +3,8 @@
 The runner executes a **Workflow Definition**: a **Host** registers a handler for each **Component**
 it offers, and the runner walks the tree calling them. It lives in `source/runner` and is the Go
 module `hatua.dev/runner`, beside the Go SDK (`hatua.dev/go`, in `source/sdk/go`) rather than inside
-it. Loading, validation, **Reference** resolution and expression evaluation all come from the SDK,
-so a workflow runs with the semantics the builder shows; the runner adds execution and nothing else.
+it. Each is served from a read-only mirror of its own, `hatua-go` and `hatua-runner`. Loading,
+validation, **Reference** resolution and expression evaluation all come from the SDK, so a workflow runs with the semantics the builder shows; the runner adds execution and nothing else.
 It implements no **Host** **Function** and no **Component** itself — those are the Host's code.
 
 ## Why not a package inside the SDK module
@@ -38,10 +38,9 @@ not exist.
 
 ## The rule: the runner never depends on unreleased SDK code
 
-*(Superseded by [ADR-0033](0033-the-runner-develops-against-the-sdk-beside-it.md): the runner
-requires a released SDK and replaces it with the SDK's directory, so work spanning both modules is
-one change, and the order below applies only when the runner is released. This section records the
-rule that decision replaced.)*
+*([ADR-0034](0034-go-modules-are-released-by-toleo.md) keeps this rule and changes how it is
+checked: the committed `go.work` builds the runner against the SDK beside it, and the build with
+`GOWORK=off` happens at release, in toleo's build and validate stages, not in ordinary CI.)*
 
 The runner's `go.mod` requires a **released** `hatua.dev/go`, not the sources beside it. So work
 that needs new SDK surface is split by what it changes:
@@ -63,9 +62,8 @@ the way a Host does and fails when the version it names does not exist.
 - **The runner is a second module to release.** Its version is its own, and nothing in the SDK's
   release process waits for it.
 - **An SDK change a runner needs costs a release first.** That is the price of the rule, and it is
-  paid so the runner's published requirement is always true. *(Superseded by
-  [ADR-0033](0033-the-runner-develops-against-the-sdk-beside-it.md): the cost moves to the runner's
-  release, which releases the SDK first only when it needs SDK code no tag carries.)*
+  paid so the runner's published requirement is always true. *([ADR-0034](0034-go-modules-are-released-by-toleo.md) keeps the cost: the SDK
+  is released first and the runner's requirement is set to that release by hand.)*
 - **The SDK carries no execution.** A reader of the SDK can still say that Hatua never executes a
   workflow, and be right.
 - **Host functions stay with the Host.** The runner supplies the walk and the handler registry; the

@@ -1,0 +1,19 @@
+version: 1
+pipeline:
+  stages:
+    ship:
+      permissions:
+        contents: write
+modules:
+  # hatua.dev/go is served from a mirror repository, not from this directory, so the go
+  # command cannot resolve it from this repository's tags: its releases ship as assets.
+  - path: source/sdk/go
+    language: go
+    tag_prefix: go
+    distribution: assets
+    initial_version: v0.2.0
+  - path: source/runner
+    language: go
+    tag_prefix: runner
+    distribution: assets
+    initial_version: v0.1.0

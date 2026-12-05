@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Offline test of verify.sh: each case writes the runner's go.mod into a
-# throwaway repository beside a fixed SDK module, and checks whether the
-# check accepts it.
+# throwaway repository beside a fixed SDK module and .toleo.yaml, and checks
+# whether the check accepts it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -10,52 +10,91 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 failures=0
 
-mkdir -p "$work/repo/source/sdk/go" "$work/repo/source/runner"
-printf 'module hatua.dev/go\n\ngo 1.26.0\n' > "$work/repo/source/sdk/go/go.mod"
-printf '%s\n' v0.1.0 v0.1.1 > "$work/tags"
+repo="$work/repo"
+mkdir -p "$repo/source/sdk/go" "$repo/source/runner"
+printf 'module hatua.dev/go\n\ngo 1.26.0\n' > "$repo/source/sdk/go/go.mod"
 
-# check <name> <accept|refuse> <runner go.mod body after the go directive>
-check() {
-  local name="$1" want="$2" body="$3" got
-  printf 'module hatua.dev/runner\n\ngo 1.26.0\n\n%s\n' "$body" > "$work/repo/source/runner/go.mod"
-  if "$verify" "$work/repo" "$work/tags" >/dev/null 2>&1; then got=accept; else got=refuse; fi
+toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n    tag_prefix: go\n  - path: source/runner\n    tag_prefix: "runner"\n    bump_on: [source/sdk/go]\n'
+printf '%s' "$toleo_yaml" > "$repo/.toleo.yaml"
+
+importing=$'package runner\n\nimport _ "hatua.dev/go/schema"\n'
+printf '%s' "$importing" > "$repo/source/runner/run.go"
+
+# go/ tags are the SDK's; v0.1.1 is a bare tag verify.sh lists as an SDK
+# version, v0.1.2 a bare tag it does not; runner/v0.5.0 is the runner's.
+default_tags=(go/v0.2.0 go/v0.2.1 v0.1.1 v0.1.2 runner/v0.5.0)
+printf '%s\n' "${default_tags[@]}" > "$work/tags"
+
+expect() {
+  local name="$1" want="$2" got
+  if "$verify" "$repo" "$work/tags" >/dev/null 2>&1; then got=accept; else got=refuse; fi
   if [[ "$got" != "$want" ]]; then
     echo "FAIL $name: the check would ${got}, want ${want}"
     failures=$((failures + 1))
   fi
 }
 
-check "a tagged require with a directory replace is accepted" accept \
-  $'require hatua.dev/go v0.1.1\n\nreplace hatua.dev/go => ../sdk/go'
-check "an older tag is accepted" accept \
-  $'require hatua.dev/go v0.1.0\n\nreplace hatua.dev/go => ../sdk/go'
-check "a require without a replace is refused" refuse \
-  $'require hatua.dev/go v0.1.1'
-check "an untagged version is refused" refuse \
-  $'require hatua.dev/go v0.2.0\n\nreplace hatua.dev/go => ../sdk/go'
-check "a pseudo-version is refused" refuse \
-  $'require hatua.dev/go v0.1.2-0.20261201000000-0123456789ab\n\nreplace hatua.dev/go => ../sdk/go'
-check "v0.0.0 is refused once the sibling has a tag" refuse \
-  $'require hatua.dev/go v0.0.0\n\nreplace hatua.dev/go => ../sdk/go'
-check "a replace naming a version on the left is refused" refuse \
-  $'require hatua.dev/go v0.1.1\n\nreplace hatua.dev/go v0.1.1 => ../sdk/go'
-check "a replace naming a version on the right is refused" refuse \
-  $'require hatua.dev/go v0.1.1\n\nreplace hatua.dev/go => hatua.dev/go v0.1.0'
-check "a replace by another directory is refused" refuse \
-  $'require hatua.dev/go v0.1.1\n\nreplace hatua.dev/go => ../sdk'
-check "a replace of a non-sibling is refused" refuse \
-  $'require hatua.dev/go v0.1.1\n\nreplace (\n\thatua.dev/go => ../sdk/go\n\tgopkg.in/yaml.v3 => ../yaml\n)'
-check "a module with no sibling is accepted" accept ""
+# check <name> <accept|refuse> <runner go.mod body after the go directive>
+check() {
+  printf 'module hatua.dev/runner\n\ngo 1.26.0\n\n%s\n' "$3" > "$repo/source/runner/go.mod"
+  expect "$1" "$2"
+}
 
-printf 'module hatua.dev/elsewhere\n\ngo 1.26.0\n' > "$work/repo/source/runner/go.mod"
-if "$verify" "$work/repo" "$work/tags" >/dev/null 2>&1; then
-  echo "FAIL an unknown module: the check would accept, want refuse"
-  failures=$((failures + 1))
-fi
+check "a require of a go/ tag is accepted" accept \
+  $'require hatua.dev/go v0.2.1'
+check "an older go/ tag is accepted" accept \
+  $'require hatua.dev/go v0.2.0'
+check "a bare tag listed as an SDK version is accepted" accept \
+  $'require hatua.dev/go v0.1.1'
+check "a bare tag not listed as an SDK version is refused" refuse \
+  $'require hatua.dev/go v0.1.2'
+check "a version tagged only under another module's prefix is refused" refuse \
+  $'require hatua.dev/go v0.5.0'
+check "a replace of the sibling by its directory is refused" refuse \
+  $'require hatua.dev/go v0.2.1\n\nreplace hatua.dev/go => ../sdk/go'
+check "a replace of the sibling by a version is refused" refuse \
+  $'require hatua.dev/go v0.2.1\n\nreplace hatua.dev/go => hatua.dev/go v0.2.0'
+check "a replace of a non-sibling is refused" refuse \
+  $'require hatua.dev/go v0.2.1\n\nreplace gopkg.in/yaml.v3 => ../yaml'
+check "an untagged version is refused" refuse \
+  $'require hatua.dev/go v0.3.0'
+check "a pseudo-version is refused" refuse \
+  $'require hatua.dev/go v0.2.2-0.20261201000000-0123456789ab'
+check "v0.0.0 is refused once the sibling has a tag" refuse \
+  $'require hatua.dev/go v0.0.0'
+check "a module that imports the sibling without requiring it is refused" refuse ""
+
+rm "$repo/source/runner/run.go"
+check "a module that imports no sibling and requires none is accepted" accept ""
+printf '%s' $'package runner\n\n// see "hatua.dev/go/schema" for the layout\n\n/*\n\t"hatua.dev/go"\n*/\n\nvar path = "hatua.dev/go"\n' > "$repo/source/runner/run.go"
+check "a quoted sibling path in a comment or a string is not an import" accept ""
+printf '%s' $'package runner\n\nimport (\n\t"hatua.dev/go/schema" /* types */\n)\n' > "$repo/source/runner/run.go"
+check "an import followed by a block comment is an import" refuse ""
+printf '%s' $'package runner\n\nimport ("hatua.dev/go/schema")\n' > "$repo/source/runner/run.go"
+check "a one-line parenthesised import is an import" refuse ""
+rm "$repo/source/runner/run.go"
+printf '%s' "$importing" > "$repo/source/runner/run.go"
+
+printf 'module hatua.dev/elsewhere\n\ngo 1.26.0\n' > "$repo/source/runner/go.mod"
+expect "an unknown module is refused" refuse
+
+body=$'require hatua.dev/go v0.2.1'
+printf '%s' "${toleo_yaml/tag_prefix: go/tag_prefix: sdk}" > "$repo/.toleo.yaml"
+check "a tag prefix in .toleo.yaml that is not the table's is refused" refuse "$body"
+printf '%s' "${toleo_yaml/source\/runner/source/other}" > "$repo/.toleo.yaml"
+check "a module missing from .toleo.yaml is refused" refuse "$body"
+rm "$repo/.toleo.yaml"
+check "a repository without .toleo.yaml is refused" refuse "$body"
+printf '%s' "$toleo_yaml" > "$repo/.toleo.yaml"
+check "the shape the check holds to is accepted with .toleo.yaml restored" accept "$body"
+
+printf '%s\n' v0.1.1 > "$work/tags"
+check "v0.0.0 is refused once the sibling has a bare tag" refuse \
+  $'require hatua.dev/go v0.0.0'
 
 : > "$work/tags"
 check "v0.0.0 is accepted while the sibling has no tag" accept \
-  $'require hatua.dev/go v0.0.0\n\nreplace hatua.dev/go => ../sdk/go'
+  $'require hatua.dev/go v0.0.0'
 
 ((failures == 0)) && echo "verify_test: ok"
 exit "$failures"

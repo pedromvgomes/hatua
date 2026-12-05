@@ -1,8 +1,9 @@
 # The Go module resolves through the apex
 
-The Go SDK is imported as `hatua.dev/go`. That import path is served by a Cloudflare Worker on the
-apex domain, answering `go-get=1` with the meta tag that points at a generated mirror repository
-whose root *is* the module. `source/apps/apex/README.md` documents the mechanics — the Worker, the
+The Go SDK is imported as `hatua.dev/go` and the runner as `hatua.dev/runner`. Those import paths
+are served by a Cloudflare Worker on the apex domain, answering `go-get=1` with the meta tag that
+points at a generated mirror repository whose root *is* the module: `hatua-go` for the SDK and
+`hatua-runner` for the runner. `source/apps/apex/README.md` documents the mechanics — the Worker, the
 DNS record, the route, the token and the guard that checks the deployed tag — and this ADR does not
 repeat them. What follows is why the apex, and why a mirror at all.
 
@@ -18,7 +19,7 @@ underneath it.
 
 That is also why the mirror is acceptable. Go locates a module by subtracting the import path from
 the repository root, so `hatua.dev/go` has to be fetched from a repository whose root is the
-module — which `source/sdk/go/` in a monorepo can never be. The SDK is developed here, beside the
+module — which `source/sdk/go/` in a monorepo can never be, and neither can `source/runner/`. The SDK is developed here, beside the
 schemas, so a contract change and its SDK update land in one commit
 ([ADR-0006](0006-schemas-are-the-source-of-truth.md)); the mirror is a build artefact of that, cut
 at release time and read-only to everyone. Splitting the SDK into its own repository to avoid the
@@ -54,10 +55,8 @@ is a bookmark.
 - **The domain is load-bearing infrastructure.** A lapsed registration or an unproxied DNS record
   does not degrade a website, it breaks `go get` for every Host — which is why the deployed tag is
   checked after each deploy and once a day rather than trusted.
-- **The mirror is written to only by a release.** Issues and pull requests belong on this
-  repository; a commit pushed to the mirror is lost at the next release, and `doc.go` says so to
-  whoever reads the package there.
-- **The Go module releases with the npm packages.** One tag names its version too
-  ([ADR-0028](0028-one-tag-one-version.md)), and the mirror is pushed only once npm has accepted
-  every package — a module tagged for a version the JavaScript side never got is a version nobody
-  can use.
+- **A mirror is written to only by a release.** Issues and pull requests belong on this
+  repository, and a mirror's `main` only ever fast-forwards, so a commit pushed to it directly
+  blocks the next release. `doc.go` says so to whoever reads the package there.
+- **The Go modules release apart from the npm packages.** toleo tags and mirrors each of them
+  ([ADR-0034](0034-go-modules-are-released-by-toleo.md)); the notes flow never touches a mirror.

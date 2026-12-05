@@ -88,13 +88,13 @@ jobs:
           # module-scoped, and bulwark looks for <moduleDir>/coverage.out.
           go test -coverprofile=coverage.out ./...
 
-      # The runner develops against the SDK beside it (ADR-0033): its go.mod
-      # requires a released hatua.dev/go and replaces it with ../sdk/go. This
-      # check holds every go.mod in the repository to that shape — a sibling
-      # required at a tag, replaced by its own directory with no version — and
-      # its offline tests run first, so a broken check cannot pass by accepting
-      # everything. The tags come from the remote because the checkout carries
-      # none.
+      # The runner's go.mod requires a released hatua.dev/go and replaces
+      # nothing; the root go.work is what builds it against the SDK beside it.
+      # This check holds every go.mod in the repository to that shape — a
+      # sibling it imports required at one of the sibling's tags, no replace,
+      # and each module's tag prefix agreeing with .toleo.yaml — and its offline
+      # tests run first, so a broken check cannot pass by accepting everything.
+      # The tags come from the remote because the checkout carries none.
       - name: Go modules depend on their siblings' source
         working-directory: .
         run: |
@@ -110,9 +110,14 @@ jobs:
         working-directory: .
         run: .github/scripts/release/test/pending_test.sh
 
-      # The runner is built twice. This first pass runs inside the go.work
-      # workspace at the repository root, where hatua.dev/go resolves to the
-      # SDK sources in this same commit.
+      # The runner builds inside the go.work workspace at the repository root,
+      # where hatua.dev/go resolves to the SDK sources in this same commit. It
+      # is not built here from its own go.mod: that requires a released SDK,
+      # which need not carry what the runner on this commit uses. toleo's
+      # validate stage (toleo-validate.yml) builds it that way with GOWORK=off,
+      # on the release pull request, against the tree the release tags. Only
+      # `go mod tidy -diff` runs against the module's own go.mod here, because
+      # it needs the released SDK's checksums and not its API.
       - name: Go runner (workspace)
         working-directory: source/runner
         run: |
@@ -123,29 +128,10 @@ jobs:
             exit 1
           fi
           go vet ./...
-          # The workspace pass is the one whose profile reaches the coverage
-          # artifact; like the SDK's, it is written inside the module it
+          GOWORK=off go mod tidy -diff
+          # Like the SDK's, the profile is written inside the module it
           # measures, because bulwark looks for <moduleDir>/coverage.out.
           go test -race -coverprofile=coverage.out ./...
-
-      # The second pass ignores go.work and builds the runner from its own
-      # go.mod and go.sum, which is what its release builds once the replace is
-      # dropped. A module that builds only because go.work supplies something
-      # its go.mod does not say fails here, and so does a go.mod or go.sum that
-      # `go mod tidy` would change. Neither pass proves the runner builds
-      # against a released SDK: on main it builds against the SDK's source
-      # through the replace, and the runner's release is what compiles it
-      # against the SDK's tag. Formatting does not depend on how modules
-      # resolve, so gofmt is not repeated here, and neither is the coverage
-      # profile.
-      - name: Go runner (its own go.mod, GOWORK=off)
-        working-directory: source/runner
-        env:
-          GOWORK: "off"
-        run: |
-          go mod tidy -diff
-          go vet ./...
-          go test -race ./...
 
       - name: Collect coverage into the artifact layout
         # Staged under one directory whose contents mirror the repository from
