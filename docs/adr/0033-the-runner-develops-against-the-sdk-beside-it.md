@@ -1,5 +1,8 @@
 # The runner develops against the SDK beside it
 
+**Status: superseded** by [ADR-0034](0034-go-modules-are-released-by-toleo.md), which drops the
+`replace` and releases both Go modules with toleo.
+
 The runner (`hatua.dev/runner`, `source/runner`) requires the SDK (`hatua.dev/go`,
 `source/sdk/go`) at a released version and replaces it with the SDK's own directory:
 
