@@ -174,7 +174,9 @@ for gomod in "${gomods[@]}"; do
   # a comment or a string literal is not an import and every import form is one. The go command
   # skips testdata/, which it never builds, and -e lists a package whose imports do not resolve,
   # which is the case being looked for. The module cache is not consulted and go.mod is not
-  # rewritten.
+  # rewritten. Files behind a build constraint this host does not satisfy are not listed; the
+  # `GOWORK=off go mod tidy -diff` step of ci-test.yml, which counts every tag, is what catches a
+  # sibling imported only from one.
   imported="$(cd "$root/$dir" \
     && GOWORK=off GOPROXY=off GOFLAGS=-mod=readonly \
       go list -e -test -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./...)" \
