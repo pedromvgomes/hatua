@@ -170,19 +170,20 @@ for gomod in "${gomods[@]}"; do
     continue
   fi
 
+  # What the module's packages and tests import, as the go command parses it, so a quoted path in
+  # a comment or a string literal is not an import and every import form is one. The go command
+  # skips testdata/, which it never builds, and -e lists a package whose imports do not resolve,
+  # which is the case being looked for. The module cache is not consulted and go.mod is not
+  # rewritten.
+  imported="$(cd "$root/$dir" \
+    && GOWORK=off GOPROXY=off GOFLAGS=-mod=readonly \
+      go list -e -test -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./...)" \
+    || { fail "$gomod" "go list could not read the imports of ${module}"; continue; }
+
   for entry in "${siblings[@]}"; do
     read -r sibling _ _ <<<"$entry"
     [[ "$sibling" != "$module" ]] || continue
-    # An import of the sibling or of any package under it, outside testdata/,
-    # which the go command never builds. Only a line that is an import spec
-    # counts, optionally aliased, so a quoted path in a comment or a string
-    # literal is not an import.
-    pattern="^[[:space:]]*(import[[:space:]]+)?([A-Za-z_.][A-Za-z0-9_]*[[:space:]]+)?\"${sibling//./\\.}(/[^\"]*)?\"[[:space:]]*(//.*)?\$"
-    imports=""
-    while IFS= read -r -d '' source_file; do
-      if grep -qE -- "$pattern" "$source_file"; then imports=yes; break; fi
-    done < <(find "$root/$dir" -name '*.go' -not -path '*/testdata/*' -print0)
-    if [[ -n "$imports" ]] \
+    if grep -qxE -- "${sibling//./\\.}(/.*)?" <<<"$imported" \
       && ! jq -e --arg p "$sibling" '.Require[]? | select(.Path == $p)' <<<"$json" >/dev/null; then
       fail "$gomod" "${module} imports ${sibling} and does not require it; require one of its released versions"
     fi

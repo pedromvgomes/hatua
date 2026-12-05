@@ -66,8 +66,12 @@ check "a module that imports the sibling without requiring it is refused" refuse
 
 rm "$repo/source/runner/run.go"
 check "a module that imports no sibling and requires none is accepted" accept ""
-printf '%s' $'package runner\n\n// see "hatua.dev/go/schema" for the layout\nvar path = "hatua.dev/go"\n' > "$repo/source/runner/run.go"
+printf '%s' $'package runner\n\n// see "hatua.dev/go/schema" for the layout\n\n/*\n\t"hatua.dev/go"\n*/\n\nvar path = "hatua.dev/go"\n' > "$repo/source/runner/run.go"
 check "a quoted sibling path in a comment or a string is not an import" accept ""
+printf '%s' $'package runner\n\nimport (\n\t"hatua.dev/go/schema" /* types */\n)\n' > "$repo/source/runner/run.go"
+check "an import followed by a block comment is an import" refuse ""
+printf '%s' $'package runner\n\nimport ("hatua.dev/go/schema")\n' > "$repo/source/runner/run.go"
+check "a one-line parenthesised import is an import" refuse ""
 rm "$repo/source/runner/run.go"
 printf '%s' "$importing" > "$repo/source/runner/run.go"
 
