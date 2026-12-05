@@ -115,7 +115,9 @@ jobs:
       # is not built here from its own go.mod: that requires a released SDK,
       # which need not carry what the runner on this commit uses. toleo's
       # validate stage (toleo-validate.yml) builds it that way with GOWORK=off,
-      # on the release pull request, against the tree the release tags.
+      # on the release pull request, against the tree the release tags. Only
+      # `go mod tidy -diff` runs against the module's own go.mod here, because
+      # it needs the released SDK's checksums and not its API.
       - name: Go runner (workspace)
         working-directory: source/runner
         run: |
@@ -126,6 +128,7 @@ jobs:
             exit 1
           fi
           go vet ./...
+          GOWORK=off go mod tidy -diff
           # Like the SDK's, the profile is written inside the module it
           # measures, because bulwark looks for <moduleDir>/coverage.out.
           go test -race -coverprofile=coverage.out ./...
