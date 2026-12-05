@@ -12,6 +12,8 @@ on:
     branches: [main]
     paths:
       - source/apps/apex/**
+      - source/sdk/go/go.mod
+      - source/runner/go.mod
       - .github/workflows/apex.yml
   # The deployed Worker can be edited in the Cloudflare dashboard, its route
   # detached, its DNS record un-proxied, or the domain left to lapse. None of

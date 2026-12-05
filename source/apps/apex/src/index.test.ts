@@ -35,6 +35,44 @@ describe('the module path', () => {
   })
 })
 
+describe('the runner module path', () => {
+  it('serves the go-import tag naming the runner mirror', async () => {
+    const body = await at('/runner?go-get=1').text()
+
+    expect(body).toContain(
+      '<meta name="go-import" content="hatua.dev/runner git https://github.com/pedromvgomes/hatua-runner" />',
+    )
+    expect(body).not.toContain('hatua-go')
+  })
+
+  it('serves the tag without the go-get query', async () => {
+    const response = at('/runner')
+
+    expect(response.status).toBe(200)
+    expect(await response.text()).toContain('go-import')
+  })
+
+  it('answers for a subpackage', async () => {
+    const body = await at('/runner/internal/step?go-get=1').text()
+
+    expect(body).toContain('content="hatua.dev/runner git')
+  })
+
+  it('carries go-source naming the runner mirror', async () => {
+    const body = await at('/runner?go-get=1').text()
+
+    expect(body).toContain(
+      'content="hatua.dev/runner https://github.com/pedromvgomes/hatua-runner https://github.com/pedromvgomes/hatua-runner/tree/main{/dir}',
+    )
+  })
+
+  it('does not hand the SDK the runner mirror', async () => {
+    const body = await at('/go?go-get=1').text()
+
+    expect(body).not.toContain('hatua-runner')
+  })
+})
+
 describe('everything else', () => {
   it('redirects the root to the marketing origin', () => {
     const response = at('/')
@@ -53,5 +91,12 @@ describe('everything else', () => {
 
   it('does not treat a path merely starting with go as the module', () => {
     expect(at('/golang').headers.get('location')).toBe('https://www.hatua.dev/golang')
+  })
+
+  it.each(['/gox', '/runnerx', '/runner-x', '/Runner'])('does not treat %s as a module', (path) => {
+    const response = at(path)
+
+    expect(response.status).toBe(302)
+    expect(response.headers.get('location')).toBe(`https://www.hatua.dev${path}`)
   })
 })
