@@ -32,11 +32,10 @@
 #   included. The tag stage runs only after the module's build succeeded, so a build whose jobs
 #   all skip stops the module's release as a failed build would.
 #
-# Both modules are Go modules served to the go command by a mirror, so a release attaches no
-# files. For every version this builds and tests the module at its release commit as a consumer of
-# the release does: GOWORK=off, with the planned versions of the sibling modules served by the
-# local proxy `toleo init --release` sets up, so a sibling that is released in the same plan
-# resolves before it is published.
+# Both modules are Go modules served to the go command by a mirror, so a release attaches no files
+# and this builds nothing. The tests run once, in toleo-validate.yml, on the release pull request:
+# toleo publish refuses a release whose module trees differ from the ones that pull request
+# recorded, so what is tagged is what was validated, and a second build here would only repeat it.
 name: toleo-build
 
 on:
@@ -67,62 +66,12 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      assets: ${{ steps.done.outputs.assets }}
+      assets: ${{ steps.nothing.outputs.assets }}
     steps:
-      - id: entries
-        name: Read the versions to build
+      - id: nothing
+        name: Nothing to build
         env:
           MODULE: ${{ inputs.module }}
-          PENDING: ${{ inputs.pending }}
-          UNFINISHED: ${{ inputs.unfinished }}
         run: |
-          set -euo pipefail
-          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
-          if ! jq -e --arg module "$MODULE" 'length > 0 and all(.path == $module)' <<< "$entries" > /dev/null; then
-            echo "::error::the versions to build are not all versions of ${MODULE}, or there are none: ${entries}"
-            exit 1
-          fi
-          {
-            echo "entries=${entries}"
-            echo "commit=$(jq -r '.[0].commit' <<< "$entries")"
-          } >> "$GITHUB_OUTPUT"
-
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.entries.outputs.commit }}
-          # An unfinished version can name an older release commit than a pending one, and the
-          # build checks each of them out in turn. toleo reads tags and history.
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/toleo
-
-      # No cache: a release is built from nothing a pull request run could have written.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: ${{ inputs.module }}/go.mod
-          cache: false
-
-      - name: Build and test each version
-        env:
-          MODULE: ${{ inputs.module }}
-          ENTRIES: ${{ steps.entries.outputs.entries }}
-        run: |
-          set -euo pipefail
-          # The versions are read from descriptor 3, so nothing the loop runs can consume them
-          # from stdin.
-          while IFS=$'\t' read -r -u 3 tag commit; do
-            git -c advice.detachedHead=false checkout --quiet --detach "$commit"
-            echo "::group::${tag} at ${commit}"
-            # The environment is read from the JSON, not appended to GITHUB_ENV: it is for this
-            # commit's plan, and applies to this loop iteration only.
-            env="$(env -u GITHUB_ENV toleo init --release --json | jq -r '.data.env | to_entries[] | "export \(.key)=\(.value | @sh)"')"
-            eval "$env"
-            go -C "$MODULE" build ./...
-            go -C "$MODULE" test -race ./...
-            echo "::endgroup::"
-          done 3< <(jq -r '.[] | [.tag, .commit] | @tsv' <<< "$ENTRIES")
-
-      - id: done
-        name: Report the files built
-        run: echo 'assets=[]' >> "$GITHUB_OUTPUT"
+          echo "toleo-build.yml builds nothing for ${MODULE}; its release is its tag."
+          echo 'assets=[]' >> "$GITHUB_OUTPUT"

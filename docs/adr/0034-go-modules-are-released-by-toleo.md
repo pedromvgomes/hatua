@@ -19,8 +19,10 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
   The go command resolves `hatua.dev/go` and `hatua.dev/runner` through the apex to a mirror, so
   toleo treats them as it does any Go module of a monorepo: the release pull request moves a
   dependent's `require` to the planned version and writes its `go.sum` lines before the tag exists,
-  and the build and validate stages build each module with `GOWORK=off` against a proxy serving the
-  planned versions (`toleo init --release`). The ship stage (`toleo-ship.yml`) commits what
+  and the validate stage, on the release pull request, builds and tests each module with `GOWORK=off`
+  against a proxy serving the planned versions (`toleo init --release`). The build stage builds
+  nothing: toleo refuses a release whose module trees differ from the ones validated, so a second
+  build after the merge would only repeat the validation. The ship stage (`toleo-ship.yml`) commits what
   `toleo go mirror export` writes to the mirror's `main`, which is exactly the files toleo hashed,
   and tags the mirror with the module's tag less its prefix: `go/v0.2.0` is `v0.2.0` in `hatua-go`,
   and `runner/v0.1.0` is `v0.1.0` in `hatua-runner`. Nothing in a mirror is ever force-pushed, and a
@@ -47,8 +49,8 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
 - **CI verifies shape, not release.** `.github/scripts/go-siblings/verify.sh` holds every `go.mod`
   between releases: a sibling is required at one of its tags, `v0.0.0` only while it has none, and
   nothing is replaced. Ordinary CI builds the runner in workspace mode only; it does not build it
-  with `GOWORK=off`, because no released SDK carries what the runner on `main` uses. toleo's build
-  and validate stages build each module from its own `go.mod`, which is where that proof is made.
+  with `GOWORK=off`, because no released SDK carries what the runner on `main` uses. toleo's validate
+  stage builds each module from its own `go.mod`, which is where that proof is made.
   `toleo check` is not part of ordinary pull-request CI.
 
 ## The first release
