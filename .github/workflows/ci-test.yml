@@ -73,20 +73,10 @@ jobs:
       # Generation guarantees the two share a shape; only this guarantees they
       # share behaviour.
       - name: Go SDK
-        working-directory: source/sdk/go
-        run: |
-          # gofmt has no equivalent of `biome ci` in the JS gate, so check it
-          # explicitly — otherwise Go formatting drifts unnoticed.
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt would reformat these files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-          # Written inside the module it measures: `go test -coverprofile` is
-          # module-scoped, and bulwark looks for <moduleDir>/coverage.out.
-          go test -coverprofile=coverage.out ./...
+        uses: ./.github/actions/go-module
+        with:
+          module: source/sdk/go
+          coverage: "true"
 
       # The runner's go.mod requires a released hatua.dev/go and replaces
       # nothing; the root go.work is what builds it against the SDK beside it.
@@ -110,28 +100,21 @@ jobs:
         working-directory: .
         run: .github/scripts/release/test/pending_test.sh
 
-      # The runner builds inside the go.work workspace at the repository root,
-      # where hatua.dev/go resolves to the SDK sources in this same commit. It
-      # is not built here from its own go.mod: that requires a released SDK,
-      # which need not carry what the runner on this commit uses. toleo's
-      # validate stage (toleo-validate.yml) builds it that way with GOWORK=off,
-      # on the release pull request, against the tree the release tags. Only
-      # `go mod tidy -diff` runs against the module's own go.mod here, because
-      # it needs the released SDK's checksums and not its API.
+      # The runner builds inside the go.work workspace at the repository root, where hatua.dev/go
+      # resolves to the SDK sources in this same commit, so it is not built here from its own
+      # go.mod: that requires a released SDK, which need not carry what the runner on this commit
+      # uses. A release builds it that way (toleo-build.yml), against the SDK version the release
+      # plans. Only `go mod tidy -diff` runs against the module's own go.mod here, because it
+      # needs the released SDK's checksums and not its API.
       - name: Go runner (workspace)
+        uses: ./.github/actions/go-module
+        with:
+          module: source/runner
+          coverage: "true"
+
+      - name: Go runner's go.mod is tidy
         working-directory: source/runner
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt would reformat these files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-          GOWORK=off go mod tidy -diff
-          # Like the SDK's, the profile is written inside the module it
-          # measures, because bulwark looks for <moduleDir>/coverage.out.
-          go test -race -coverprofile=coverage.out ./...
+        run: GOWORK=off go mod tidy -diff
 
       - name: Collect coverage into the artifact layout
         # Staged under one directory whose contents mirror the repository from

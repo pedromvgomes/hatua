@@ -14,11 +14,6 @@
 # - It runs with the pull request's head checked out, which carries .toleo/release.yaml, so
 #   `toleo exec --planned -- <command>` runs a command in the directory of each planned module, in
 #   dependency order.
-#
-# Both modules are checked as a consumer of the release would build them: `toleo init --release`
-# sets GOWORK=off and serves the planned versions of the sibling modules from a local proxy, so a
-# module that relies on what the root go.work supplies, or on a sibling version that is not the
-# planned one, fails here before it is tagged.
 name: toleo-validate
 
 on:
@@ -28,40 +23,5 @@ jobs:
   validate:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # toleo reads tags and history; a shallow clone reports modules with none.
-          fetch-depth: 0
-          persist-credentials: false
-
-      - uses: ./.github/actions/toleo
-
-      # Both modules declare the same go directive, so one toolchain serves whichever is planned.
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: source/sdk/go/go.mod
-          cache-dependency-path: |
-            source/sdk/go/go.sum
-            source/runner/go.sum
-
-      - name: Build as a consumer would
-        run: toleo init --release
-
-      # gofmt reports the files it would change and exits zero, so the check is that it lists none.
-      - name: Formatting
-        run: |
-          # The $names inside the single quotes belong to the shell toleo exec starts.
-          # shellcheck disable=SC2016
-          toleo exec --planned -- bash -c '
-            unformatted="$(gofmt -l .)"
-            if [ -n "$unformatted" ]; then
-              echo "gofmt would reformat these files:"
-              echo "$unformatted"
-              exit 1
-            fi'
-
-      - name: Vet
-        run: toleo exec --planned -- go vet ./...
-
-      - name: Test
-        run: toleo exec --planned -- go test -race ./...
+      - name: Nothing to validate
+        run: echo "toleo-validate.yml validates nothing beyond toleo check --release; toleo-build.yml builds and tests each module before it is tagged."

@@ -32,10 +32,11 @@
 #   included. The tag stage runs only after the module's build succeeded, so a build whose jobs
 #   all skip stops the module's release as a failed build would.
 #
-# Both modules are Go modules served to the go command by a mirror, so a release attaches no files
-# and this builds nothing. The tests run once, in toleo-validate.yml, on the release pull request:
-# toleo publish refuses a release whose module trees differ from the ones that pull request
-# recorded, so what is tagged is what was validated, and a second build here would only repeat it.
+# Both modules are Go modules served to the go command by a mirror, so a release attaches no files.
+# What it builds is what CI builds: the go-module action, run from the module's own go.mod as a
+# consumer of the release does. `toleo init --release` sets GOWORK=off and serves the planned
+# versions of the sibling modules from a local proxy, so a sibling released in the same plan
+# resolves before it is published.
 name: toleo-build
 
 on:
@@ -63,15 +64,63 @@ on:
         value: ${{ jobs.build.outputs.assets }}
 
 jobs:
+  entries:
+    runs-on: ubuntu-latest
+    outputs:
+      entries: ${{ steps.entries.outputs.entries }}
+    steps:
+      - id: entries
+        name: Read the versions to build
+        env:
+          MODULE: ${{ inputs.module }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+          if ! jq -e --arg module "$MODULE" 'length > 0 and all(.path == $module)' <<< "$entries" > /dev/null; then
+            echo "::error::the versions to build are not all versions of ${MODULE}, or there are none: ${entries}"
+            exit 1
+          fi
+          echo "entries=${entries}" >> "$GITHUB_OUTPUT"
+
+  # One job per version, each at its own release commit.
+  version:
+    needs: [entries]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        entry: ${{ fromJSON(needs.entries.outputs.entries) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.entry.commit }}
+          # toleo reads tags and history; a shallow clone reports modules with none.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/toleo
+
+      # No cache: a release is built from nothing a pull request run could have written.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: ${{ matrix.entry.path }}/go.mod
+          cache: false
+
+      - name: Build as a consumer would
+        run: toleo init --release
+
+      - uses: ./.github/actions/go-module
+        with:
+          module: ${{ matrix.entry.path }}
+
   build:
+    needs: [version]
     runs-on: ubuntu-latest
     outputs:
       assets: ${{ steps.nothing.outputs.assets }}
     steps:
       - id: nothing
-        name: Nothing to build
-        env:
-          MODULE: ${{ inputs.module }}
-        run: |
-          echo "toleo-build.yml builds nothing for ${MODULE}; its release is its tag."
-          echo 'assets=[]' >> "$GITHUB_OUTPUT"
+        name: Report the files built
+        run: echo 'assets=[]' >> "$GITHUB_OUTPUT"

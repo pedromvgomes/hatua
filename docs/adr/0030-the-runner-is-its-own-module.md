@@ -40,7 +40,7 @@ not exist.
 
 *([ADR-0034](0034-go-modules-are-released-by-toleo.md) keeps this rule and changes how it is
 checked: the committed `go.work` builds the runner against the SDK beside it, and the build with
-`GOWORK=off` happens at release, in toleo's validate stage, not in ordinary CI.)*
+`GOWORK=off` happens at release, in toleo's build stage, not in ordinary CI.)*
 
 The runner's `go.mod` requires a **released** `hatua.dev/go`, not the sources beside it. So work
 that needs new SDK surface is split by what it changes:

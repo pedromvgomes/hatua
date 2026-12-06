@@ -1,0 +1,48 @@
+name: Go module
+description: >
+  Checks that a Go module is formatted, vets it and runs its tests. It is the one definition of
+  building a Go module here: CI runs it in the repository's workspace, and a release runs it from
+  the module's own go.mod. It runs with the environment of the job that calls it, so a caller
+  chooses the mode by setting GOWORK and GOPROXY before it, and sets up the toolchain.
+
+inputs:
+  module:
+    description: The module's directory, relative to the repository root.
+    required: true
+  coverage:
+    description: Write coverage.out in the module's directory, for the coverage artifact.
+    default: "false"
+
+runs:
+  using: composite
+  steps:
+    # gofmt lists the files it would change and exits zero, so the check is that it lists none.
+    - name: Formatting
+      shell: bash
+      working-directory: ${{ inputs.module }}
+      run: |
+        unformatted="$(gofmt -l .)"
+        if [ -n "$unformatted" ]; then
+          echo "::error::gofmt would reformat these files:"
+          echo "$unformatted"
+          exit 1
+        fi
+
+    - name: Vet
+      shell: bash
+      working-directory: ${{ inputs.module }}
+      run: go vet ./...
+
+    # The profile is written inside the module it measures: `go test -coverprofile` is
+    # module-scoped, and bulwark looks for <moduleDir>/coverage.out.
+    - name: Test
+      shell: bash
+      working-directory: ${{ inputs.module }}
+      env:
+        COVERAGE: ${{ inputs.coverage }}
+      run: |
+        flags=(-race)
+        if [ "$COVERAGE" = "true" ]; then
+          flags+=(-coverprofile=coverage.out)
+        fi
+        go test "${flags[@]}" ./...
