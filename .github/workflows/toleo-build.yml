@@ -3,9 +3,10 @@
 #
 # The build stage of the toleo pipeline. toleo.yml calls it once for each module the release plan
 # lists, after the build of every module that one requires and before any tag of the module
-# exists, so a build that fails leaves no tag behind.
+# exists, so a build that fails leaves no tag behind. It builds the files a release ships, such as
+# binaries and archives; a module whose release is only the tag builds nothing.
 #
-# toleo-scaffold-contract: 1
+# toleo-scaffold-contract: 2
 #
 # The contract with toleo.yml:
 #
@@ -27,15 +28,15 @@
 #   stops the release before any tag exists. A build that declares no output, or whose output is
 #   not a JSON array, is refused the same way. `upload-artifact` skips hidden files by default,
 #   so a dotfile listed here never arrives.
+# - It concludes `success` for every module the plan lists, a module it has nothing to build for
+#   included. The tag stage runs only after the module's build succeeded, so a build whose jobs
+#   all skip stops the module's release as a failed build would.
 #
-# Both modules are Go modules distributed as assets: hatua.dev/go is served from the mirror
-# hatua-go and hatua.dev/runner from hatua-runner, which toleo-ship.yml fills. For every version
-# this builds and tests the module at its release commit with GOWORK=off, so the module resolves
-# its dependencies from its own go.mod and go.sum exactly as a consumer of the release does, and
-# then attaches one source archive of the module's directory at that commit:
-# `<tag>/<mirror>-<version>.tar.gz`, such as `go/v0.2.0/hatua-go-v0.2.0.tar.gz`, whose contents
-# sit under one `<mirror>-<version>/` directory. A tag's directory holds that one regular file and
-# nothing else, which is what `toleo publish --assets` accepts.
+# Both modules are Go modules served to the go command by a mirror, so a release attaches no
+# files. For every version this builds and tests the module at its release commit as a consumer of
+# the release does: GOWORK=off, with the planned versions of the sibling modules served by the
+# local proxy `toleo init --release` sets up, so a sibling that is released in the same plan
+# resolves before it is published.
 name: toleo-build
 
 on:
@@ -66,15 +67,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     outputs:
-      assets: ${{ steps.assets.outputs.assets }}
-    env:
-      # The go.work at the repository root puts every module's source beside the others. A
-      # release is consumed without it, so it is built and tested without it.
-      GOWORK: "off"
+      assets: ${{ steps.done.outputs.assets }}
     steps:
-      # Every entry names the module this run builds; the archive is named after the module's
-      # mirror. A module with no mirror has no archive name and fails here, before anything is
-      # built.
       - id: entries
         name: Read the versions to build
         env:
@@ -83,21 +77,12 @@ jobs:
           UNFINISHED: ${{ inputs.unfinished }}
         run: |
           set -euo pipefail
-          case "$MODULE" in
-            source/sdk/go) name=hatua-go ;;
-            source/runner) name=hatua-runner ;;
-            *)
-              echo "::error::toleo-build.yml has no archive name for ${MODULE}"
-              exit 1
-              ;;
-          esac
           entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
           if ! jq -e --arg module "$MODULE" 'length > 0 and all(.path == $module)' <<< "$entries" > /dev/null; then
             echo "::error::the versions to build are not all versions of ${MODULE}, or there are none: ${entries}"
             exit 1
           fi
           {
-            echo "name=${name}"
             echo "entries=${entries}"
             echo "commit=$(jq -r '.[0].commit' <<< "$entries")"
           } >> "$GITHUB_OUTPUT"
@@ -106,9 +91,11 @@ jobs:
         with:
           ref: ${{ steps.entries.outputs.commit }}
           # An unfinished version can name an older release commit than a pending one, and the
-          # build checks each of them out in turn.
+          # build checks each of them out in turn. toleo reads tags and history.
           fetch-depth: 0
           persist-credentials: false
+
+      - uses: ./.github/actions/toleo
 
       # No cache: a release is built from nothing a pull request run could have written.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -116,50 +103,26 @@ jobs:
           go-version-file: ${{ inputs.module }}/go.mod
           cache: false
 
-      - id: build
-        name: Build, test and archive each version
+      - name: Build and test each version
         env:
           MODULE: ${{ inputs.module }}
-          NAME: ${{ steps.entries.outputs.name }}
           ENTRIES: ${{ steps.entries.outputs.entries }}
         run: |
           set -euo pipefail
-          dist="${RUNNER_TEMP}/toleo-dist"
-          rm -rf "$dist"
-          mkdir -p "$dist"
           # The versions are read from descriptor 3, so nothing the loop runs can consume them
           # from stdin.
-          while IFS=$'\t' read -r -u 3 tag version commit; do
-            if [[ ! "$tag" =~ ^[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$ || "$tag" == *..* ]]; then
-              echo "::error::${tag} is not a tag this build can lay out as a directory"
-              exit 1
-            fi
+          while IFS=$'\t' read -r -u 3 tag commit; do
             git -c advice.detachedHead=false checkout --quiet --detach "$commit"
             echo "::group::${tag} at ${commit}"
+            # The environment is read from the JSON, not appended to GITHUB_ENV: it is for this
+            # commit's plan, and applies to this loop iteration only.
+            env="$(env -u GITHUB_ENV toleo init --release --json | jq -r '.data.env | to_entries[] | "export \(.key)=\(.value | @sh)"')"
+            eval "$env"
             go -C "$MODULE" build ./...
             go -C "$MODULE" test -race ./...
             echo "::endgroup::"
-            mkdir -p "${dist}/${tag}"
-            git archive --format=tar.gz --prefix="${NAME}-${version}/" \
-              --output="${dist}/${tag}/${NAME}-${version}.tar.gz" "${commit}:${MODULE}"
-          done 3< <(jq -r '.[] | [.tag, .version, .commit] | @tsv' <<< "$ENTRIES")
-          echo "dist=${dist}" >> "$GITHUB_OUTPUT"
+          done 3< <(jq -r '.[] | [.tag, .commit] | @tsv' <<< "$ENTRIES")
 
-      # Listed from what is on disk, so the output names exactly the files the upload carries.
-      - id: assets
-        name: List the built files
-        env:
-          DIST: ${{ steps.build.outputs.dist }}
-        run: |
-          set -euo pipefail
-          assets="$(cd "$DIST" && find . -type f | sed 's|^\./||' | LC_ALL=C sort \
-            | jq -R -s -c 'split("\n") | map(select(length > 0))')"
-          echo "assets=${assets}" >> "$GITHUB_OUTPUT"
-
-      # `overwrite` lets a re-run of this job replace the artifact an earlier attempt uploaded.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ inputs.artifact }}
-          path: ${{ steps.build.outputs.dist }}/
-          if-no-files-found: error
-          overwrite: true
+      - id: done
+        name: Report the files built
+        run: echo 'assets=[]' >> "$GITHUB_OUTPUT"

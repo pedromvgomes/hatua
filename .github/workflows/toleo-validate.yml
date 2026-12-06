@@ -1,7 +1,7 @@
 # toleo-validate — this file is yours.
 # toleo created it once and will never modify or delete it again.
 #
-# toleo-scaffold-contract: 1
+# toleo-scaffold-contract: 2
 #
 # The validate stage of the toleo pipeline: this repository's own checks of a release. toleo.yml
 # calls it once for each release pull request, after the pull request passed `toleo check
@@ -15,9 +15,10 @@
 #   `toleo exec --planned -- <command>` runs a command in the directory of each planned module, in
 #   dependency order.
 #
-# Every planned module is a Go module, and each is formatted, vetted and tested with GOWORK=off:
-# the release builds a module from its own go.mod and go.sum, so a module that builds only because
-# the root go.work supplies something its go.mod does not say fails here, before it is tagged.
+# Both modules are checked as a consumer of the release would build them: `toleo init --release`
+# sets GOWORK=off and serves the planned versions of the sibling modules from a local proxy, so a
+# module that relies on what the root go.work supplies, or on a sibling version that is not the
+# planned one, fails here before it is tagged.
 name: toleo-validate
 
 on:
@@ -26,8 +27,6 @@ on:
 jobs:
   validate:
     runs-on: ubuntu-latest
-    env:
-      GOWORK: "off"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -44,6 +43,9 @@ jobs:
           cache-dependency-path: |
             source/sdk/go/go.sum
             source/runner/go.sum
+
+      - name: Build as a consumer would
+        run: toleo init --release
 
       # gofmt reports the files it would change and exits zero, so the check is that it lists none.
       - name: Formatting

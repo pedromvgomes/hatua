@@ -142,7 +142,7 @@ jobs:
           } >> "$GITHUB_OUTPUT"
   build-source-runner:
     needs: [plan, build-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-sdk-go.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
     uses: ./.github/workflows/toleo-build.yml
     permissions:
       contents: read
@@ -153,7 +153,7 @@ jobs:
       artifact: toleo-assets-source-runner
   tag-source-runner:
     needs: [plan, build-source-runner, tag-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-runner.result == 'success' && (needs.tag-source-sdk-go.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -220,10 +220,10 @@ jobs:
         run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
   ship-source-runner:
     needs: [plan, tag-source-runner, ship-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-runner.result == 'success' && (needs.ship-source-sdk-go.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
     uses: ./.github/workflows/toleo-ship.yml
     permissions:
-      contents: write
+      contents: read
     with:
       module: source/runner
       pending: ${{ needs.plan.outputs.pending-source-runner }}
@@ -236,7 +236,7 @@ jobs:
     secrets: inherit
   announce-source-runner:
     needs: [plan, ship-source-runner, announce-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-runner.result == 'success' && (needs.announce-source-sdk-go.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -289,7 +289,7 @@ jobs:
       artifact: toleo-assets-source-sdk-go
   tag-source-sdk-go:
     needs: [plan, build-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-sdk-go.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -356,10 +356,10 @@ jobs:
         run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
   ship-source-sdk-go:
     needs: [plan, tag-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-sdk-go.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
     uses: ./.github/workflows/toleo-ship.yml
     permissions:
-      contents: write
+      contents: read
     with:
       module: source/sdk/go
       pending: ${{ needs.plan.outputs.pending-source-sdk-go }}
@@ -372,7 +372,7 @@ jobs:
     secrets: inherit
   announce-source-sdk-go:
     needs: [plan, ship-source-sdk-go]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-sdk-go.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
