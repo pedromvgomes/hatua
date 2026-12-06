@@ -9,4 +9,7 @@ modules:
   - path: source/runner
     language: go
     tag_prefix: runner
+    # The runner is released against the SDK it is developed with, so every SDK release is a runner
+    # release whose require names it.
+    bump_on: [source/sdk/go]
     initial_version: v0.1.0

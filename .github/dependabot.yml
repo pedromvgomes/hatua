@@ -87,9 +87,9 @@ updates:
 
   # The Go runner module. The go.work workspace builds it against the SDK
   # beside it, but its go.mod requires a released hatua.dev/go, which is what
-  # toleo builds the runner against at release time. A bump of that
-  # requirement is the hand-made move of the two-pull-request flow
-  # (ADR-0034), not a routine update; this entry is otherwise for its other
+  # toleo builds the runner against at release time. toleo moves that
+  # requirement itself when it releases the SDK (ADR-0034), so a bump of it
+  # here is not a routine update; this entry is otherwise for its other
   # dependencies.
   - package-ecosystem: "gomod"
     directory: "/source/runner"

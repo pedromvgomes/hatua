@@ -15,13 +15,17 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
 
 ## The rules
 
-- **The release ships to a mirror, and toleo does nothing else to make a module fetchable.** Both
-  modules use `distribution: assets`. The ship stage (`toleo-ship.yml`) moves the mirror's `main`
-  to `git subtree split --prefix <module dir>` of the release commit, so the mirror's `main`
-  fast-forwards, and tags the mirror with the module's tag less its prefix: `go/v0.2.0` is `v0.2.0`
-  in `hatua-go`, and `runner/v0.1.0` is `v0.1.0` in `hatua-runner`. Nothing in a mirror is ever
-  force-pushed, and a re-run converges: a mirror that already has the version at the same commit is
-  left alone, and a mirror tag naming another commit fails the run before `main` moves.
+- **Each module is a `registry` module, and the release ships its exported files to a mirror.**
+  The go command resolves `hatua.dev/go` and `hatua.dev/runner` through the apex to a mirror, so
+  toleo treats them as it does any Go module of a monorepo: the release pull request moves a
+  dependent's `require` to the planned version and writes its `go.sum` lines before the tag exists,
+  and the build and validate stages build each module with `GOWORK=off` against a proxy serving the
+  planned versions (`toleo init --release`). The ship stage (`toleo-ship.yml`) commits what
+  `toleo go mirror export` writes to the mirror's `main`, which is exactly the files toleo hashed,
+  and tags the mirror with the module's tag less its prefix: `go/v0.2.0` is `v0.2.0` in `hatua-go`,
+  and `runner/v0.1.0` is `v0.1.0` in `hatua-runner`. Nothing in a mirror is ever force-pushed, and a
+  re-run converges: a mirror that already has the version is left alone, and a mirror tag whose tree
+  is not the exported one fails the run before `main` moves.
 - **The ship job runs in the `npm-release` environment**, because that is where the mirror App's
   credentials live (the `WORKFLOWS_BOT_APP_ID` variable and the `WORKFLOWS_BOT_PRIVATE_KEY`
   secret). The token it mints is scoped to the one mirror repository the module ships to.
@@ -29,11 +33,10 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
   module's `go.mod`, and a published `go.mod`'s `replace` is ignored by every consumer in any case.
   The runner's `go.mod` carries none. The committed `go.work` makes the runner build against
   `source/sdk/go` locally and in CI's workspace build.
-- **A change spanning both modules is two pull requests.** The SDK change merges and is released
-  first; the runner's `require hatua.dev/go` is then set to that release by hand, in the pull
-  request that uses the new surface. toleo leaves the requires of an `assets` module unbumped, so
-  nothing rewrites it. Both modules are onboarded so the guard can judge the runner's `require`
-  against a module whose tags toleo knows.
+- **A change spanning both modules is one pull request and one release.** The runner declares
+  `bump_on: [source/sdk/go]`, so every SDK release is a runner release, and toleo rewrites the
+  runner's `require hatua.dev/go` and its `go.sum` lines to the SDK's planned version in the release
+  pull request. The runner's `go.mod` on `main` names the last released SDK, and nobody edits it.
 - **Prefixed tags.** SDK tags are `go/vX.Y.Z` and runner tags are `runner/vX.Y.Z`. They never share
   a namespace with the notes flow's bare `vX.Y.Z`, so a notes release and a module release can
   never claim one tag.
@@ -50,17 +53,10 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
 
 ## The first release
 
-1. Release the SDK alone with `toleo release --skip source/runner`. A plan releasing both is
-   refused with `unreleased-dependency` for the runner's `require`.
-2. Once `go/v0.2.0` is tagged and the mirror serves `v0.2.0`, change the runner's `require` to
-   `v0.2.0` in an ordinary pull request and run `GOWORK=off go mod tidy`.
-3. Release the runner.
-
-The runner declares no `bump_on`, so an SDK release does not plan a runner release: the runner
-releases when its own files change, and the hand-made move of its `require` is such a change.
-`bump_on` would plan a runner release for every SDK release, and the guard accepts it as long as the
-`require` names any tagged SDK version, so it would ship a runner version that carries none of the
-SDK change. The first release is a person's step.
+Both modules have no tag, so the first release pull request plans `go/v0.2.0` and `runner/v0.1.0`
+together and sets the runner's `require` to `v0.2.0`. The SDK ships to `hatua-go` before the
+runner's build, tag and ship stages run, so the runner is never published ahead of what it
+requires.
 
 ## Considered options
 
@@ -74,6 +70,12 @@ SDK change. The first release is a person's step.
   SDK's first toleo version is new.
 - **A bare tag shared with the notes flow.** One `vX.Y.Z` would have to mean an npm release and a
   Go module release at once, and the notes flow refuses a notes file whose tag exists.
+- **`distribution: assets`.** It leaves a dependent's `require` unbumped and writes no `go.sum`
+  lines, which makes a change spanning both modules two releases with a hand-made edit between
+  them. A module the go command resolves through a mirror is `registry`.
+- **`git subtree split` for the mirror.** It keeps the module's history in the mirror, but its
+  files are not the ones toleo hashed (the root `LICENSE` fallback differs), so a dependent's
+  `go.sum` line would not match what the go command downloads.
 
 ## Consequences
 

@@ -63,7 +63,7 @@ the way a Host does and fails when the version it names does not exist.
   release process waits for it.
 - **An SDK change a runner needs costs a release first.** That is the price of the rule, and it is
   paid so the runner's published requirement is always true. *([ADR-0034](0034-go-modules-are-released-by-toleo.md) keeps the cost: the SDK
-  is released first and the runner's requirement is set to that release by hand.)*
+  is released first, in the same release as the runner, whose requirement toleo sets to it.)*
 - **The SDK carries no execution.** A reader of the SDK can still say that Hatua never executes a
   workflow, and be right.
 - **Host functions stay with the Host.** The runner supplies the walk and the handler registry; the
