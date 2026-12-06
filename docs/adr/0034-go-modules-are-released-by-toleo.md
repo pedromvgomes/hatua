@@ -21,8 +21,8 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
   dependent's `require` to the planned version and writes its `go.sum` lines before the tag exists,
   and the build stage builds and tests each module before it is tagged, with `GOWORK=off`
   against a proxy serving the planned versions (`toleo init --release`). Building a Go module is
-  defined once, in the `go-module` action (`.github/actions/go-module`): CI runs it in the
-  workspace, and the build stage runs it from the module's own go.mod, so a release does not
+  defined once, as `make go-check` in the root `Makefile`: a developer runs it locally, CI runs it
+  in the workspace, and the build stage runs it from the module's own go.mod, so a release does not
   rebuild the module by its own recipe. The ship stage (`toleo-ship.yml`) commits what
   `toleo go mirror export` writes to the mirror's `main`, which is exactly the files toleo hashed,
   and tags the mirror with the module's tag less its prefix: `go/v0.2.0` is `v0.2.0` in `hatua-go`,
@@ -53,6 +53,15 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
   with `GOWORK=off`, because no released SDK carries what the runner on `main` uses. toleo's build
   stage builds each module from its own `go.mod`, which is where that proof is made.
   `toleo check` is not part of ordinary pull-request CI.
+
+## Operations are make targets
+
+The root `Makefile` is the one place a command on this repository is spelled: installing, building,
+testing, checking, generating and deploying, for the packages (which it runs through pnpm and turbo)
+and for the Go modules alike. Workflows install a toolchain and call a target, and a developer runs
+the same target. The Makefile needs GNU make 4.3 or newer, which the ubuntu runners ship, and says so
+when it is older. A release that built by its own recipe would drift from what CI builds, and an
+adopter of toleo would have a second place to keep in step.
 
 ## The first release
 

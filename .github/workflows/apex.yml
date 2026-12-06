@@ -39,9 +39,6 @@ jobs:
     # older main over a newer one whenever a deploy is in flight.
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -56,12 +53,12 @@ jobs:
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
+      - run: make install
 
       # `run` is load-bearing: `pnpm deploy` is pnpm's own command for copying a
       # workspace package into a deployable directory, so without it this
       # silently does something else entirely and never invokes wrangler.
-      - run: pnpm --filter @hatua/apex run deploy
+      - run: make apex-deploy
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

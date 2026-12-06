@@ -33,7 +33,7 @@
 #   all skip stops the module's release as a failed build would.
 #
 # Both modules are Go modules served to the go command by a mirror, so a release attaches no files.
-# What it builds is what CI builds: the go-module action, run from the module's own go.mod as a
+# What it builds is what CI builds: `make go-check`, run from the module's own go.mod as a
 # consumer of the release does. `toleo init --release` sets GOWORK=off and serves the planned
 # versions of the sibling modules from a local proxy, so a sibling released in the same plan
 # resolves before it is published.
@@ -111,9 +111,9 @@ jobs:
       - name: Build as a consumer would
         run: toleo init --release
 
-      - uses: ./.github/actions/go-module
-        with:
-          module: ${{ matrix.entry.path }}
+      - run: make go-check MODULE="${MODULE}"
+        env:
+          MODULE: ${{ matrix.entry.path }}
 
   build:
     needs: [version]

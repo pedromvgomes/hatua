@@ -40,9 +40,6 @@ jobs:
       # with pages: none and the step 403s. Only `write` is withheld, which is
       # the scope this job has no business holding.
       pages: read
-    defaults:
-      run:
-        working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -57,15 +54,15 @@ jobs:
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
+      - run: make install
 
-      - run: pnpm --filter @hatua/react storybook:build
+      - run: make storybook
 
       # The custom domain is configuration, and a deploy that carries no CNAME
       # clears it: the site reverts to github.io and storybook.hatua.dev stops
       # resolving until somebody re-types it in the settings page. Emitting the
       # file makes the domain a property of the artifact instead.
-      - run: echo 'storybook.hatua.dev' > packages/react/storybook-static/CNAME
+      - run: echo 'storybook.hatua.dev' > source/packages/react/storybook-static/CNAME
 
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
 

@@ -9,10 +9,18 @@ the design of record — what each region is, and why it is that shape.
 `source/sdk/go` (`hatua.dev/go`) reads and validates Workflow Definitions; `source/runner`
 (`hatua.dev/runner`) executes them and imports the SDK, never the reverse
 (`docs/adr/0030-the-runner-is-its-own-module.md`). The runner's `go.mod` requires a released `hatua.dev/go` and carries no `replace`; the committed
-`go.work` builds it against `source/sdk/go` locally and in CI. A change that spans both modules is
-two pull requests: the SDK first and released, then the runner with its `require` set to that
-release (`docs/adr/0034-go-modules-are-released-by-toleo.md`). CI holds every `go.mod` to that shape
+`go.work` builds it against `source/sdk/go` locally and in CI. A change that spans both modules is one pull
+request and one release: the runner declares `bump_on: [source/sdk/go]`, and toleo moves its `require`
+to the SDK's planned version (`docs/adr/0034-go-modules-are-released-by-toleo.md`). CI holds every `go.mod` to that shape
 with `.github/scripts/go-siblings/verify.sh`.
+
+## Operations
+
+Every operation is a target of the root `Makefile`: `make help` lists them, `make ci` is what a pull
+request is held to, and `make go-check MODULE=source/runner` builds one Go module. Workflows install
+a toolchain and call a target; they do not spell a command a developer could not run. A new check is
+a new target, called by `ci-build` or `ci-test`. It needs GNU make 4.3 or newer (`brew install make`,
+then `gmake`, on macOS).
 
 ## Releases
 
