@@ -1,7 +1,10 @@
 package runner
 
 import (
+	"context"
+	"errors"
 	"strconv"
+	"strings"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -110,6 +113,9 @@ type RunState struct {
 	// Attempts is the number of attempts started at each Path, across
 	// retries and resumes; the next attempt there is numbered one more.
 	Attempts map[Path]int `json:"attempts,omitempty"`
+	// JournalSeq is the Seq of the last journal entry a Commit appended, 0
+	// before the first. The next entry is numbered one more.
+	JournalSeq int64 `json:"journal_seq"`
 }
 
 // LoopState is how far one entry into a `core.repeat` or `core.for_each` has
@@ -216,4 +222,431 @@ func (s RunState) clone() RunState {
 func (e JournalEntry) clone() JournalEntry {
 	e.Output = copyMap(e.Output)
 	return e
+}
+
+// within reports whether p is strictly beneath root: the Path of a Step run
+// inside the Step at root, at any depth, or in any pass of it.
+func (p Path) within(root Path) bool {
+	return strings.HasPrefix(string(p), string(root)+".") || strings.HasPrefix(string(p), string(root)+"#")
+}
+
+// persister keeps one run's Run State as the walk of its definition proceeds,
+// and commits it through the run's Session at each commit point. Every
+// position the walk reaches is addressed by its Path, and what a re-walk needs
+// to skip or resume it — the output it committed, the decision it made — sits
+// in the Run State under that Path.
+//
+// The commit points are: a Step's success, which a leaf commits at once and a
+// container or Block call once its children have finished; a loop's pass
+// boundary, committing how many passes have run; and the start of each
+// attempt of a Host Step, committing its attempt number. The last of these
+// means every decision the walk made on the way to a Handler — a fork's
+// Branch, a `for_each` list, a Block call's params, a try's handling — is
+// durable before the Handler can cause anything, and that a resumed Step is
+// numbered one attempt higher than the one that was interrupted.
+//
+// A Step's failure is entered in the journal and committed with the next
+// commit. A Step stopped by a cancelled run or a lost Session is entered
+// nowhere: it was interrupted, not failed.
+//
+// Variables are not tracked as they are written: every commit reads the live
+// variables of the root Board and of each Block call in progress. A failed
+// `core.try` attempt's writes therefore stay in the variables of an
+// uninterrupted run, and a resume reads them as the last commit left them.
+//
+// A persister with no Session keeps the Run State in memory and commits
+// nothing, so attempt numbers count the same with or without a Store. It keeps
+// no journal and never reads the clock, so a run without a Store reads the
+// clock exactly as its record does. A nil *persister keeps nothing.
+//
+// The walk is sequential, so one goroutine uses a persister; only lose is also
+// called from the Session's keepalive.
+type persister struct {
+	runID     string
+	clock     func() time.Time
+	session   Session
+	resources *Resources
+	// cancel ends the run's context, with a *SessionLostError as its cause
+	// when the Session is lost.
+	cancel context.CancelCauseFunc
+
+	state RunState
+	// pending is the journal entries the next commit appends, in order.
+	pending []JournalEntry
+	// started is when the Step running at each Path started.
+	started map[Path]time.Time
+	// rootVars is the root Board's live variables, and frameVars each Block
+	// call's in progress, by the call's Path; every commit reads them.
+	rootVars  *variables
+	frameVars map[Path]*variables
+	// bodies is the Path of each `core.try` whose body is running, outermost
+	// first. Only a try's retry runs a Path again, so the attempt numbers
+	// beneath one stay until its body is done with.
+	bodies []Path
+}
+
+// newPersister starts the Run State of the run of def fired as in, at the
+// instant now, reading the root Board's variables from scope. It holds no
+// Session until the run is given one, and its Run State is not yet created:
+// its first commit creates it, at Version 0.
+func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) *persister {
+	return &persister{
+		runID:     in.RunID,
+		clock:     e.clock,
+		resources: e.resources,
+		cancel:    cancel,
+		state: RunState{
+			Version:         NoRunStateVersion,
+			RunID:           in.RunID,
+			WorkflowID:      def.ID,
+			WorkflowVersion: def.Version,
+			Trigger:         in.Trigger,
+			Payload:         copyMap(normalizeMap(in.Payload)),
+			Run:             copyMap(normalizeMap(in.Run)),
+			Now:             now,
+		},
+		started:   map[Path]time.Time{},
+		rootVars:  scope.vars,
+		frameVars: map[Path]*variables{},
+	}
+}
+
+// committedOutput is the output the Step at path committed, and whether it
+// has committed: a re-walk replays it into the Scope in place of running the
+// Step. A Step that succeeded recording no output has committed nil.
+func (p *persister) committedOutput(path Path) (map[string]any, bool) {
+	if p == nil {
+		return nil, false
+	}
+	output, ok := p.state.Outputs[path]
+	return output, ok
+}
+
+// write commits the Run State as it stands, with the journal entries pending,
+// through the Session, returning the Session's error as it reported it. With
+// no Session it only drops the pending entries.
+//
+// The Commit runs on a context the run's cancellation does not reach: what
+// has succeeded is persisted even as a cancelled run stops.
+func (p *persister) write(ctx context.Context) error {
+	p.refreshVars()
+	if p.session == nil {
+		p.pending = nil
+		return nil
+	}
+	next := p.state
+	next.Version++
+	entries := p.pending
+	for i := range entries {
+		entries[i].Seq = next.JournalSeq + int64(i) + 1
+	}
+	next.JournalSeq += int64(len(entries))
+	if err := p.session.Commit(context.WithoutCancel(ctx), p.state.Version, next, entries); err != nil {
+		return err
+	}
+	p.state = next
+	p.pending = nil
+	return nil
+}
+
+// commit is write at a commit point of a running run. Any failure of the
+// Commit ends the run as a lost Session: a stale Session and a version
+// conflict both mean another worker may own the run, and after any other
+// failure the run cannot tell whether its Run State was stored, so carrying on
+// would build on a version it does not know. It returns the *SessionLostError
+// the run's context is cancelled with.
+func (p *persister) commit(ctx context.Context) error {
+	if p == nil {
+		return nil
+	}
+	if err := p.write(ctx); err != nil {
+		return p.lose(err)
+	}
+	return nil
+}
+
+// lose cancels the run's context with a *SessionLostError for err, which is
+// err itself when it carries one, and returns it.
+func (p *persister) lose(err error) error {
+	var lost *SessionLostError
+	if !errors.As(err, &lost) {
+		lost = &SessionLostError{RunID: p.runID, Err: err}
+	}
+	p.cancel(lost)
+	return lost
+}
+
+// refreshVars reads the live variables into the Run State.
+func (p *persister) refreshVars() {
+	p.state.Vars = p.rootVars.snapshot()
+	for path, vars := range p.frameVars {
+		frame := p.state.Frames[path]
+		frame.Vars = vars.snapshot()
+		p.state.Frames[path] = frame
+	}
+}
+
+// start notes that the Step at path starts now.
+func (p *persister) start(path Path) {
+	if p == nil || p.session == nil {
+		return
+	}
+	p.started[path] = p.clock()
+}
+
+// succeeded enters the success of step at path, with the output it recorded
+// under `steps.<id>`, in the Run State and the journal, for the next commit.
+// A Step that holds others — a container or a Block call — has finished with
+// them, so everything beneath it is dropped: its own output is what a re-walk
+// replays, and nothing its children recorded is readable after it.
+func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any) {
+	if p == nil {
+		return
+	}
+	output = copyMap(normalizeMap(output))
+	if p.state.Outputs == nil {
+		p.state.Outputs = map[Path]map[string]any{}
+	}
+	p.state.Outputs[path] = output
+	if holdsSteps(step) {
+		p.prune(path, true)
+		delete(p.state.Forks, path)
+		delete(p.state.Loops, path)
+		delete(p.state.Tries, path)
+		delete(p.state.Frames, path)
+		delete(p.frameVars, path)
+	}
+	if p.session != nil {
+		p.pending = append(p.pending, p.entry(step, path, hatua.StepSucceeded, output))
+	}
+}
+
+// ended notes that the Step at path handed control back, with err when it
+// did not succeed. A failure is entered in the journal for the next commit; a
+// Step a cancelled run or a lost Session stopped is not, because it was
+// interrupted rather than failed.
+func (p *persister) ended(step hatua.Step, path Path, err error) {
+	if p == nil || p.session == nil {
+		return
+	}
+	if err != nil && !interrupted(err) {
+		p.pending = append(p.pending, p.entry(step, path, hatua.StepFailed, nil))
+	}
+	delete(p.started, path)
+}
+
+// interrupted reports whether err stopped a Step without the Step failing:
+// the run was cancelled or its Session was lost.
+func interrupted(err error) bool {
+	var cancelled *cancelError
+	return errors.As(err, &cancelled) || errors.Is(err, ErrSessionLost)
+}
+
+// entry is the journal entry of step ending at path with status and output.
+func (p *persister) entry(step hatua.Step, path Path, status hatua.StepStatus, output map[string]any) JournalEntry {
+	return JournalEntry{
+		Path:       path,
+		StepID:     step.ID,
+		Use:        step.Use,
+		Status:     status,
+		Output:     output,
+		StartedAt:  p.started[path],
+		FinishedAt: p.clock(),
+	}
+}
+
+// holdsSteps reports whether step runs Steps of its own: a container, or a
+// Block call.
+func holdsSteps(step hatua.Step) bool {
+	if _, call := hatua.BlockIDOf(step.Use); call {
+		return true
+	}
+	return len(step.Steps) > 0 || len(step.Branches) > 0 || len(step.Handler) > 0
+}
+
+// beginAttempt counts one more attempt of the Host Step at path and commits
+// it, returning its 1-based number.
+func (p *persister) beginAttempt(ctx context.Context, path Path) (int, error) {
+	if p == nil {
+		return 1, nil
+	}
+	if p.state.Attempts == nil {
+		p.state.Attempts = map[Path]int{}
+	}
+	p.state.Attempts[path]++
+	return p.state.Attempts[path], p.commit(ctx)
+}
+
+// handlerContext is the context the Handler of the Step at path runs its
+// attempt on: carrying its idempotency key and attempt number, its Checkpoint
+// when the run has a Store, and the Engine's Resources when it was given any.
+func (p *persister) handlerContext(ctx context.Context, path Path, attempt int) context.Context {
+	if p == nil {
+		return ctx
+	}
+	ctx = withAttempt(ctx, p.runID, path, attempt)
+	if p.session != nil {
+		ctx = withCheckpointScope(ctx, p.session, path)
+	}
+	if p.resources != nil {
+		ctx = withResourcesContext(ctx, p.resources)
+	}
+	return ctx
+}
+
+// forked enters the Branch the condition fork at path took, -1 for none.
+func (p *persister) forked(path Path, branch int) {
+	if p == nil {
+		return
+	}
+	if p.state.Forks == nil {
+		p.state.Forks = map[Path]int{}
+	}
+	p.state.Forks[path] = branch
+}
+
+// enterLoop enters the `core.for_each` at path with the list it resolved,
+// which the loop iterates as stored from then on.
+func (p *persister) enterLoop(path Path, items []any) {
+	if p == nil {
+		return
+	}
+	if p.state.Loops == nil {
+		p.state.Loops = map[Path]LoopState{}
+	}
+	p.state.Loops[path] = LoopState{Items: copyValue(items).([]any)}
+}
+
+// passed commits that the loop at path has completed n passes, dropping
+// everything its last pass's body entered: a later pass reads nothing an
+// earlier one recorded.
+func (p *persister) passed(ctx context.Context, path Path, n int) error {
+	if p == nil {
+		return nil
+	}
+	if p.state.Loops == nil {
+		p.state.Loops = map[Path]LoopState{}
+	}
+	loop := p.state.Loops[path]
+	loop.Next = n
+	p.state.Loops[path] = loop
+	p.prune(path.pass(n-1), true)
+	return p.commit(ctx)
+}
+
+// enterBody notes that the body of the `core.try` at path is running.
+func (p *persister) enterBody(path Path) {
+	if p == nil {
+		return
+	}
+	p.bodies = append(p.bodies, path)
+}
+
+// leaveBody notes that the body of the `core.try` at path is done with. It
+// does nothing when that body is not the innermost one running, so a try
+// leaves its body once whichever way it ends.
+func (p *persister) leaveBody(path Path) {
+	if p == nil || len(p.bodies) == 0 || p.bodies[len(p.bodies)-1] != path {
+		return
+	}
+	p.bodies = p.bodies[:len(p.bodies)-1]
+}
+
+// retry drops everything the failed attempt of the try at path entered beneath
+// it, so a re-walk during the next attempt runs its body afresh. The attempt
+// numbers stay: they count across retries.
+func (p *persister) retry(path Path) {
+	if p == nil {
+		return
+	}
+	p.prune(path, false)
+}
+
+// handling enters that the try at path is running its handler, which reads
+// failure as `steps.<id>.error`, and drops what its body entered.
+func (p *persister) handling(path Path, failure map[string]any) {
+	if p == nil {
+		return
+	}
+	p.prune(path, true)
+	if p.state.Tries == nil {
+		p.state.Tries = map[Path]TryState{}
+	}
+	p.state.Tries[path] = TryState{Handling: true, Error: copyMap(failure)}
+}
+
+// enterFrame enters the Block call at path, of block with params, whose
+// variables are vars.
+func (p *persister) enterFrame(path Path, block string, params map[string]any, vars *variables) {
+	if p == nil {
+		return
+	}
+	if p.state.Frames == nil {
+		p.state.Frames = map[Path]Frame{}
+	}
+	p.state.Frames[path] = Frame{Block: block, Params: copyMap(normalizeMap(params))}
+	p.frameVars[path] = vars
+}
+
+// finish ends the run's persistence with its final commit, flushing the
+// journal. A run that succeeded is marked so, and is never resumed; any other
+// is left unfinished, so a resume runs again what failed or was interrupted.
+func (p *persister) finish(ctx context.Context, status Status) error {
+	if p == nil {
+		return nil
+	}
+	if status == StatusSucceeded {
+		p.state.Status = StatusSucceeded
+	}
+	return p.commit(ctx)
+}
+
+// prune drops what the Run State holds beneath root. It drops the attempt
+// numbers there too when attempts is set, unless root is inside a try body
+// still running, whose retry would run those Paths again.
+func (p *persister) prune(root Path, attempts bool) {
+	for path := range p.state.Outputs {
+		if path.within(root) {
+			delete(p.state.Outputs, path)
+		}
+	}
+	for path := range p.state.Forks {
+		if path.within(root) {
+			delete(p.state.Forks, path)
+		}
+	}
+	for path := range p.state.Loops {
+		if path.within(root) {
+			delete(p.state.Loops, path)
+		}
+	}
+	for path := range p.state.Tries {
+		if path.within(root) {
+			delete(p.state.Tries, path)
+		}
+	}
+	for path := range p.state.Frames {
+		if path.within(root) {
+			delete(p.state.Frames, path)
+			delete(p.frameVars, path)
+		}
+	}
+	if !attempts || p.inBody(root) {
+		return
+	}
+	for path := range p.state.Attempts {
+		if path.within(root) {
+			delete(p.state.Attempts, path)
+		}
+	}
+}
+
+// inBody reports whether path is the body of a running try, or inside one.
+func (p *persister) inBody(path Path) bool {
+	for _, body := range p.bodies {
+		if path == body || path.within(body) {
+			return true
+		}
+	}
+	return false
 }

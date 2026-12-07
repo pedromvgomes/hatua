@@ -391,10 +391,18 @@ func outcome(err error) (hatua.StepStatus, *hatua.RunError) {
 	return hatua.StepFailed, &hatua.RunError{Message: err.Error(), Code: errorCode(err)}
 }
 
-// errorCode is the code the record gives err: ErrorCodeCancelled for a
-// cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling, and
-// the error's type as errorType reads it otherwise.
+// errorCode is the code the record gives err: ErrorCodeSessionLost for a run
+// whose Execution Session was lost, ErrorCodeCancelled for a cancelled run,
+// ErrorCodeRepeatCeiling for a breached repeat ceiling, and the error's type
+// as errorType reads it otherwise.
+//
+// A lost Session is checked first: it stops the run by cancelling its
+// context, so its error is a *cancelError too, and a Store's own
+// ErrSessionLost names no type of its own.
 func errorCode(err error) string {
+	if errors.Is(err, ErrSessionLost) {
+		return ErrorCodeSessionLost
+	}
 	var cancelled *cancelError
 	if errors.As(err, &cancelled) {
 		return ErrorCodeCancelled
