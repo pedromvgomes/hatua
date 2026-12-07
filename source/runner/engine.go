@@ -321,10 +321,12 @@ type RunInput struct {
 // it is read everywhere after, by later passes of a loop included.
 //
 // Once Steps have started, Run always returns a Result, and returns its Err
-// as the error: nil for StatusSucceeded; a *StepError, or a
-// *RepeatCeilingError, for StatusFailed; and for StatusCancelled an error
-// that wraps ctx.Err(), checked before each Step, after a Handler fails and
-// throughout a `core.try`'s wait between attempts.
+// as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
+// or an error matching ErrSessionLost, for StatusFailed — a lost Execution
+// Session fails the run even when it stopped the run by cancelling its
+// context; and for StatusCancelled an error that wraps ctx.Err(), checked
+// before each Step, after a Handler fails and throughout a `core.try`'s wait
+// between attempts.
 //
 // Once Steps have started, the run also builds its Workflow Execution, the
 // record of the run, and returns it as Result.Execution. Its `run_id` is
@@ -382,6 +384,11 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	switch {
 	case err == nil:
 		result.Status = StatusSucceeded
+	case errors.Is(err, ErrSessionLost):
+		result.Status = StatusFailed
+		if errors.As(err, &cancelled) {
+			err = cancelled.err
+		}
 	case errors.As(err, &cancelled):
 		result.Status, err = StatusCancelled, cancelled.err
 	default:

@@ -35,7 +35,81 @@ const (
 	ErrorCodeCancelled = "cancelled"
 	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
 	ErrorCodeRepeatCeiling = "repeat_ceiling"
+	// ErrorCodeSessionLost is the code of a run stopped because its Execution
+	// Session was lost: a *SessionLostError.
+	ErrorCodeSessionLost = "session_lost"
 )
+
+// Errors a Store and its Sessions report, and the engine reports when it
+// finds no run to resume.
+var (
+	// ErrVersionConflict reports a Session.Commit whose expected version is
+	// not the stored Run State's: another writer committed since the caller
+	// last read it.
+	ErrVersionConflict = errors.New("runner: run state version conflict")
+	// ErrSessionLost reports a call through a Session that no longer holds
+	// its run: it expired, was taken over or was closed. Every
+	// *SessionLostError matches it with errors.Is.
+	ErrSessionLost = errors.New("runner: execution session lost")
+	// ErrSessionHeld reports a Store.StartSession on a run another live
+	// Session holds.
+	ErrSessionHeld = errors.New("runner: execution is held by another session")
+	// ErrNoRunState reports a run that has never committed a Run State, so
+	// there is nothing to load or resume.
+	ErrNoRunState = errors.New("runner: no run state is stored for the run")
+)
+
+// SessionLostError reports a run stopped because its Execution Session was
+// lost: a renewal failed, or a Commit or Checkpoint call found the Session no
+// longer holding the run. It fails the run with the code
+// ErrorCodeSessionLost, and is uncatchable: a worker that has lost its run
+// must stop writing to it, and a `core.try` that caught the loss would keep
+// it running.
+//
+// RunID names the run, and Err is what the Session reported, nil when there
+// is nothing beyond the loss itself.
+type SessionLostError struct {
+	RunID string
+	Err   error
+}
+
+// Error names the run alongside what the Session reported.
+func (e *SessionLostError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("runner: run %q: execution session lost", e.RunID)
+	}
+	return fmt.Sprintf("runner: run %q: execution session lost: %v", e.RunID, e.Err)
+}
+
+// Unwrap exposes ErrSessionLost and the Session's error, so errors.Is matches
+// either.
+func (e *SessionLostError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrSessionLost}
+	}
+	return []error{ErrSessionLost, e.Err}
+}
+
+// ErrorType is ErrorCodeSessionLost, so a run's record names the loss by its
+// code wherever it reads the error's type.
+func (e *SessionLostError) ErrorType() string { return ErrorCodeSessionLost }
+
+// VersionMismatchError reports a resume given a Workflow Definition other than
+// the one the run started with: its id or version differs from the Run
+// State's. Nothing of the run is executed against it.
+type VersionMismatchError struct {
+	RunID string
+	// Stored is the Workflow Definition the Run State names, and Given the
+	// one the resume was handed.
+	Stored hatua.WorkflowRef
+	Given  hatua.WorkflowRef
+}
+
+// Error names the run and both definitions.
+func (e *VersionMismatchError) Error() string {
+	return fmt.Sprintf("runner: run %q executes workflow %q version %d, not %q version %d",
+		e.RunID, e.Stored.ID, e.Stored.Version, e.Given.ID, e.Given.Version)
+}
 
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
@@ -60,14 +134,17 @@ func errorType(err error) string {
 }
 
 // isCatchable reports whether a `core.try` may catch err: every Step error
-// is, unless a *cancelError or a *RepeatCeilingError is anywhere in its chain.
-// Those two end the run wherever they are raised: no `core.try` catches
-// either, and none retries the region it came from, because a handler that
-// caught one would keep running a run that has been told to stop.
+// is, unless a *cancelError, a *RepeatCeilingError or ErrSessionLost is
+// anywhere in its chain. Those end the run wherever they are raised: no
+// `core.try` catches one, and none retries the region it came from, because a
+// handler that caught one would keep running a run that has been told to
+// stop. ErrSessionLost is matched by errors.Is, so a *SessionLostError and a
+// Session's own ErrSessionLost, returned through a Handler's Checkpoint call,
+// are both uncatchable.
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
-	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling) && !errors.Is(err, ErrSessionLost)
 }
 
 // cancelError is a run stopped because its context was cancelled or its
