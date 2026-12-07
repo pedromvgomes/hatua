@@ -236,9 +236,13 @@ func resourcesFrom(ctx context.Context) *Resources {
 //
 // Use acquires through the key's guard, then calls fn with the Lease's value
 // and a context derived from ctx. While fn runs, a keepalive renews the Lease
-// about every TTL/3. When the Lease is lost — its guard closes Lost, or a
-// Renew fails — fn's context is cancelled with a *LeaseLostError as its
-// cause, and fn is expected to stop.
+// about every TTL/3, whether or not ctx is cancelled: fn is expected to stop
+// when its context is done, but until it returns it still holds the resource,
+// so the Lease is renewed until it does. Without that, a SemaphoreGuard's
+// Lease expires under an fn that ignores its context and frees its slot while
+// the resource is still in use. When the Lease is lost — its guard closes
+// Lost, or a Renew fails — fn's context is cancelled with a *LeaseLostError
+// as its cause, and fn is expected to stop.
 //
 // Cancelling fn's context is all Use can do: nothing takes the value back
 // from fn. A guard that frees a lost Lease's slot, as SemaphoreGuard does, may
@@ -300,8 +304,9 @@ func startKeepalive[T any](ctx context.Context, clock resourceClock, name string
 	}
 
 	// renewCtx ends when stop is called, so a Renew blocked in the guard does
-	// not hold Use from returning.
-	renewCtx, endRenew := context.WithCancel(ctx)
+	// not hold Use from returning, and only then: ctx's cancellation does not
+	// reach it, so the Lease is renewed for as long as fn runs.
+	renewCtx, endRenew := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

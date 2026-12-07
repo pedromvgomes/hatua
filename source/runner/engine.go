@@ -508,7 +508,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		if err != nil {
 			return Result{}, err
 		}
-		release = releaseSession(ctx, persist.session, stopKeepalive)
+		release = releaseSession(ctx, persist.session, e.sessionTTL, stopKeepalive)
 		defer release()
 	}
 	return e.walk(ctx, def, in, handlers, scope, persist, release)
@@ -552,6 +552,8 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 				result.Status, err = StatusFailed, errors.Join(commitErr, err)
 			}
 		}
+		// The Session is let go before the record ends, so a Host acting on
+		// the finished record WithRecorder hands it finds the run free.
 		release()
 	}
 	switch {
@@ -579,34 +581,52 @@ func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), er
 	}
 	p.session = session
 	if err := p.write(ctx); err != nil {
-		_ = session.Close(context.WithoutCancel(ctx))
+		closeSession(ctx, session, e.sessionTTL)
 		return nil, fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
 	}
 	return keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = p.lose(err) }), nil
 }
 
 // releaseSession is the release of session, which stop's keepalive renews: it
-// stops the keepalive, then closes session on a context ctx's cancellation
-// does not reach. It acts on its first call only, so a run defers it as soon
-// as its Session is open and also calls it once its final commit is made.
-// Without the deferred call, a Handler's panic that the Host recovers leaves
-// the keepalive renewing the Session for as long as the process lives, and
-// every later Resume of the run is refused as held.
-//
-// Closing hands the run on at once; a Close that fails leaves the Session to
-// lapse at the end of its ttl, which ends the hold all the same.
-func releaseSession(ctx context.Context, session Session, stop func()) func() {
+// stops the keepalive, then closes session as closeSession does. It acts on
+// its first call only, so a run defers it as soon as its Session is open and
+// also calls it once its final commit is made. Without the deferred call, a
+// Handler's panic that the Host recovers leaves the keepalive renewing the
+// Session for as long as the process lives, and every later Resume of the run
+// is refused as held.
+func releaseSession(ctx context.Context, session Session, ttl time.Duration, stop func()) func() {
 	return sync.OnceFunc(func() {
 		stop()
-		_ = session.Close(context.WithoutCancel(ctx))
+		closeSession(ctx, session, ttl)
 	})
+}
+
+// closeSession closes session on a detached context bounded by ttl. Closing
+// hands the run on at once; a Close that fails or runs out of time leaves the
+// Session to lapse at the end of its ttl, which ends the hold all the same.
+func closeSession(ctx context.Context, session Session, ttl time.Duration) {
+	closeCtx, cancel := detached(ctx, ttl)
+	defer cancel()
+	_ = session.Close(closeCtx)
+}
+
+// detached is ctx with neither its cancellation nor its deadline, bounded
+// instead by ttl, the Session's. The Store calls that record and end a run —
+// Commit and Close — run on it: a cancelled run still makes them, so what
+// succeeded is persisted and the Session let go, and a Store stalled on its
+// backend still cannot hold the run's goroutine past ttl. The bound reaches
+// only a Store that honours its context.
+func detached(ctx context.Context, ttl time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), ttl)
 }
 
 // keepAlive renews session on a ticker of ttl/3 from clock until stop is
 // called. A Renew that fails before stop calls lost with its error and ends
-// the keepalive; one cut short by stop does not. The returned stop returns
-// once the keepalive's goroutine has exited, so no Renew is in flight or still
-// to come.
+// the keepalive; one cut short by stop does not. Each Renew is bounded by ttl:
+// one that has not returned by then fails and loses the Session, which has
+// lapsed by then unless that Renew reached the Store. The returned stop
+// returns once the keepalive's goroutine has exited, so no Renew is in flight
+// or still to come.
 //
 // ctx's cancellation does not reach the keepalive: a cancelled run still
 // holds its Session until its walk has finished and its final commit is made.
@@ -627,7 +647,7 @@ func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl ti
 			case <-renewCtx.Done():
 				return
 			case <-ticker.C():
-				if err := session.Renew(renewCtx); err != nil {
+				if err := renew(renewCtx, session, ttl); err != nil {
 					if renewCtx.Err() == nil {
 						lost(err)
 					}
@@ -641,6 +661,13 @@ func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl ti
 		<-done
 		ticker.Stop()
 	}
+}
+
+// renew renews session on a context ctx bounds by ttl.
+func renew(ctx context.Context, session Session, ttl time.Duration) error {
+	renewCtx, cancel := context.WithTimeout(ctx, ttl)
+	defer cancel()
+	return session.Renew(renewCtx)
 }
 
 // seedValue is the value variable v starts the run with: its Template value

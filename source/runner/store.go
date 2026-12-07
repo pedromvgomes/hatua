@@ -48,6 +48,16 @@ type Store interface {
 //
 // What its methods' errors say reaches logs and the Go error chain, as for a
 // Store: a Session keeps sensitive backend detail out of them.
+//
+// The engine makes Commit and Close on a context the run's cancellation and
+// deadline do not reach, so a cancelled run still records what succeeded and
+// lets its Session go. It bounds each of those calls, and each Renew, by the
+// Session's ttl instead: the context it passes ends then, and a call that
+// returns its error fails as any other — a Commit or a Renew loses the run's
+// Session. That bound reaches only a Session that returns once its context is
+// done, and it is as long as the ttl, so a Session still bounds its own calls
+// to its backend: one that ignores its context holds the run's goroutine for
+// as long as the backend stalls.
 type Session interface {
 	// Load returns the run's Run State as its last Commit stored it. It fails
 	// with ErrNoRunState when the run has never committed.

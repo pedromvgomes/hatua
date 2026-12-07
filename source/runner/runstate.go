@@ -280,6 +280,8 @@ type persister struct {
 	clock     func() time.Time
 	session   Session
 	resources *Resources
+	// ttl is the Session's ttl, which bounds each Commit.
+	ttl time.Duration
 	// cancel ends the run's context, with a runLoss as its cause when the
 	// Session is lost.
 	cancel context.CancelCauseFunc
@@ -321,6 +323,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 	return &persister{
 		runID:     in.RunID,
 		clock:     e.clock,
+		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
 		owner:     &lossOwner{runID: in.RunID},
@@ -350,6 +353,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		runID:     state.RunID,
 		clock:     e.clock,
 		session:   session,
+		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
 		owner:     &lossOwner{runID: state.RunID},
@@ -438,8 +442,10 @@ func (p *persister) frameAt(path Path) (Frame, bool) {
 // through the Session, returning the Session's error as it reported it. With
 // no Session it only drops the pending entries, and reads no variables.
 //
-// The Commit runs on a context the run's cancellation does not reach: what
-// has succeeded is persisted even as a cancelled run stops.
+// The Commit runs on a context the run's cancellation does not reach, bounded
+// by the Session's ttl instead: what has succeeded is persisted even as a
+// cancelled run stops, and a Commit that has not returned by the bound fails
+// as any refused Commit does.
 func (p *persister) write(ctx context.Context) error {
 	if p.session == nil {
 		p.pending = nil
@@ -453,7 +459,9 @@ func (p *persister) write(ctx context.Context) error {
 		entries[i].Seq = next.JournalSeq + int64(i) + 1
 	}
 	next.JournalSeq += int64(len(entries))
-	if err := p.session.Commit(context.WithoutCancel(ctx), p.state.Version, next, entries); err != nil {
+	commitCtx, cancel := detached(ctx, p.ttl)
+	defer cancel()
+	if err := p.session.Commit(commitCtx, p.state.Version, next, entries); err != nil {
 		return err
 	}
 	p.state = next

@@ -1335,3 +1335,203 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 		})
 	}
 }
+
+// boundStore is a MemoryStore whose Sessions record the context each Commit,
+// Renew and Close is made on, and stall the Commit numbered stall until its
+// context is done.
+type boundStore struct {
+	*MemoryStore
+	stall int
+	// renewed, when set, receives once each Renew has returned.
+	renewed chan struct{}
+
+	mu      sync.Mutex
+	commits int
+	calls   []boundCall
+}
+
+// boundCall is one Session call: its method, whether its context was already
+// done, and how long its context had left when it was made, zero for none.
+type boundCall struct {
+	method string
+	done   bool
+	left   time.Duration
+}
+
+func (s *boundStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &boundSession{Session: session, store: s}, nil
+}
+
+// observe records a call to method on ctx.
+func (s *boundStore) observe(ctx context.Context, method string) {
+	call := boundCall{method: method, done: ctx.Err() != nil}
+	if deadline, ok := ctx.Deadline(); ok {
+		call.left = time.Until(deadline)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, call)
+}
+
+// recorded returns a copy of the calls made so far.
+func (s *boundStore) recorded() []boundCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+type boundSession struct {
+	Session
+	store *boundStore
+}
+
+func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	s.store.observe(ctx, "Commit")
+	s.store.mu.Lock()
+	s.store.commits++
+	n := s.store.commits
+	s.store.mu.Unlock()
+	if n == s.store.stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Session.Commit(ctx, expected, state, entries)
+}
+
+func (s *boundSession) Renew(ctx context.Context) error {
+	s.store.observe(ctx, "Renew")
+	err := s.Session.Renew(ctx)
+	if s.store.renewed != nil {
+		s.store.renewed <- struct{}{}
+	}
+	return err
+}
+
+func (s *boundSession) Close(ctx context.Context) error {
+	s.store.observe(ctx, "Close")
+	return s.Session.Close(ctx)
+}
+
+func TestACommitStalledPastTheSessionTTLEndsTheRunAsALostSession(t *testing.T) {
+	// The bound is real time; the Store's own clock never moves, so the
+	// Session itself never lapses and only the bound ends the stall.
+	const ttl = 50 * time.Millisecond
+	inner, _ := newTestStore()
+	// The first commit creates the Run State and the second starts lookup's
+	// attempt; the third records its success.
+	store := &boundStore{MemoryStore: inner, stall: 3}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithSessionTTL(ttl))
+
+	type outcome struct {
+		result Result
+		err    error
+	}
+	ran := make(chan outcome, 1)
+	go func() {
+		result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+		ran <- outcome{result, err}
+	}()
+	var got outcome
+	select {
+	case got = <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run is still blocked on a stalled Commit long after the session ttl")
+	}
+
+	if !errors.Is(got.err, ErrSessionLost) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a lost Session wrapping the Commit's deadline", got.err)
+	}
+	if got.result.Status != StatusFailed || got.result.FailedStep != "lookup" {
+		t.Fatalf("result = %s at %q, want failed at lookup", got.result.Status, got.result.FailedStep)
+	}
+	if len(got.result.Steps) != 0 {
+		t.Errorf("steps completed = %+v, want none: lookup's success was never committed", got.result.Steps)
+	}
+	if run := stepRun(t, got.result.Execution.Steps, "lookup"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+		t.Errorf("record of lookup = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+	}
+	if journal := journalOf(inner, "run_1"); len(journal) != 0 {
+		t.Errorf("journal = %v, want nothing recorded", journalPaths(journal))
+	}
+}
+
+func TestStoreCallsOutliveTheCallersCancellationWithinTheSessionTTL(t *testing.T) {
+	inner, _ := newTestStore()
+	store := &boundStore{MemoryStore: inner, renewed: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clock *tickerClock
+	handlers := standardHandlers(&recorder{})
+	// The handler succeeds after the caller cancels, with a keepalive tick in
+	// between: its success, the renewal and the release all happen on
+	// contexts the cancel does not reach.
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		cancel()
+		clock.ticker(t).tick()
+		<-store.renewed
+		return map[string]any{"customer": "x"}, nil
+	}
+	engine, c := storeEngine(t, handlers, store)
+	clock = c
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Run = %v, status %s; want cancelled with every commit made", err, result.Status)
+	}
+	if journal := journalOf(inner, "run_1"); !slices.Equal(journalPaths(journal), []string{"lookup"}) {
+		t.Errorf("journal = %v, want lookup's success committed", journalPaths(journal))
+	}
+	seen := map[string]bool{}
+	for _, call := range store.recorded() {
+		seen[call.method] = true
+		if call.done {
+			t.Errorf("%s was made on a context already done", call.method)
+		}
+		if call.left <= 0 || call.left > testTTL {
+			t.Errorf("%s had %s left on its context, want a bound within the session ttl %s", call.method, call.left, testTTL)
+		}
+	}
+	for _, method := range []string{"Commit", "Renew", "Close"} {
+		if !seen[method] {
+			t.Errorf("no %s call was made", method)
+		}
+	}
+}
+
+func TestTheRunsSessionIsReleasedBeforeItsFinalRecordIsEmitted(t *testing.T) {
+	store, _ := newTestStore()
+	var clock *tickerClock
+	var final []error
+	var keepaliveStopped []bool
+	engine, c := storeEngine(t, standardHandlers(&recorder{}), store, WithRecorder(func(x hatua.Execution) {
+		if x.Status == hatua.RunRunning {
+			return
+		}
+		// A Host reading the finished record may hand the run on at once:
+		// its Session must already be closed and no longer renewed.
+		session, err := store.StartSession(context.Background(), "run_1", testTTL)
+		if err == nil {
+			_ = session.Close(context.Background())
+		}
+		final = append(final, err)
+		keepaliveStopped = append(keepaliveStopped, clock.ticker(t).stopped.Load())
+	}))
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(final) != 1 {
+		t.Fatalf("finished records emitted = %d, want 1", len(final))
+	}
+	if final[0] != nil {
+		t.Errorf("StartSession from the final record = %v, want the run's Session already closed", final[0])
+	}
+	if !keepaliveStopped[0] {
+		t.Error("the keepalive was still running when the final record was emitted")
+	}
+}

@@ -252,6 +252,43 @@ func TestUseRenewsTheLeaseOnEachTickAtAThirdOfItsTTL(t *testing.T) {
 	}
 }
 
+func TestUseKeepsRenewingTheLeaseAfterACancelUntilTheFunctionReturns(t *testing.T) {
+	lease := newTestLease(time.Minute)
+	base, clock := resourcesContext(t, &testGuard{lease: lease})
+	ctx, cancel := context.WithCancel(base)
+	defer cancel()
+	const ticks = 3
+
+	// fn ignores its context and keeps the resource a while past the cancel.
+	// Without a renewal on each tick, a guard's Lease expires while fn still
+	// holds the resource.
+	err := Use(ctx, testResource, func(context.Context, string) error {
+		cancel()
+		ticker := clock.ticker(t)
+		for i := range ticks {
+			select {
+			case ticker.ticks <- time.Time{}:
+			case <-time.After(5 * time.Second):
+				t.Errorf("tick %d: the keepalive stopped once the caller cancelled", i+1)
+				return nil
+			}
+			<-lease.renewed
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("Use: %v", err)
+	}
+	if n := lease.renewCount.Load(); n != ticks {
+		t.Errorf("Renew called %d times, want %d: one per tick until fn returned", n, ticks)
+	}
+	select {
+	case clock.ticker(t).ticks <- time.Time{}:
+		t.Error("keepalive still receives ticks after Use returned")
+	default:
+	}
+}
+
 func TestUseCancelsTheFunctionsContextWhenARenewFails(t *testing.T) {
 	lease := newTestLease(time.Minute)
 	renewErr := errors.New("lease expired")

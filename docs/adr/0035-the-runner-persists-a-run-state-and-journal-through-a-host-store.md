@@ -69,8 +69,9 @@ var Claude = runner.NewResourceKey[*ClaudeClient]("claude")
 
 A node reaches the resource only through `runner.Use(ctx, key, func(ctx, T) error) error`, which
 acquires a **Lease**, keeps it alive at about TTL/3, calls the function with a context cancelled
-when the lease is lost, and always stops the keepalive and releases, including on panic. A lease
-never spans two steps. The runner ships `SemaphoreGuard` and a pass-through guard with no cap,
+when the lease is lost, and always stops the keepalive and releases, including on panic. The
+keepalive does not follow the caller's cancellation: the function holds the resource until it
+returns, so the lease is renewed until then. A lease never spans two steps. The runner ships `SemaphoreGuard` and a pass-through guard with no cap,
 because registration always names a guard.
 
 **Handlers get an idempotency key and an attempt number.** The key is the run id and the step path,
@@ -150,6 +151,14 @@ The decisions above left these open.
   from its last one.
 - **A Step's Checkpoint is deleted by the commit that records its success** and kept when it fails
   or is interrupted, so the next attempt loads it.
+- **The engine bounds each `Commit`, `Renew` and `Close` by the session's TTL.** `Commit` and
+  `Close` run on a context the caller's cancellation and deadline do not reach, so a cancelled run
+  still records the step that succeeded and lets its session go; a context with no end at all would
+  let a **Store** stalled on its backend hold the run's goroutine forever, out of reach of the
+  **Host**'s own timeout. So each call's context ends one TTL after it is made, and a `Commit` or
+  `Renew` that fails at that bound loses the session like any other failure. The bound reaches only
+  a **Store** that returns once its context is done, and a TTL is long, so a **Store** still bounds
+  its own calls to its backend.
 
 ## Considered options
 

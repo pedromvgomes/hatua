@@ -91,7 +91,7 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	}
 	state, handlers, err := e.resumable(ctx, session, def, runID)
 	if err != nil {
-		_ = session.Close(context.WithoutCancel(ctx))
+		closeSession(ctx, session, e.sessionTTL)
 		return Result{}, err
 	}
 
@@ -107,7 +107,7 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := resumedPersister(e, state, session, scope, cancel)
-	release := releaseSession(ctx, session, keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
+	release := releaseSession(ctx, session, e.sessionTTL, keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
 	defer release()
 	return e.walk(ctx, def, in, handlers, scope, persist, release)
 }
