@@ -1051,3 +1051,46 @@ func TestResumeCarriesOnAForEachWhoseStoredProgressIsTheEndOfItsList(t *testing.
 		t.Errorf("stored status = %q, want succeeded", state.Status)
 	}
 }
+
+func TestResumeRunsALoopFromItsFirstPassWhenStoredProgressIsZero(t *testing.T) {
+	def := loadDefinition(t, loopsDefinition)
+	for _, c := range []struct {
+		name  string
+		loops map[Path]LoopState
+		want  []string
+	}{
+		{
+			"a for_each with a stored list",
+			map[Path]LoopState{"each": {Next: 0, Items: []any{"a", "b"}}},
+			[]string{"a", "b", "ping", "c", "after"},
+		},
+		{
+			"a repeat",
+			map[Path]LoopState{"again": {Next: 0}},
+			[]string{"a", "b", "ping", "c", "after"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := NewMemoryStore()
+			storeRunState(t, store, loopsState(c.loops))
+			rec := &recorder{}
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			var invalid *InvalidRunStateError
+			if errors.As(err, &invalid) {
+				t.Fatalf("Resume refused progress 0: %v", err)
+			}
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+			}
+			var sent []string
+			for _, call := range rec.calls {
+				sent = append(sent, call.fields["to"].(string))
+			}
+			if !slices.Equal(sent, c.want) {
+				t.Errorf("mail.send called with %v, want %v", sent, c.want)
+			}
+		})
+	}
+}
