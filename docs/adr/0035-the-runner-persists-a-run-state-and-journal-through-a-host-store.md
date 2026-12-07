@@ -123,6 +123,13 @@ The decisions above left these open.
   with that run's results. `Resume` checks the loaded Run State's run id against the one it was
   given, before anything else in it, and refuses a mismatch with `*RunIDMismatchError`.
   `MemoryStore` refuses a `Commit` whose Run State names a run other than its session's.
+- **Resume refuses loop progress no walk can continue from.** A `core.for_each` indexes the list it
+  stored by its next pass, so a **Store** that returned a pass below 0 would panic the walk, and
+  every later resume of the same Run State would panic alike. `Resume` refuses a `core.repeat` or
+  `core.for_each` whose next pass is below 0, and a `core.for_each` whose next pass is past the end
+  of its stored list, with `*InvalidRunStateError` before any step runs. Which loop is a
+  `core.for_each` is read from the definition, not the Run State: a list stored empty round-trips
+  through `encoding/json` as none.
 - **The engine refuses an id holding a path separator.** A path is unique only while no step,
   **Block** or trigger id holds `.`, `/` or `#`. The SDK's loader holds every id to an identifier,
   but a definition built in Go reaches the engine without passing through it, so `Run` and `Resume`

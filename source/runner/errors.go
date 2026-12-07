@@ -169,6 +169,31 @@ func (e *RunIDMismatchError) Error() string {
 // Unwrap exposes ErrRunIDMismatch.
 func (e *RunIDMismatchError) Unwrap() error { return ErrRunIDMismatch }
 
+// InvalidRunStateError reports a resume whose Session loaded a Run State the
+// engine never writes: one holding a value no walk can continue from, such as
+// a loop's Next pass below 0 or past the end of the list a `core.for_each`
+// stored. Nothing of the run is executed against it, and every resume of the
+// same Run State is refused alike until the Store's record is repaired. It
+// matches ErrInvalidRunState with errors.Is.
+type InvalidRunStateError struct {
+	RunID string
+	// Path is the position the invalid entry is stored under, and Field the
+	// entry's field, as its JSON names it: "loops.next".
+	Path  Path
+	Field string
+	// Value is what Field holds, and Reason why no walk continues from it.
+	Value  int
+	Reason string
+}
+
+// Error names the run, the entry and why it is refused.
+func (e *InvalidRunStateError) Error() string {
+	return fmt.Sprintf("runner: resume run %q: run state %s at %q is %d, which %s", e.RunID, e.Field, e.Path, e.Value, e.Reason)
+}
+
+// Unwrap exposes ErrInvalidRunState.
+func (e *InvalidRunStateError) Unwrap() error { return ErrInvalidRunState }
+
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
 // handler can branch on; any other error's type is "error".

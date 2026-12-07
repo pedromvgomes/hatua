@@ -453,10 +453,13 @@ func (b *boardRun) chooseBranch(scope *Scope, step hatua.Step) (int, error) {
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	ceiling := b.engine.repeatCeiling
 	progress, _ := b.persist.loopAt(path)
-	if progress.Next >= ceiling {
+	// Resume refuses a Next below 0 before the walk; the floor keeps any that
+	// reaches here from numbering a pass below 0.
+	ran := max(progress.Next, 0)
+	if ran >= ceiling {
 		return flowNext, &RepeatCeilingError{StepID: step.ID, Board: b.board, Ceiling: ceiling}
 	}
-	for pass := progress.Next + 1; ; pass++ {
+	for pass := ran + 1; ; pass++ {
 		b.record.beginPass(step, pass-1)
 		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path.pass(pass-1))
 		b.record.endPass(err)
@@ -517,7 +520,9 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		list = resolved
 		b.persist.enterLoop(path, list)
 	}
-	for i := progress.Next; i < len(list); i++ {
+	// Resume refuses a Next below 0 before the walk; the floor keeps any that
+	// reaches here from indexing the list out of range.
+	for i := max(progress.Next, 0); i < len(list); i++ {
 		item := list[i]
 		pass := scope.nested()
 		pass.RecordOutput(step.ID, map[string]any{"item": item})

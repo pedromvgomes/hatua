@@ -58,6 +58,12 @@ func (p Path) parent() Path {
 	return p[:max(strings.LastIndexAny(string(p), ".#"), 0)]
 }
 
+// key is the hatua.StepKey of the Step at p: its last "." segment, which
+// carries no pass.
+func (p Path) key() string {
+	return string(p[strings.LastIndex(string(p), ".")+1:])
+}
+
 // RunState is what the engine persists of one run through a Session, so a
 // worker that did not start the run can carry it on: everything a re-walk of
 // the definition from the root needs to skip what has succeeded and reach
@@ -266,8 +272,9 @@ func (p Path) within(root Path) bool {
 // nothing, so attempt numbers count the same with or without a Store. It keeps
 // no journal and never reads the clock, so a run without a Store reads the
 // clock exactly as its record does. Nor does it snapshot variables or copy
-// outputs: a run without a Store never revisits a Path whose output it would
-// replay, so it keeps no outputs at all. A nil *persister keeps nothing.
+// anything: a run without a Store never revisits a Path whose output, list or
+// params it would read back, so it keeps no outputs, no `core.for_each` lists
+// and no Block call params at all. A nil *persister keeps nothing.
 //
 // Each Path an entry is made at is indexed under its parent's, so pruning
 // what lies beneath a Path visits only that Path's descendants, never the
@@ -667,7 +674,9 @@ func (p *persister) forked(path Path, branch int) {
 }
 
 // enterLoop enters the `core.for_each` at path with the list it resolved,
-// which the loop iterates as stored from then on.
+// which a resume iterates as stored. Only a run with a Session stores the
+// list: a run without one never enters the same Path twice, so nothing would
+// read it back.
 func (p *persister) enterLoop(path Path, items []any) {
 	if p == nil {
 		return
@@ -675,7 +684,11 @@ func (p *persister) enterLoop(path Path, items []any) {
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
-	p.state.Loops[path] = LoopState{Items: copyValue(items).([]any)}
+	var loop LoopState
+	if p.session != nil {
+		loop.Items = copyValue(items).([]any)
+	}
+	p.state.Loops[path] = loop
 	p.track(path)
 }
 
@@ -740,7 +753,8 @@ func (p *persister) handling(path Path, failure map[string]any) {
 }
 
 // enterFrame enters the Block call at path, of block with params, whose
-// variables are vars.
+// variables are vars. Only a run with a Session stores the params, for the
+// reason enterLoop stores its list only then.
 func (p *persister) enterFrame(path Path, block string, params map[string]any, vars *variables) {
 	if p == nil {
 		return
@@ -748,7 +762,11 @@ func (p *persister) enterFrame(path Path, block string, params map[string]any, v
 	if p.state.Frames == nil {
 		p.state.Frames = map[Path]Frame{}
 	}
-	p.state.Frames[path] = Frame{Block: block, Params: copyMap(normalizeMap(params))}
+	frame := Frame{Block: block}
+	if p.session != nil {
+		frame.Params = copyMap(normalizeMap(params))
+	}
+	p.state.Frames[path] = frame
 	p.frameVars[path] = vars
 	// The Frame holds no snapshot of vars yet, whatever vars has taken.
 	delete(p.snapped, vars)

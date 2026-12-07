@@ -902,3 +902,152 @@ func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 		t.Fatalf("Resume = %s at %q, %v; want failed at notify with a lost Session", result.Status, result.FailedStep, err)
 	}
 }
+
+// loopsDefinition holds a `core.for_each` and a `core.repeat` on the root
+// Board, a `core.for_each` in a Block, and a Host Step after them.
+const loopsDefinition = `
+id: wf_loops
+name: Loops
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: items, t: list, value: [a, b] }
+  - { key: done, t: boolean, value: true }
+blocks:
+  - id: walk
+    name: Walk
+    vars:
+      - { key: items, t: list, value: [c] }
+    steps:
+      - id: each
+        use: core.for_each
+        with: { list: "{{var.items}}" }
+        steps:
+          - id: send
+            use: mail.send
+            with: { to: "{{steps.each.item}}" }
+steps:
+  - id: each
+    use: core.for_each
+    with: { list: "{{var.items}}" }
+    steps:
+      - id: item
+        use: mail.send
+        with: { to: "{{steps.each.item}}" }
+  - id: again
+    use: core.repeat
+    until: "{{var.done}}"
+    steps:
+      - id: ping
+        use: mail.send
+        with: { to: ping }
+  - id: call
+    use: block.walk
+  - id: after
+    use: mail.send
+    with: { to: after }
+`
+
+// loopsState is a Run State of loopsDefinition holding loops, as a Store
+// returns it.
+func loopsState(loops map[Path]LoopState) RunState {
+	return RunState{
+		RunID: "run_1", WorkflowID: "wf_loops", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+		Vars: map[string]any{"items": []any{"a", "b"}, "done": true}, Loops: loops,
+	}
+}
+
+func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
+	def := loadDefinition(t, loopsDefinition)
+	for _, c := range []struct {
+		name  string
+		loops map[Path]LoopState
+		want  InvalidRunStateError
+	}{
+		{
+			"a for_each below its first pass",
+			map[Path]LoopState{"each": {Next: -1, Items: []any{"a"}}},
+			InvalidRunStateError{RunID: "run_1", Path: "each", Field: "loops.next", Value: -1, Reason: "is below 0"},
+		},
+		{
+			"a for_each past the end of its list",
+			map[Path]LoopState{"each": {Next: 3, Items: []any{"a", "b"}}},
+			InvalidRunStateError{RunID: "run_1", Path: "each", Field: "loops.next", Value: 3, Reason: "is past the end of the list of 2 stored"},
+		},
+		{
+			"a for_each past the end of a list stored empty",
+			map[Path]LoopState{"each": {Next: 1}},
+			InvalidRunStateError{RunID: "run_1", Path: "each", Field: "loops.next", Value: 1, Reason: "is past the end of the list of 0 stored"},
+		},
+		{
+			"a repeat below its first pass",
+			map[Path]LoopState{"again": {Next: -1}},
+			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: -1, Reason: "is below 0"},
+		},
+		{
+			"a for_each in a Block past the end of its list",
+			map[Path]LoopState{"call.walk/each": {Next: 2, Items: []any{"c"}}},
+			InvalidRunStateError{RunID: "run_1", Path: "call.walk/each", Field: "loops.next", Value: 2, Reason: "is past the end of the list of 1 stored"},
+		},
+		{
+			"the first of several in Path order",
+			map[Path]LoopState{"each": {Next: -2}, "again": {Next: -1}},
+			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: -1, Reason: "is below 0"},
+		},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			store := NewMemoryStore()
+			storeRunState(t, store, loopsState(c.loops))
+			rec := &recorder{}
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			var invalid *InvalidRunStateError
+			if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalidRunState) || !reflect.DeepEqual(result, Result{}) {
+				t.Fatalf("Resume = %+v, %v; want the zero Result and an *InvalidRunStateError", result, err)
+			}
+			if *invalid != c.want {
+				t.Errorf("refused with %+v, want %+v", *invalid, c.want)
+			}
+			if msg := err.Error(); !strings.Contains(msg, `"run_1"`) || !strings.Contains(msg, fmt.Sprintf("%q", c.want.Path)) {
+				t.Errorf("Error() = %q, want it to name the run and the Path", msg)
+			}
+			if got := rec.verbs(); len(got) != 0 {
+				t.Errorf("handlers called = %v, want none", got)
+			}
+			loadStored(t, store, "run_1")
+		})
+	}
+}
+
+func TestResumeCarriesOnAForEachWhoseStoredProgressIsTheEndOfItsList(t *testing.T) {
+	def := loadDefinition(t, loopsDefinition)
+	store := NewMemoryStore()
+	storeRunState(t, store, loopsState(map[Path]LoopState{
+		"each":  {Next: 2, Items: []any{"a", "b"}},
+		"again": {Next: 1},
+	}))
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	var sent []string
+	for _, c := range rec.calls {
+		sent = append(sent, c.fields["to"].(string))
+	}
+	if want := []string{"ping", "c", "after"}; !slices.Equal(sent, want) {
+		t.Errorf("mail.send called with %v, want no pass of each and the rest of the run", sent)
+	}
+	if got := stepRun(t, result.Execution.Steps, "each").Status; got != hatua.StepSucceeded {
+		t.Errorf("each = %s, want succeeded", got)
+	}
+	if state := loadStored(t, store, "run_1"); state.Status != StatusSucceeded {
+		t.Errorf("stored status = %q, want succeeded", state.Status)
+	}
+}

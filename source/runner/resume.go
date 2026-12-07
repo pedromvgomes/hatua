@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 
 	hatua "hatua.dev/go"
 )
@@ -21,6 +23,10 @@ var (
 	// naming a run other than the one it was started on. Every
 	// *RunIDMismatchError matches it with errors.Is.
 	ErrRunIDMismatch = errors.New("runner: run state names another run")
+	// ErrInvalidRunState reports a Resume whose Session loaded a Run State
+	// holding a value no walk can continue from. Every *InvalidRunStateError
+	// matches it with errors.Is.
+	ErrInvalidRunState = errors.New("runner: run state is invalid")
 )
 
 // Resume carries on the run runID of def from the Run State its last Commit
@@ -42,6 +48,9 @@ var (
 //   - def's id or version is not the one the Run State names:
 //     *VersionMismatchError;
 //   - the Run State is marked finished: ErrRunFinished;
+//   - the Run State holds a `core.repeat` or `core.for_each` whose Next pass
+//     is below 0, or a `core.for_each` of def whose Next pass is past the end
+//     of the list it stored: *InvalidRunStateError;
 //   - def is refused as Run refuses it: *InvalidDefinitionError,
 //     *UnsupportedStepError, *MissingHandlersError or *UnsafeIDError.
 //
@@ -136,9 +145,45 @@ func (e *Engine) resumable(ctx context.Context, session Session, def hatua.Defin
 	if state.Status != "" {
 		return RunState{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
+	if err := validLoops(def, runID, state.Loops); err != nil {
+		return RunState{}, nil, err
+	}
 	handlers, err := e.check(def)
 	if err != nil {
 		return RunState{}, nil, err
 	}
 	return state, handlers, nil
+}
+
+// validLoops refuses, with an *InvalidRunStateError, loop progress the walk
+// cannot continue from: a Next pass below 0, or a `core.for_each`'s past the
+// end of the list it stored. A `core.for_each` indexes its list by Next, so
+// without this a Store returning a negative one panics the walk, and every
+// later resume of the run panics alike. A `core.for_each` is told from a
+// `core.repeat` by def, not by its stored Items: a list stored empty
+// round-trips through encoding/json as none at all. Paths are checked in
+// order, so the same Run State is always refused with the same error.
+func validLoops(def hatua.Definition, runID string, loops map[Path]LoopState) error {
+	if len(loops) == 0 {
+		return nil
+	}
+	forEach := map[string]bool{}
+	hatua.WalkDocument(def, func(ref hatua.StepRef, step hatua.Step) {
+		if step.Use == hatua.ForEachVerb {
+			forEach[hatua.StepKey(ref.Board, ref.ID)] = true
+		}
+	})
+	for _, path := range slices.Sorted(maps.Keys(loops)) {
+		loop := loops[path]
+		invalid := &InvalidRunStateError{RunID: runID, Path: path, Field: "loops.next", Value: loop.Next}
+		switch {
+		case loop.Next < 0:
+			invalid.Reason = "is below 0"
+			return invalid
+		case forEach[path.key()] && loop.Next > len(loop.Items):
+			invalid.Reason = fmt.Sprintf("is past the end of the list of %d stored", len(loop.Items))
+			return invalid
+		}
+	}
+	return nil
 }

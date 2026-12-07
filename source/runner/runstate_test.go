@@ -447,3 +447,35 @@ func TestPruneLeavesIndexedExactlyThePathsHoldingTheAttemptNumbersItKeeps(t *tes
 		t.Errorf("index = %v, want %v", got, want)
 	}
 }
+
+func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
+	items := []any{"a", map[string]any{"k": "v"}}
+	params := map[string]any{"who": "Ada"}
+
+	bare := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	bare.enterLoop("each", items)
+	bare.enterFrame("hello", "greet", params, &variables{})
+	if got := bare.state.Loops["each"]; !reflect.DeepEqual(got, LoopState{}) {
+		t.Errorf("loop without a session = %#v, want no items stored", got)
+	}
+	if got := bare.state.Frames["hello"]; !reflect.DeepEqual(got, Frame{Block: "greet"}) {
+		t.Errorf("frame without a session = %#v, want no params stored", got)
+	}
+
+	session, err := NewMemoryStore().StartSession(context.Background(), "run_1", time.Minute)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer session.Close(context.Background())
+	held := &persister{session: session, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	held.enterLoop("each", items)
+	held.enterFrame("hello", "greet", params, &variables{})
+	items[1].(map[string]any)["k"] = "changed"
+	params["who"] = "changed"
+	if got, want := held.state.Loops["each"].Items, []any{"a", map[string]any{"k": "v"}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("loop with a session = %#v, want a copy of %#v", got, want)
+	}
+	if got, want := held.state.Frames["hello"].Params, map[string]any{"who": "Ada"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("frame with a session = %#v, want a copy of %#v", got, want)
+	}
+}

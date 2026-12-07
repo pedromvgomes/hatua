@@ -1542,3 +1542,22 @@ func TestTheRunsSessionIsReleasedBeforeItsFinalRecordIsEmitted(t *testing.T) {
 		t.Error("the keepalive was still running when the final record was emitted")
 	}
 }
+
+func TestARunWithoutAStoreIteratesTheListItResolvedAndCallsABlockWithItsParams(t *testing.T) {
+	rec := &recorder{}
+	result, err := newEngine(t, standardHandlers(rec)).Run(context.Background(), loadDefinition(t, resumeDefinition), startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want succeeded", result.Status, err)
+	}
+	var sent []string
+	for _, c := range rec.calls {
+		if c.verb == "mail.send" {
+			sent = append(sent, c.fields["to"].(string))
+		}
+	}
+	// each's body replaces the list it iterates, and the Block's variable is
+	// written from its params.
+	if want := []string{"cust-Ada", "ping 1", "ping 2", "ping 3", "a", "b", "inside", "cust-Ada!"}; !slices.Equal(sent, want) {
+		t.Errorf("mail.send called with %v, want %v", sent, want)
+	}
+}
