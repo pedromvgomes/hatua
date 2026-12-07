@@ -8,6 +8,8 @@
 # declares `coverage.source: report` to match. The artifact mirrors this
 # repository's own layout, because bulwark looks for each report next to the
 # unit that produced it rather than at one agreed path.
+#
+# What runs is the Makefile's `ci-test` target, so a developer runs the same thing locally.
 name: ci-test
 
 on:
@@ -20,9 +22,6 @@ jobs:
   test:
     name: test
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -37,31 +36,6 @@ jobs:
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
-
-      # test:coverage rather than test: it runs the same suites, and the
-      # instrumentation is what lets the bulwark stage read a report instead of
-      # running all of this again.
-      #
-      # Which makes test:coverage the ONLY task CI runs, and turbo silently
-      # skips a package that does not declare the task it was asked for. A
-      # package carrying `test` but not `test:coverage` would therefore never
-      # run here at all, and the `collected -eq 0` guard further down cannot
-      # notice: the other packages still produce reports, so the artifact is
-      # non-empty and the gate stays green over a package nothing tested.
-      - name: every package that tests also reports coverage
-        run: |
-          offenders="$(find . -name package.json -not -path '*/node_modules/*' \
-            -exec jq -r 'select(.scripts.test != null and .scripts["test:coverage"] == null)
-                         | input_filename' {} +)"
-          if [ -n "$offenders" ]; then
-            echo "::error::these declare a test script but no test:coverage, so CI never runs them:"
-            echo "$offenders"
-            exit 1
-          fi
-
-      - run: pnpm turbo run test:coverage
-
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: source/sdk/go/go.mod
@@ -69,122 +43,15 @@ jobs:
             source/sdk/go/go.sum
             source/runner/go.sum
 
-      # The Go SDK runs the SAME conformance fixtures as the TypeScript suite.
-      # Generation guarantees the two share a shape; only this guarantees they
-      # share behaviour.
-      - name: Go SDK
-        working-directory: source/sdk/go
-        run: |
-          # gofmt has no equivalent of `biome ci` in the JS gate, so check it
-          # explicitly — otherwise Go formatting drifts unnoticed.
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt would reformat these files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-          # Written inside the module it measures: `go test -coverprofile` is
-          # module-scoped, and bulwark looks for <moduleDir>/coverage.out.
-          go test -coverprofile=coverage.out ./...
+      - run: make install
 
-      # The runner develops against the SDK beside it (ADR-0033): its go.mod
-      # requires a released hatua.dev/go and replaces it with ../sdk/go. This
-      # check holds every go.mod in the repository to that shape — a sibling
-      # required at a tag, replaced by its own directory with no version — and
-      # its offline tests run first, so a broken check cannot pass by accepting
-      # everything. The tags come from the remote because the checkout carries
-      # none.
-      - name: Go modules depend on their siblings' source
-        working-directory: .
-        run: |
-          set -euo pipefail
-          .github/scripts/go-siblings/test/verify_test.sh
-          git ls-remote --tags --refs origin | sed 's|.*refs/tags/||' > "${RUNNER_TEMP}/tags"
-          .github/scripts/go-siblings/verify.sh . "${RUNNER_TEMP}/tags"
+      # A release pull request names an SDK version that is tagged only once it merges, and the
+      # runner's go.mod check reads it from the proxy toleo sets up.
+      - uses: ./.github/actions/toleo
 
-      # The offline tests of the release plan, here as well as in the release
-      # itself, so a change that breaks the plan fails on its pull request
-      # rather than on the next merge to main.
-      - name: Release plan
-        working-directory: .
-        run: .github/scripts/release/test/pending_test.sh
-
-      # The runner is built twice. This first pass runs inside the go.work
-      # workspace at the repository root, where hatua.dev/go resolves to the
-      # SDK sources in this same commit.
-      - name: Go runner (workspace)
-        working-directory: source/runner
-        run: |
-          unformatted="$(gofmt -l .)"
-          if [ -n "$unformatted" ]; then
-            echo "::error::gofmt would reformat these files:"
-            echo "$unformatted"
-            exit 1
-          fi
-          go vet ./...
-          # The workspace pass is the one whose profile reaches the coverage
-          # artifact; like the SDK's, it is written inside the module it
-          # measures, because bulwark looks for <moduleDir>/coverage.out.
-          go test -race -coverprofile=coverage.out ./...
-
-      # The second pass ignores go.work and builds the runner from its own
-      # go.mod and go.sum, which is what its release builds once the replace is
-      # dropped. A module that builds only because go.work supplies something
-      # its go.mod does not say fails here, and so does a go.mod or go.sum that
-      # `go mod tidy` would change. Neither pass proves the runner builds
-      # against a released SDK: on main it builds against the SDK's source
-      # through the replace, and the runner's release is what compiles it
-      # against the SDK's tag. Formatting does not depend on how modules
-      # resolve, so gofmt is not repeated here, and neither is the coverage
-      # profile.
-      - name: Go runner (its own go.mod, GOWORK=off)
-        working-directory: source/runner
-        env:
-          GOWORK: "off"
-        run: |
-          go mod tidy -diff
-          go vet ./...
-          go test -race ./...
-
-      - name: Collect coverage into the artifact layout
-        # Staged under one directory whose contents mirror the repository from
-        # its root, rather than listing the report paths on the upload directly.
-        # Multiple `path:` entries make upload-artifact root the archive at their
-        # common ancestor — here `source/` — quietly stripping the prefix every
-        # path needs in order to land correctly at the scan root.
-        #
-        # Nothing is renamed on the way in. bulwark finds a Go module's profile
-        # at <moduleDir>/coverage.out and a TypeScript package's pair at
-        # <packageDir>/coverage/{coverage-summary.json,lcov.info}, so a copy that
-        # preserves the repo-relative path needs no configuration to match it.
-        working-directory: .
-        env:
-          STAGE: ${{ runner.temp }}/gt-coverage
-        run: |
-          set -euo pipefail
-          collected=0
-          while IFS= read -r -d '' report; do
-            mkdir -p "${STAGE}/$(dirname "$report")"
-            cp "$report" "${STAGE}/${report}"
-            echo "collected ${report}"
-            collected=$((collected + 1))
-          done < <(
-            find source \
-              \( -name node_modules -o -name dist -o -name .turbo \) -prune -o \
-              -type f \( -name coverage.out \
-                       -o -path '*/coverage/lcov.info' \
-                       -o -path '*/coverage/coverage-summary.json' \) -print0
-          )
-          # An empty artifact is the failure this arrangement exists to avoid:
-          # bulwark would find no report, mark every language unmeasured, warn,
-          # and still pass — a coverage gate that stopped covering anything,
-          # reported as green.
-          if [[ "$collected" -eq 0 ]]; then
-            echo "::error::no coverage reports found to upload"
-            exit 1
-          fi
-          echo "collected ${collected} report(s)"
+      # COVERAGE makes the suites write their reports, and COVERAGE_STAGE is where the target
+      # gathers them for the upload below.
+      - run: make ci-test COVERAGE=1 COVERAGE_STAGE="${RUNNER_TEMP}/gt-coverage"
 
       - name: Upload coverage for the bulwark stage
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -192,20 +59,3 @@ jobs:
           name: gt-coverage
           path: ${{ runner.temp }}/gt-coverage
           retention-days: 1
-
-      # One grammar feeds two generators, and the committed parsers are what
-      # every consumer actually runs. This regenerates both, runs the shared
-      # scenarios against the fresh output, and diffs against what is committed
-      # — so a stale parser and a failing one are both caught, and neither can
-      # be papered over by the check itself rewriting the tree.
-      - name: Expression parsers are current and passing
-        working-directory: source/tools/expression
-        run: make check-drift
-
-      # The single most important signal in the build: the SAME scenario files
-      # passing in both languages. A scenario counted by one harness and skipped
-      # by the other is exactly the divergence the corpus exists to catch, so the
-      # two tallies are compared rather than merely both being green.
-      - name: Expression scenarios agree across languages
-        working-directory: source/tools/expression
-        run: make test

@@ -7,9 +7,14 @@
 # not, and otherwise finishes the oldest tag this workflow made that has notes
 # and no GitHub Release. Nobody pushes a tag and nobody writes a GitHub
 # Release: the workflow tags the merge commit, publishes the eight `@hatua/*`
-# packages, mirrors the Go module to `hatua-go` and announces the release with
-# the merged notes as its body. A failure rolls nothing back; the next push
-# sweeps again from its own commit, and a re-run sweeps again at the original.
+# packages and announces the release with the merged notes as its body. A
+# failure rolls nothing back; the next push sweeps again from its own commit,
+# and a re-run sweeps again at the original.
+#
+# The Go modules are not part of it. toleo releases them (.toleo.yaml and the
+# toleo*.yml workflows) under tags of their own, go/vX.Y.Z and runner/vX.Y.Z,
+# and mirrors them to their own repositories; this workflow neither tags a Go
+# module nor pushes to a mirror.
 #
 # One file, not a sweep calling a reusable release workflow, because npm's
 # trusted publisher names a workflow file, and the OIDC token a reusable
@@ -22,7 +27,7 @@
 # only job that runs the repository's code — installing dependencies runs
 # third-party lifecycle scripts — and hands `dist/` on as an artefact. `tag`
 # holds `contents: write` and runs no project code: it pushes one annotated tag.
-# `publish` holds the OIDC token, the mirror App key and `contents: write`, and
+# `publish` holds the OIDC token and `contents: write`, and
 # publishes exactly the artefact it was handed, at the tag `verify` validated.
 # Everything that can fail without leaving a version half-released fails before
 # `tag`.
@@ -210,11 +215,13 @@ jobs:
           cache-dependency-path: source/pnpm-lock.yaml
 
       # From here on the repository's own code, and its dependencies', runs.
-      - run: pnpm install --frozen-lockfile
+      - run: make install
+        working-directory: .
 
       # Every package publishes `files: ["dist"]`, so the whole monorepo is
       # built — a package whose dist/ is absent publishes an empty tarball.
-      - run: pnpm turbo run build
+      - run: make build
+        working-directory: .
 
       # Staged under one directory whose contents mirror the repository from its
       # root. Listing the dist/ paths on the upload directly would make
@@ -323,13 +330,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.verify.outputs.commit }}
-          # `git subtree split` walks the whole history of source/sdk/go. A
-          # shallow clone gives it a truncated one and the mirror loses every
-          # commit before the cut.
-          fetch-depth: 0
-          # The mirror pushes over a remote URL carrying the App token and `gh`
-          # reads GH_TOKEN, so nothing here needs the checkout credential — and
-          # a credential in .git/config is one every subprocess inherits.
+          # `gh` reads GH_TOKEN and the tag check fetches public refs, so
+          # nothing here needs the checkout credential — and a credential in
+          # .git/config is one every subprocess inherits.
           persist-credentials: false
 
       # Published at the commit verify validated and built, and only while the
@@ -364,7 +367,8 @@ jobs:
       # the installed dependency, and refuses to pack without it. Scripts stay
       # off: this job builds nothing, and the credentials it holds are the ones
       # a dependency's postinstall must never see.
-      - run: pnpm install --frozen-lockfile --ignore-scripts
+      - run: make install INSTALL_FLAGS=--ignore-scripts
+        working-directory: .
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -559,44 +563,9 @@ jobs:
 
           pnpm "${filters[@]}" publish --provenance --access public --no-git-checks --ignore-scripts "${dist_tag[@]}"
 
-      # `repositories:` is part of what this token is, not a refinement of it.
-      # The App is installed account-wide, so a token minted without it is
-      # scoped to every repository the App can see — and this one only ever
-      # pushes to hatua-go. `permission-contents: write` is the same argument
-      # about scopes: pushing is all it does.
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: mirror
-        with:
-          # Both names mislead: the action's input is `app-id` and the variable
-          # is WORKFLOWS_BOT_APP_ID, but what belongs here is the App's Client
-          # ID — the `Iv…` string, not the numeric App ID beside it.
-          app-id: ${{ vars.WORKFLOWS_BOT_APP_ID }}
-          private-key: ${{ secrets.WORKFLOWS_BOT_PRIVATE_KEY }}
-          owner: pedromvgomes
-          repositories: hatua-go
-          permission-contents: write
-
-      # `go get` resolves a module from its own repository, so the Go SDK is
-      # mirrored out of the monorepo as a repository whose root is the module.
-      # Pushed only once npm has accepted every package: a mirror tagged for a
-      # version npm never got is a version nobody can install. The branch is
-      # rewritten wholesale on every release; the tag is not forced, so a
-      # version already mirrored at another commit fails here instead of
-      # moving — while a finish of this same commit pushes the tag it already
-      # has and is simply up to date.
-      - name: Mirror the Go module to hatua-go
-        working-directory: .
-        env:
-          GIT_TOKEN: ${{ steps.mirror.outputs.token }}
-        run: |
-          split="$(git subtree split --prefix source/sdk/go)"
-          remote="https://x-access-token:${GIT_TOKEN}@github.com/pedromvgomes/hatua-go.git"
-          git push --force "$remote" "${split}:refs/heads/main"
-          git push "$remote" "${split}:refs/tags/${VERSION}"
-
       # Last, because it is the announcement: it exists once the version it
-      # announces is installable from npm and resolvable with `go get`. Its
-      # body is the notes file that was merged, and no generated text.
+      # announces is installable from npm. Its body is the notes file that was
+      # merged, and no generated text.
       #
       # `gh release create` fails on a version that already has a GitHub
       # Release, which would strand a finish at the step before the one that

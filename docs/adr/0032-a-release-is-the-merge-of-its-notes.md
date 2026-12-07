@@ -3,12 +3,11 @@
 A version is released when a pull request that adds `docs/release-notes/vX.Y.Z.md` merges to
 `main`. `.github/workflows/release.yml` runs on every push to `main`, finds the version whose notes
 exist and whose tag does not, and releases it from that merge commit: it tags the commit `vX.Y.Z`,
-publishes the eight `@hatua/*` packages at that version, mirrors the Go module to `hatua-go` under
-the same tag, and announces the GitHub Release with the merged notes as its body. The only human
+publishes the eight `@hatua/*` packages at that version, and announces the GitHub Release with the merged notes as its body. The only human
 act is merging the notes.
 
-This keeps [ADR-0028](0028-one-tag-one-version.md) whole — one version for the eight packages and
-the Go module, one tag naming it — and changes where the version comes from and who makes the tag.
+This keeps [ADR-0028](0028-one-tag-one-version.md) whole — one version for the eight packages,
+one tag naming it — and changes where the version comes from and who makes the tag.
 
 ## The rules
 
@@ -26,7 +25,7 @@ the Go module, one tag naming it — and changes where the version comes from an
 - **Every run sweeps.** A run releases the pending version; when none is pending, it finishes the
   oldest tag the workflow made that has notes and no GitHub Release — a release whose publication
   failed part-way. Every publishing step converges: a package already on the registry is skipped,
-  the mirror tag is pushed unforced, and an existing GitHub Release is edited rather than created.
+  and an existing GitHub Release is edited rather than created.
   More than one pending version fails the plan, because releasing both would tag the older notes at
   the newer commit.
 - **One workflow file.** The sweep, the tag and the publish are jobs of `release.yml`, not a sweep
@@ -36,8 +35,8 @@ the Go module, one tag naming it — and changes where the version comes from an
   `main` alone.
 - **The permission seam.** `plan` and `verify` hold `contents: read` and persist no credential;
   `verify` is the only job that runs the repository's code, and hands `dist/` on as an artefact.
-  `tag` holds `contents: write` and runs no project code. `publish` holds the OIDC token, the mirror
-  App key and `contents: write`, and publishes only at the commit `verify` validated, while the tag
+  `tag` holds `contents: write` and runs no project code. `publish` holds the OIDC token and
+  `contents: write`, and publishes only at the commit `verify` validated, while the tag
   still names it.
 - **Pre-releases go out under `next`.** A version with a pre-release suffix is published with the
   `next` dist-tag and marked a pre-release on GitHub, so `latest` never moves to a candidate.

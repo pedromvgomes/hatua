@@ -1,0 +1,250 @@
+# toleo-ship — this file is yours.
+# toleo created it once and will never modify or delete it again.
+#
+# The ship stage of the toleo pipeline: this repository's own publishing, such as pushing to a
+# registry, mirroring or deploying. toleo.yml calls it once for each module the release plan
+# lists, after the module's tags and their draft Releases exist and after the ship of every module
+# it requires, and makes the module's Releases public only after it succeeds.
+#
+# toleo-scaffold-contract: 2
+#
+# The contract with toleo.yml:
+#
+# - It keeps `on: workflow_call` and the inputs `module`, `pending` and `unfinished`. toleo.yml
+#   calls it with all three, and fails when one is missing.
+# - `module` is the path of the module to ship. `pending` and `unfinished` are the JSON arrays the
+#   build stage received, of entries with `tag`, `module`, `path`, `version`, `level` and `commit`.
+#   Every one of them is tagged by now.
+# - It holds this repository's credentials: toleo.yml passes it `secrets: inherit`, and grants
+#   its token exactly what pipeline.stages.ship in .toleo.yaml adds to `contents: read`. This
+#   file declares no `permissions:` of its own, so that grant is what its jobs get: to publish
+#   with `id-token: write` or upload to a Release with `contents: write`, add the permission to
+#   pipeline.stages.ship and run `toleo repo sync`.
+# - A step that exports a Go module for its mirror, `toleo go mirror export`, passes the `commit` of
+#   the module's `pending` or `unfinished` entry as `--commit`, so a run repeated after a later
+#   release merged still exports the release it is for.
+# - It is idempotent. A run that fails is finished by running toleo.yml again, which ships every
+#   unfinished release again, so a step that already succeeded must succeed again.
+# - It concludes `success` for every module the plan lists, a module it has nothing to ship for
+#   included. The announce stage runs only after the module's ship succeeded, so a ship whose jobs
+#   all skip stops the module's release as a failed ship would.
+# - It may attach more files to a draft Release, as `gh release upload <tag> <file> --clobber`,
+#   which needs `contents: write` in pipeline.stages.ship.
+#
+# `go get` resolves a module from a repository whose root is the module, so each Go module is
+# mirrored out of this repository: source/sdk/go (hatua.dev/go) to pedromvgomes/hatua-go and
+# source/runner (hatua.dev/runner) to pedromvgomes/hatua-runner. At every version the mirror holds
+# exactly the files `toleo go mirror export` writes, because those are the files whose hashes toleo
+# recorded in the dependents' go.sum lines. The mirror's main moves by one commit holding them, and
+# the mirror is tagged there with the module's tag less its prefix: go/v0.2.0 is v0.2.0 in
+# hatua-go, and runner/v0.1.0 is v0.1.0 in hatua-runner.
+#
+# Nothing in the mirror is ever rewritten. main moves only by fast-forward. A mirror tag that
+# already names a tree other than the exported one fails the run instead of moving. A mirror that
+# already has the version is left as it is, so a re-run converges. The runner's ship runs after the
+# SDK's, so a failure in the runner's leaves the SDK released and the runner is finished by running
+# toleo.yml again.
+name: toleo-ship
+
+on:
+  workflow_call:
+    inputs:
+      module:
+        description: The path of the module to ship.
+        type: string
+        required: true
+      pending:
+        description: The versions of the module tagged by this run, as a JSON array.
+        type: string
+        default: '[]'
+      unfinished:
+        description: The tagged versions of the module whose Release was a draft or missing, as a JSON array.
+        type: string
+        default: '[]'
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    # The mirror App's Client ID and key are held by this environment, which only the default
+    # branch can deploy to.
+    environment:
+      name: npm-release
+    steps:
+      - id: mirror
+        name: Name the mirror
+        env:
+          MODULE: ${{ inputs.module }}
+        run: |
+          set -euo pipefail
+          case "$MODULE" in
+            source/sdk/go) repo=hatua-go; prefix=go ;;
+            source/runner) repo=hatua-runner; prefix=runner ;;
+            *)
+              echo "::error::toleo-ship.yml has no mirror for ${MODULE}"
+              exit 1
+              ;;
+          esac
+          {
+            echo "repo=${repo}"
+            echo "prefix=${prefix}"
+          } >> "$GITHUB_OUTPUT"
+
+      # `repositories:` is part of what this token is, not a refinement of it. The App is
+      # installed account-wide, so a token minted without it is scoped to every repository the App
+      # can see, and this one only ever pushes to the module's own mirror. `permission-contents:
+      # write` is the same argument about scopes: pushing is all it does.
+      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        id: token
+        with:
+          # The action's input is `app-id` and the variable is WORKFLOWS_BOT_APP_ID, but what
+          # belongs here is the App's Client ID: the `Iv…` string, not the numeric App ID.
+          app-id: ${{ vars.WORKFLOWS_BOT_APP_ID }}
+          private-key: ${{ secrets.WORKFLOWS_BOT_PRIVATE_KEY }}
+          owner: pedromvgomes
+          repositories: ${{ steps.mirror.outputs.repo }}
+          permission-contents: write
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The export reads the release commit and one commit behind it, and the tag check reads
+          # the repository's tags.
+          fetch-depth: 0
+          # The mirror is reached over a remote URL carrying the App token, so nothing here needs
+          # the checkout credential, and a credential in .git/config is one every subprocess
+          # inherits.
+          persist-credentials: false
+
+      - uses: ./.github/actions/toleo
+
+      # toleo runs here without the mirror token: nothing in this step's environment can push to a
+      # mirror, so a faulty toleo can at worst write the wrong files, which the next step commits
+      # and `announce` checks against the hashes toleo recorded.
+      - name: Export each version
+        env:
+          MODULE: ${{ inputs.module }}
+          REPO: ${{ steps.mirror.outputs.repo }}
+          PREFIX: ${{ steps.mirror.outputs.prefix }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          exports="${RUNNER_TEMP}/mirror-export"
+          rm -rf "$exports"
+          mkdir -p "$exports"
+
+          # Unfinished versions are older than pending ones, so main moves forward in this order.
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+
+          n=0
+          # The versions are read from descriptor 3, so nothing the loop runs can consume them
+          # from stdin.
+          while IFS=$'\t' read -r -u 3 tag commit; do
+            n=$((n + 1))
+            if [[ "$tag" != "${PREFIX}/v"* ]]; then
+              echo "::error::${tag} is not a ${PREFIX}/ tag, so it has no version in ${REPO}"
+              exit 1
+            fi
+            # The chain can reach this stage with its tag job skipped, since a failure two jobs
+            # back arrives here as `skipped`. A commit that carries no tag was never built and
+            # tagged by this release, and it is never mirrored.
+            tagged_at="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
+            if [[ "$tagged_at" != "$commit" ]]; then
+              echo "::error::${tag} does not name ${commit} in this repository, so it was not tagged by this release and is not mirrored"
+              exit 1
+            fi
+            # The files toleo hashed for this version.
+            toleo go mirror export --module "$MODULE" --commit "$commit" --out "${exports}/${n}"
+            printf '%s\t%s\t%s\n' "$n" "$tag" "$commit" >> "${exports}/entries.tsv"
+          done 3< <(jq -r '.[] | [.tag, .commit] | @tsv' <<< "$entries")
+
+      - name: Mirror each version
+        env:
+          GIT_TOKEN: ${{ steps.token.outputs.token }}
+          MODULE: ${{ inputs.module }}
+          REPO: ${{ steps.mirror.outputs.repo }}
+          PREFIX: ${{ steps.mirror.outputs.prefix }}
+        run: |
+          set -euo pipefail
+          remote="https://x-access-token:${GIT_TOKEN}@github.com/pedromvgomes/${REPO}.git"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          # The mirror's objects live in a repository of their own, so its refs and the exported
+          # trees never mix with this repository's.
+          git init --quiet "$work/mirror"
+          mirror=(git -C "$work/mirror")
+          "${mirror[@]}" config user.name "hatua release"
+          "${mirror[@]}" config user.email "noreply@hatua.dev"
+
+          # Fetches a ref of the mirror into refs/mirror/, and says whether the mirror has it.
+          # `ls-remote --exit-code` exits 2 when nothing matches; any other failure, such as a
+          # token the mirror refuses, ends the run. It is called as an `if` condition, where
+          # `set -e` does not apply, so each failure exits explicitly.
+          fetch_mirror_ref() {
+            local status=0
+            git ls-remote --exit-code "$remote" "$1" > /dev/null || status=$?
+            case "$status" in
+              0) "${mirror[@]}" fetch --quiet --no-tags "$remote" "+${1}:refs/mirror/${1#refs/}" || exit $? ;;
+              2) return 1 ;;
+              *) exit "$status" ;;
+            esac
+          }
+
+          mirror_main=""
+          if fetch_mirror_ref refs/heads/main; then
+            mirror_main="$("${mirror[@]}" rev-parse refs/mirror/heads/main)"
+          fi
+
+          exports="${RUNNER_TEMP}/mirror-export"
+
+          # The versions are read from descriptor 3, so nothing the loop runs can consume them
+          # from stdin.
+          while IFS=$'\t' read -r -u 3 n tag commit; do
+            mirror_tag="${tag#"${PREFIX}/"}"
+
+            # The tree the exported files make.
+            out="${exports}/${n}"
+            tree="$(GIT_DIR="$work/mirror/.git" GIT_WORK_TREE="$out" GIT_INDEX_FILE="$work/index-${n}" \
+              bash -c 'git add -A && git write-tree')"
+            echo "${tag} at ${commit} is tree ${tree} in ${REPO}"
+
+            if fetch_mirror_ref "refs/tags/${mirror_tag}"; then
+              at="$("${mirror[@]}" rev-parse "refs/mirror/tags/${mirror_tag}^{commit}")"
+              at_tree="$("${mirror[@]}" rev-parse "${at}^{tree}")"
+              if [[ "$at_tree" != "$tree" ]]; then
+                echo "::error::${REPO} has ${mirror_tag} at ${at}, whose tree is ${at_tree}, not the exported ${tree}"
+                exit 1
+              fi
+              version_commit="$at"
+            else
+              version_commit=""
+              # A main that already holds the exported tree, such as after a run that stopped
+              # before tagging, is the version's commit.
+              if [[ -n "$mirror_main" && "$("${mirror[@]}" rev-parse "${mirror_main}^{tree}")" == "$tree" ]]; then
+                version_commit="$mirror_main"
+              else
+                parent=()
+                [[ -n "$mirror_main" ]] && parent=(-p "$mirror_main")
+                version_commit="$("${mirror[@]}" commit-tree "$tree" "${parent[@]}" \
+                  -m "release ${mirror_tag}" \
+                  -m "Files of ${MODULE} at ${tag}, commit ${commit} of ${GITHUB_REPOSITORY}.")"
+              fi
+            fi
+
+            if [[ -n "$mirror_main" ]] && "${mirror[@]}" merge-base --is-ancestor "$version_commit" "$mirror_main"; then
+              echo "main of ${REPO} already contains ${version_commit}"
+            else
+              if [[ -n "$mirror_main" ]] && ! "${mirror[@]}" merge-base --is-ancestor "$mirror_main" "$version_commit"; then
+                echo "::error::main of ${REPO} is at ${mirror_main}, which ${version_commit} does not descend from, so it cannot be fast-forwarded"
+                exit 1
+              fi
+              "${mirror[@]}" push "$remote" "${version_commit}:refs/heads/main"
+              mirror_main="$version_commit"
+            fi
+
+            if "${mirror[@]}" rev-parse --quiet --verify "refs/mirror/tags/${mirror_tag}" > /dev/null; then
+              echo "${REPO} already has ${mirror_tag} at ${version_commit}"
+            else
+              "${mirror[@]}" push "$remote" "${version_commit}:refs/tags/${mirror_tag}"
+            fi
+          done 3< "${exports}/entries.tsv"

@@ -1,0 +1,15 @@
+version: 1
+modules:
+  # Each Go module is served to the go command by a mirror repository that holds it at its root
+  # (hatua-go, hatua-runner), filled by toleo-ship.yml.
+  - path: source/sdk/go
+    language: go
+    tag_prefix: go
+    initial_version: v0.2.0
+  - path: source/runner
+    language: go
+    tag_prefix: runner
+    # The runner is released against the SDK it is developed with, so every SDK release is a runner
+    # release whose require names it.
+    bump_on: [source/sdk/go]
+    initial_version: v0.1.0

@@ -3,6 +3,8 @@
 # gt created it once and will never modify or delete it again. Put this
 # repository's build steps here; the orchestration around it stays gt's.
 #
+# What runs is the Makefile's `ci-build` target, so a developer runs the same thing locally.
+#
 # It is called by ci-orchestration.yml and must keep `workflow_call`, or the
 # orchestrator loses the stage.
 name: ci-build
@@ -17,9 +19,6 @@ jobs:
   build:
     name: build
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: source
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -34,76 +33,16 @@ jobs:
           cache: pnpm
           cache-dependency-path: source/pnpm-lock.yaml
 
-      - run: pnpm install --frozen-lockfile
-
-      # Formatting and the tier-boundary import rules (primitives may not reach
-      # into services, and so on) — see biome.json overrides.
-      - run: pnpm biome ci .
-
-      # Codegen runs gofmt over the Go it writes, and on a machine with no Go
-      # toolchain skips that with a note. Without this step the drift check
-      # below compares the emitters' raw output against files a developer
-      # committed after gofmt ran, and any formatting the emitters get wrong
-      # fails here as staleness rather than as what it is.
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: source/sdk/go/go.mod
-          cache-dependency-path: source/sdk/go/go.sum
+          cache-dependency-path: |
+            source/sdk/go/go.sum
+            source/runner/go.sum
 
-      # Every artefact `pnpm codegen` writes: the zod and the core manifests in
-      # packages/schema, the document diagnostics in packages/model, and both of
-      # their Go halves in sdk/go. Regenerate and fail on any diff, so a stale
-      # committed artefact — which would silently disagree with the other
-      # language — cannot merge.
-      - name: Codegen is reproducible
-        run: |
-          pnpm codegen
-          generated=(
-            packages/schema/src/generated
-            packages/model/src/generated
-            sdk/go/core.gen.go
-            sdk/go/diagnostics.gen.go
-          )
-          # `git status --porcelain`, not `git diff`: diff ignores untracked
-          # files, so a newly generated file would pass this check vacuously.
-          changed="$(git status --porcelain -- "${generated[@]}")"
-          if [ -n "$changed" ]; then
-            echo "::error::generated code is stale — run 'pnpm codegen' and commit"
-            echo "$changed"
-            git diff -- "${generated[@]}"
-            exit 1
-          fi
+      - run: make install
 
-      # The shared PEG grammar has to stay inside the subset both generators
-      # accept. Nothing in either tool enforces that, and the failure would
-      # otherwise surface as one language's build breaking long after the change
-      # that caused it.
-      - name: Grammar stays in the shared subset
-        working-directory: source/tools/expression
-        run: make lint
-
-      - run: pnpm turbo run typecheck build
-
-      # ADR-0003: a Host imports nothing. Every component renders its own CSS
-      # through React 19's <style href precedence>, so the published bundle must
-      # carry that CSS inside the JavaScript and must NOT carry a stylesheet
-      # beside it — exporting one is deferred until there is a build step that
-      # aggregates. Vite would emit one from the class-map imports; a plugin in
-      # packages/react/vite.config.ts drops it, and this is what notices if that
-      # plugin stops working.
-      - name: The library ships no stylesheet
-        run: |
-          if find packages/react/dist -name '*.css' | grep -q .; then
-            echo "::error::packages/react/dist contains a stylesheet; see ADR-0003"
-            find packages/react/dist -name '*.css'
-            exit 1
-          fi
-          if ! grep -q '@layer hatua' packages/react/dist/index.js; then
-            echo "::error::the base layer is not inlined in dist/index.js; see ADR-0003"
-            exit 1
-          fi
-
-      # The Storybook only deploys from main (.github/workflows/pages.yml), so
-      # without this a pull request could break it and nothing would say so
-      # until after the merge.
-      - run: pnpm --filter @hatua/react storybook:build
+      # Codegen runs gofmt over the Go it writes, and on a machine with no Go toolchain skips that
+      # with a note, which is why Go is set up above: without it the drift check compares the
+      # emitters' raw output against files a developer committed after gofmt ran.
+      - run: make ci-build

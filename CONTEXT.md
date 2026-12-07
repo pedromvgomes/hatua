@@ -33,6 +33,13 @@ produces a **Workflow Execution** for each run. It supplies the walk and the rec
 nothing else: the code behind a **Component** or a **Function** is the **Host**'s.
 _Avoid_: engine, executor, interpreter, scheduler
 
+**Mirror**:
+The read-only repository a Go module is fetched from — `hatua-go` for the Go SDK, `hatua-runner` for
+the Runner — whose root is the module, because `go get` resolves a module from a repository whose
+root it is. A release fast-forwards a mirror to the module's directory at the release commit and
+tags it; nothing else writes to one.
+_Avoid_: fork, copy, split repository
+
 **Component Manifest**:
 The declaration of a step or trigger type available to a **Workflow Definition** — its identity and
 its typed input and output contract. The SDKs ship the manifests for every `core.` verb; a **Host**

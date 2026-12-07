@@ -1,14 +1,16 @@
 # One tag sets one version
 
 Eight packages go to npm — `@hatua/document`, `@hatua/expressions`, `@hatua/layout`,
-`@hatua/model`, `@hatua/react`, `@hatua/schema`, `@hatua/services` and `@hatua/sdk` — plus the Go
-module. A single tag sets the same version across all of them, and only **`@hatua/react`** and
+`@hatua/model`, `@hatua/react`, `@hatua/schema`, `@hatua/services` and `@hatua/sdk`. A single tag
+sets the same version across all of them, and only **`@hatua/react`** and
 **`@hatua/sdk`** are supported surfaces. The other six are on the registry because
 `@hatua/react`'s build treats them as externals rather than bundling them; nobody installs
 `@hatua/model` and gets a contract.
 
-The runner is outside this rule: it is its own Go module and versions on its own
-([ADR-0030](0030-the-runner-is-its-own-module.md)).
+The Go modules are outside this rule: `hatua.dev/go` and `hatua.dev/runner` are released by toleo,
+each with its own prefixed tag and version
+([ADR-0030](0030-the-runner-is-its-own-module.md),
+[ADR-0034](0034-go-modules-are-released-by-toleo.md)).
 
 ## Why not version them independently
 
@@ -55,8 +57,8 @@ any release, because the only caller that matters shipped in the same tag.
 
 ## Consequences
 
-- **One version is the only input to a release.** The tag names it for all eight packages, the
-  GitHub Release and the Go module mirror. Where that version comes from and who makes the tag is
+- **One version is the only input to a release.** The tag names it for all eight packages and the
+  GitHub Release. Where that version comes from and who makes the tag is
   [ADR-0032](0032-a-release-is-the-merge-of-its-notes.md): the merged release notes name it, the
   release workflow tags the merge commit, and the manifests on `main` carry a placeholder.
 - **A patch to one package is a release of all of them.** Seven packages get a version bump whose
@@ -65,9 +67,9 @@ any release, because the only caller that matters shipped in the same tag.
 - **A partial publish is a broken release, not a reduced one.** Six of eight on the registry
   leaves `@hatua/react` naming two exact versions that do not exist, so the release workflow runs
   the publishes in one job and refuses to cancel one in flight.
-- **The Go module shares the version without sharing the mechanism.** It carries the tag's version
-  because the tag is the decision, not because anything resolves it against the npm packages
-  ([ADR-0029](0029-the-go-module-resolves-through-the-apex.md)).
+- **The Go modules share neither the version nor the mechanism.** They are tagged `go/vX.Y.Z` and
+  `runner/vX.Y.Z` by toleo, and nothing resolves them against the npm packages
+  ([ADR-0034](0034-go-modules-are-released-by-toleo.md)).
 - **Revisit when a package acquires a caller outside this repository.** Independent versioning
   starts being worth its ranges when something Hatua does not build depends on one of the six —
   and that is a decision to make deliberately, because an import path is a promise from the moment

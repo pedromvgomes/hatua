@@ -2,12 +2,14 @@
 
 Merging a pull request that adds `docs/release-notes/vX.Y.Z.md` to `main` releases `vX.Y.Z`.
 `.github/workflows/release.yml` tags the merge commit, writes the version into the eight
-publishable manifests, publishes them to npm, mirrors the Go SDK to `hatua-go` and announces the
-GitHub Release with the notes as its body. See `docs/adr/0032-a-release-is-the-merge-of-its-notes.md`.
+publishable manifests, publishes them to npm and announces the GitHub Release with the notes as its
+body. See `docs/adr/0032-a-release-is-the-merge-of-its-notes.md`. The Go modules are not part of
+it: toleo releases them under `go/vX.Y.Z` and `runner/vX.Y.Z` tags
+(`docs/adr/0034-go-modules-are-released-by-toleo.md`).
 
 So none of these is ever done by hand:
 
-- **Pushing a `v*` tag.** Nothing triggers on one, so it releases nothing — and a later notes
+- **Pushing a `v*` tag.** (Likewise a `go/v*` or `runner/v*` tag, which toleo makes.) Nothing triggers on one, so it releases nothing — and a later notes
   file for that version is then refused, because its tag already exists.
 - **Creating a GitHub Release.** The workflow writes it from the merged notes.
 - **Editing `version` in a published `@hatua/*` manifest.** The eight packages — `@hatua/document`,

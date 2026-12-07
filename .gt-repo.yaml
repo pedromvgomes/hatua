@@ -43,10 +43,12 @@ dependabot:
   - ecosystem: gomod
     directory: /source/runner
     note: |
-      The Go runner module. It replaces hatua.dev/go with the SDK beside it
-      (ADR-0033), so this entry is for its other dependencies: a bump of the
-      hatua.dev/go requirement changes no build, and a runner release sets
-      that requirement on its release commit.
+      The Go runner module. The go.work workspace builds it against the SDK
+      beside it, but its go.mod requires a released hatua.dev/go, which is what
+      toleo builds the runner against at release time. toleo moves that
+      requirement itself when it releases the SDK (ADR-0034), so a bump of it
+      here is not a routine update; this entry is otherwise for its other
+      dependencies.
 pipeline:
   ci:
     stages:
