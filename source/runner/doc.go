@@ -22,6 +22,49 @@
 // loop on its own. Engine.Run returns it as Result.Execution, and WithRecorder
 // hands the Host a copy at every change, so a run can be watched as it goes.
 //
+// # Persistence and resume
+//
+// A Store (store.go) is what a Host implements to keep a run beyond its
+// worker: WithStore makes each run take an Execution Session on it, and
+// commit a RunState (runstate.go) and the journal entries each succeeded
+// Step adds, atomically, through Session.Commit. NewMemoryStore
+// (memorystore.go) is the in-memory implementation. A Commit is checked
+// against the version it expects, so a stale worker cannot overwrite a newer
+// one, and a lost session or a failed Commit ends the run failed with code
+// session_lost, which no `core.try` catches.
+//
+// Engine.Resume (resume.go) carries on a run that did not finish. It walks
+// the definition again from the root by Path, replaying the recorded output
+// of every Step that succeeded and running the rest, so each Step runs at
+// least once. A Handler passes an external system IdempotencyKey, stable
+// across retries and resumes, and Attempt (attempt.go), and a long Step
+// continues from its own Checkpoint (checkpoint.go) with LoadCheckpoint and
+// SaveCheckpoint. A Checkpoint is the Handler's; the engine never reads it.
+// Nothing in a Store encrypts what it is given.
+//
+// # Resources
+//
+// A Host registers the resources its Handlers reach (resources.go), each
+// behind a ResourceGuard, and a Handler reaches one only through Use, which
+// holds a Lease for the length of one call. A Host declares a ResourceKey once,
+// as a package-level variable, and registers and uses that variable, so a
+// wrong type does not compile:
+//
+//	var Claude = runner.NewResourceKey[*ClaudeClient]("claude")
+//
+//	resources := runner.NewResources()
+//	err := runner.Register(resources, Claude, runner.SemaphoreGuard(4, time.Minute, client))
+//	engine, err := runner.NewEngine(reg, manifests,
+//		runner.WithStore(store), runner.WithResources(resources))
+//
+//	// inside a Handler:
+//	err := runner.Use(ctx, Claude, func(ctx context.Context, c *ClaudeClient) error {
+//		return c.Complete(ctx, prompt)
+//	})
+//
+// SemaphoreGuard (guards.go) admits a bounded number of holders and expires a
+// Lease that is not renewed; PassThroughGuard admits every caller.
+//
 // The dependency runs one way. The runner imports the SDK; the SDK never
 // imports the runner, so a program that only reads or validates Workflow
 // Definitions carries none of the execution machinery.

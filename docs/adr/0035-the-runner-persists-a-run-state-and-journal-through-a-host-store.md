@@ -1,0 +1,142 @@
+# The runner persists a Run State and journal through a Host store
+
+A **Host** that runs workflows needs a run to survive its worker: a crash, a deploy or a lost lease
+must not repeat a step that already succeeded, and must not lose the run. The runner
+(`hatua.dev/runner`, [ADR-0030](0030-the-runner-is-its-own-module.md)) does this with a **Store**
+the **Host** supplies. Hatua has no storage of its own
+([ADR-0005](0005-hatua-owns-versioning-hosts-own-storage.md)), so the port is small enough for a
+second **Host** to implement over a different backend, and the runner ships an in-memory
+implementation for tests and single-process use.
+
+The engine is a recursive interpreter, so a run's counters and cursors are Go locals. Nothing about
+that changes: after each step that succeeds, the engine commits a **Run State** and the journal
+entries that step added, and **Resume** walks the definition again from the root, skipping what the
+Run State says succeeded.
+
+## The decisions
+
+**Two persisted things, two names.** The **Run State** is what the engine persists and owns: step
+outputs, root and **Block** variables, loop and `core.try` decisions, `Now`, the trigger payload and
+the **Run Context**. A **Store** treats it as opaque beyond its version. A **Checkpoint** is what a
+node persists and owns: whatever it needs to continue one long step, such as the index of the last
+item whose API call succeeded. The engine never looks inside it. "Checkpoint" is not the name of the
+engine's snapshot.
+
+**Resume re-walks and memoizes by position.** A position is a path: `hatua.StepKey(board, id)`
+segments joined with loop pass indexes and **Block** call indexes, because step ids are unique only
+per **Board** and **Blocks** and loop passes repeat. A committed leaf is skipped by replaying its
+recorded output into the scope; an uncommitted one runs. The walk reads stored data and never
+re-applies recorded events. No cursor is stored, and re-walking committed steps costs a map lookup.
+
+**Decisions are persisted, not recomputed**, because host functions may be impure: `Now`, the
+**Branch** a **Fork** took, the resolved `core.for_each` list and next index, the `core.repeat` pass
+count (the ceiling is not reset by a resume), and each `core.try`'s handling state with the error it
+caught, so a **Try** whose handler has started resumes in the handler and never re-runs its body.
+
+**Commit points.** A leaf (a **Host** step, `core.set_var`, `core.map`) commits right after its
+output is recorded. A loop pass boundary commits its counter, and a container or **Block** call
+commits when its children finish. Each commit is one `Session.Commit` carrying the new Run State and
+the journal entries it adds, and deletes the **Checkpoint** of each step it records as succeeded.
+Variables are as of the last commit: a failed `core.try` attempt's writes persist in memory in an
+uninterrupted run and are reverted to the last commit after a resume.
+
+**The journal is append-only**, failures included, so a failed step and an interrupted one are
+distinguishable. The **Workflow Execution** stays derived from the walk and is still emitted live
+through `WithRecorder`.
+
+**The Store is minimal.** `StartSession(ctx, runID, ttl)` takes exclusive ownership of an
+execution. A **Session** has `Load`, `Commit(ctx, expectedVersion, state, entries)`,
+`SaveCheckpoint`, `LoadCheckpoint`, `Renew` and `Close`. `Commit` is the atomic unit and fails with
+`ErrVersionConflict` on a stale version and `ErrSessionLost` on a stale session. The compare-and-set
+on the version is the safety guarantee; the **Execution Session** is what lets the engine stop early.
+A transactional **Store** makes each `Commit` one transaction and never holds one open across the
+run.
+
+**A lost session ends the run.** The engine renews the session at about TTL/3, through an
+injectable clock. A failed renewal cancels the run's context and ends the run `failed` with code
+`session_lost`, a typed `*SessionLostError` that `isCatchable` treats as uncatchable, so no
+`core.try` swallows the loss of the run's own ownership. The Workflow Execution has no `cancelled`
+or `waiting` status to say it otherwise.
+
+**Resources sit behind guards.** The **Host** declares a `ResourceKey[T]` once, as a package-level
+variable, and registers a `ResourceGuard[T]` for it with `runner.Register`:
+
+```go
+var Claude = runner.NewResourceKey[*ClaudeClient]("claude")
+```
+
+A node reaches the resource only through `runner.Use(ctx, key, func(ctx, T) error) error`, which
+acquires a **Lease**, keeps it alive at about TTL/3, calls the function with a context cancelled
+when the lease is lost, and always stops the keepalive and releases, including on panic. A lease
+never spans two steps. The runner ships `SemaphoreGuard` and a pass-through guard with no cap,
+because registration always names a guard.
+
+**Handlers get an idempotency key and an attempt number.** The key is the run id and the step path,
+stable across retries and resumes, read through `runner.IdempotencyKey(ctx)`. `runner.Attempt(ctx)`
+is 1-based and counted per path across retries and resumes. `Handler` and `Node` keep their
+signatures.
+
+**No port encrypts anything.** A caller that saves a **Checkpoint** assumes it is stored as given
+and handles its sensitivity itself.
+
+## What the implementation settled
+
+The decisions above left these open.
+
+- **An extra commit precedes every Host handler call.** It records the attempt, so an attempt that
+  crashed before returning is still counted and the next one is numbered higher, and it makes the
+  decisions taken so far durable before the call that cannot be undone.
+- **A failed run leaves its Run State's `Status` empty.** Only a run that succeeded is marked, and a
+  marked run is never resumed. A run that failed, was cancelled or lost its session is therefore
+  resumable, which is how it retries what failed.
+- **Every `Commit` failure ends the run `failed` with code `session_lost`**, whether the cause was a
+  stale session, a version conflict or a backend error. After a failure the run cannot tell whether
+  its Run State was stored, and another worker may own it; carrying on would build on a version it
+  does not know. The error is uncatchable.
+- **A lease lost while the function returns nil is not an error from `Use`.** The function finished
+  its work; the loss is visible to it through the context's cause, a `*LeaseLostError`, and `Use`
+  reports only what the function and the release returned.
+- **`ErrLeaseLost` is catchable.** A `core.try` may handle it, unlike a lost session: losing one
+  resource's lease says nothing about who owns the run, and retrying the step acquires a new one.
+- **A resumed `core.try` body restarts at attempt 1** with a fresh retry budget. The retry count is
+  Go-local state of the walk and is not persisted. The leaves already succeeded under it are
+  skipped.
+- **The resumed record marks replayed steps succeeded with no resolved input.** The Run State holds
+  outputs, not the inputs they were computed from. Steps inside a container skipped whole are not in
+  the record at all.
+- **`core.end` and `core.return` always re-run.** Neither reaches outside the run, and a replay
+  would return "continue" where one stops the run or the **Block** call.
+- **A resumed `core.repeat` already at or above the ceiling fails immediately** with the ceiling
+  error, rather than running one more pass.
+- **A Step's Checkpoint is deleted by the commit that records its success** and kept when it fails
+  or is interrupted, so the next attempt loads it.
+
+## Considered options
+
+- **Event replay.** Persist every event and rebuild state by re-applying them. It makes the
+  Run State a derived value, at the price of a replay engine whose result must equal the original
+  walk's for every future change to the engine, and whose events must be re-applied against host
+  functions that may be impure. The runner reads stored data and never re-applies events.
+- **A persisted cursor.** Store where the walk was. The interpreter's position is its Go stack, so
+  a cursor is a serialised stack that must be rebuilt in every container, **Block** call and `try`.
+  Memoizing by path needs none of it, and the cost of a re-walk is a map lookup per committed step.
+- **A `Limiter` that only counts holders.** A resource guarded by a counter says how many may hold
+  it, not that access is mediated, and a node author can reach the resource without asking. A
+  `ResourceGuard` is how a resource is reached; limiting concurrency is one policy it may apply.
+  Leases also expire, which a count does not: a holder that crashes cannot keep a slot forever.
+- **Plain string resource names.** `Use(ctx, "claude", ...)` is checked at run time, so a typo or a
+  wrong type is a failed run, and a rename is a search. A `ResourceKey[T]` makes a wrong type a
+  compile error and a rename one edit.
+- **Encrypting inside the port.** A `Store` or guard that encrypts would make the runner's
+  guarantee depend on a backend it does not see. Each caller handles the sensitivity of what it
+  saves.
+
+## Consequences
+
+- **Delivery is at-least-once.** A step that crashed after its effect and before its commit runs
+  again on resume. The idempotency key and attempt number are how a handler applies it once.
+- **A Host implements the Store once** and gets resume for every workflow. The compare-and-set
+  on the version, not the session, is what it must get right.
+- **Every Host handler call costs a commit.** That is the price of counting attempts durably.
+- **Everything is in `hatua.dev/runner`.** The SDK gains nothing, and a **Host** that only reads
+  definitions carries no persistence.

@@ -33,6 +33,53 @@ produces a **Workflow Execution** for each run. It supplies the walk and the rec
 nothing else: the code behind a **Component** or a **Function** is the **Host**'s.
 _Avoid_: engine, executor, interpreter, scheduler
 
+**Run State**:
+What a **Runner** persists of one run so a worker that did not start it can carry it on: step
+outputs, the variables of the root **Board** and of each **Block** call in progress, the decisions
+the run took (the instant it runs at, the **Branch** a **Fork** chose, the list a **Loop** resolved,
+what a **Try** caught), the **Trigger**'s payload and the **Run Context**. The **Runner** owns it and
+a **Store** keeps it whole, opaque beyond its version. It is how a resume skips what already
+succeeded; it is not a **Workflow Execution**, which is the derived record a person reads.
+_Avoid_: checkpoint, snapshot, cursor, session state
+
+**Checkpoint**:
+What one **Step**'s handler persists to continue that **Step** after an interruption — the index of
+the last item whose API call succeeded. The handler owns it and the **Runner** never looks inside:
+it is deleted when the **Step**'s success is committed and kept when the **Step** fails or is
+interrupted. One per **Step** position, so each loop pass and **Block** call has its own. It is not
+the **Run State**, which is the engine's and holds every **Step**; the word names only a node's own
+progress.
+_Avoid_: run state, snapshot, savepoint, progress
+
+**Execution Session**:
+One worker's exclusive hold on one run's execution, taken from the **Store** for a time to live and
+kept by renewal. It is how a stale worker is stopped early; what keeps it from corrupting the run is
+the version every commit is checked against. Losing it ends the run, and the run can then be resumed
+by a worker that takes the session. It is not a **Draft**'s editing claim, which belongs to the
+designer.
+_Avoid_: lock, lease, run lock, ownership
+
+**Store**:
+The port a **Host** implements so a **Runner** can keep **Run States**, the journal and
+**Checkpoints** in whatever backend the **Host** already runs. It is reached only through an
+**Execution Session**, and nothing in it encrypts. Hatua ships an in-memory one and no other: the
+**Host** owns storage.
+_Avoid_: database, repository, persistence layer, backend
+
+**ResourceGuard**:
+What a **Host** registers a resource behind, so a **Component**'s handler reaches it only through a
+**Lease**. A guard mediates access; limiting how many hold the resource at once is one policy it may
+apply, and a guard that applies none is still a guard. The resource is named by a typed key the
+**Host** declares once, never by a string.
+_Avoid_: limiter, semaphore, pool, rate limit
+
+**Lease**:
+One holder's admission to a resource, given by its **ResourceGuard**, for exactly one handler call:
+it is renewed while the handler runs and released when it returns, and never spans two **Steps**.
+It can be lost mid-call, which cancels the handler's context. It is not an **Execution Session**,
+which belongs to a run rather than to a resource.
+_Avoid_: lock, token, permit, handle
+
 **Mirror**:
 The read-only repository a Go module is fetched from — `hatua-go` for the Go SDK, `hatua-runner` for
 the Runner — whose root is the module, because `go get` resolves a module from a repository whose
