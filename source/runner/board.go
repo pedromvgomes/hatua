@@ -62,7 +62,7 @@ type boardRun struct {
 // The context is checked before each Step: a run cancelled between Steps
 // stops with a *cancelError naming the Step it did not start, which the record
 // marks failed with it. The error wraps the context's cause, so a run whose
-// context a lost Session cancelled carries the *SessionLostError.
+// context its lost Session cancelled carries that loss.
 func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (flow, error) {
 	return b.stepsAt(ctx, scope, list, b.at)
 }
@@ -148,7 +148,7 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 
 // complete commits step's success at path with output, then traces it and
 // records the output. A Step whose success is not committed did not complete:
-// a commit that fails fails step with the *SessionLostError it ended the run
+// a commit that fails fails step with the run's own loss it ended the run
 // with.
 func (b *boardRun) complete(ctx context.Context, step hatua.Step, path Path, output map[string]any) error {
 	b.persist.succeeded(step, path, output)
@@ -551,8 +551,8 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling — is never
-// retried and never handled: it leaves the try at once, as does anything the
+// An uncatchable error — a cancelled run, a breached repeat ceiling, the run's
+// own lost Session — is never retried and never handled: it leaves the try at once, as does anything the
 // body or the handler hands back that is not a failure — a `core.end`, or a
 // `core.return` ending the Block call the try sits in. A run cancelled
 // during a wait between attempts stops with a *cancelError naming the try.
@@ -599,7 +599,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 			b.persist.leaveBody(path)
 			return flowNext, b.complete(ctx, step, path, nil)
 		}
-		if !isCatchable(err) {
+		if !isCatchable(err) || b.persist.ownsLoss(err) {
 			return next, err
 		}
 		failure = err

@@ -127,3 +127,16 @@ func TestCheckpointSaveUnencodableValue(t *testing.T) {
 		t.Fatal("a failed save stored a Checkpoint")
 	}
 }
+
+func TestLoadCheckpointOnALostSessionReportsNoneFound(t *testing.T) {
+	store, clock := newTestStore()
+	ctx := checkpointCtx(startSession(t, store, "run-1"), "s")
+	if err := SaveCheckpoint(ctx, 7); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(testTTL)
+	got, found, err := LoadCheckpoint[int](ctx)
+	if !errors.Is(err, ErrSessionLost) || found || got != 0 {
+		t.Fatalf("LoadCheckpoint = %d, %t, %v; want 0, false, ErrSessionLost", got, found, err)
+	}
+}

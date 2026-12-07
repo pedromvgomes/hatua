@@ -1,0 +1,328 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"reflect"
+	"slices"
+	"testing"
+	"time"
+
+	hatua "hatua.dev/go"
+)
+
+// prunePaths are Paths a run might hold entries at, among them ones that share
+// a prefix with "loop#1" without lying beneath it.
+var prunePaths = []Path{
+	"loop",
+	"loop#1",
+	"loop#1.a",
+	"loop#1.inner",
+	"loop#1.inner#0.x",
+	"loop#1.call.block/y",
+	"loop#12.a",
+	"loop#2.a",
+	"loopy",
+	"loopy#1.a",
+	"other",
+}
+
+// indexedPersister is a persister holding an entry in every Run State map at
+// each of paths, indexed as the walk indexes them.
+func indexedPersister(paths []Path) *persister {
+	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p.state = stateAt(paths)
+	for _, path := range paths {
+		p.track(path)
+	}
+	return p
+}
+
+// stateAt is a Run State holding an entry in every map keyed by Path at each
+// of paths.
+func stateAt(paths []Path) RunState {
+	state := RunState{
+		Outputs:  map[Path]map[string]any{},
+		Forks:    map[Path]int{},
+		Loops:    map[Path]LoopState{},
+		Tries:    map[Path]TryState{},
+		Frames:   map[Path]Frame{},
+		Attempts: map[Path]int{},
+	}
+	for _, path := range paths {
+		state.Outputs[path] = nil
+		state.Forks[path] = 0
+		state.Loops[path] = LoopState{}
+		state.Tries[path] = TryState{}
+		state.Frames[path] = Frame{}
+		state.Attempts[path] = 1
+	}
+	return state
+}
+
+// beneath is every one of paths strictly beneath root.
+func beneath(paths []Path, root Path) []Path {
+	var out []Path
+	for _, path := range paths {
+		if path.within(root) {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+// checkHeld fails the test unless each Run State map holds exactly want, and
+// Attempts exactly wantAttempts.
+func checkHeld(t *testing.T, state RunState, want, wantAttempts []Path) {
+	t.Helper()
+	slices.Sort(want)
+	slices.Sort(wantAttempts)
+	held := map[string][]Path{
+		"outputs": slices.Sorted(maps.Keys(state.Outputs)),
+		"forks":   slices.Sorted(maps.Keys(state.Forks)),
+		"loops":   slices.Sorted(maps.Keys(state.Loops)),
+		"tries":   slices.Sorted(maps.Keys(state.Tries)),
+		"frames":  slices.Sorted(maps.Keys(state.Frames)),
+	}
+	for name, got := range held {
+		if !slices.Equal(got, want) {
+			t.Errorf("%s = %v, want %v", name, got, want)
+		}
+	}
+	if got := slices.Sorted(maps.Keys(state.Attempts)); !slices.Equal(got, wantAttempts) {
+		t.Errorf("attempts = %v, want %v", got, wantAttempts)
+	}
+}
+
+func TestPruneDropsExactlyWhatLiesBeneathItsPath(t *testing.T) {
+	for _, root := range []Path{"loop", "loop#1", "loop#1.inner", "loopy", "other"} {
+		t.Run(string(root), func(t *testing.T) {
+			p := indexedPersister(prunePaths)
+			p.prune(root, true)
+			kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within(root) })
+			checkHeld(t, p.state, kept, kept)
+			if reach := reachable(p, root); len(reach) != 0 {
+				t.Errorf("index beneath %q = %v, want nothing", root, reach)
+			}
+		})
+	}
+}
+
+func TestPruneKeepsAttemptNumbersInsideARunningTryBody(t *testing.T) {
+	for name, prune := range map[string]func(p *persister){
+		"a retry":                      func(p *persister) { p.prune("loop#1", false) },
+		"a pass inside a running body": func(p *persister) { p.enterBody("loop"); p.prune("loop#1", true) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := indexedPersister(prunePaths)
+			prune(p)
+			kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
+			checkHeld(t, p.state, kept, prunePaths)
+
+			// The attempt numbers kept stay indexed, so a later prune of an
+			// ancestor drops them.
+			p.bodies = nil
+			p.prune("loop", true)
+			kept = slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop") })
+			checkHeld(t, p.state, kept, kept)
+		})
+	}
+}
+
+func TestAResumedPersisterIndexesTheRunStateItLoaded(t *testing.T) {
+	p := resumedPersister(&Engine{}, stateAt(prunePaths), nil, newScope(nil), func(error) {})
+	p.prune("loop#1", true)
+	kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
+	checkHeld(t, p.state, kept, kept)
+}
+
+func TestPruneVisitsNothingOutsideItsPath(t *testing.T) {
+	var paths []Path
+	for i := range 1000 {
+		paths = append(paths, Path(fmt.Sprintf("step%d", i)))
+	}
+	paths = append(paths, "loop", "loop#3", "loop#3.a", "loop#3.b")
+	p := indexedPersister(paths)
+	if got, want := len(reachable(p, "loop#3")), len(beneath(paths, "loop#3")); got != want {
+		t.Fatalf("prune of loop#3 would visit %d Paths, want the %d beneath it", got, want)
+	}
+	p.prune("loop#3", true)
+	if got := len(p.state.Outputs); got != 1002 {
+		t.Errorf("outputs held = %d, want the 1002 outside loop#3", got)
+	}
+}
+
+// reachable is every Path the index holds beneath root: what prune of root
+// visits.
+func reachable(p *persister, root Path) []Path {
+	var out []Path
+	for child := range p.children[root] {
+		out = append(out, child)
+		out = append(out, reachable(p, child)...)
+	}
+	return out
+}
+
+// BenchmarkPrune prunes one loop pass's entries from a run holding many
+// others; its time per prune stays flat as unrelated grows.
+func BenchmarkPrune(b *testing.B) {
+	for _, unrelated := range []int{10, 10_000} {
+		b.Run(fmt.Sprintf("unrelated=%d", unrelated), func(b *testing.B) {
+			var paths []Path
+			for i := range unrelated {
+				paths = append(paths, Path(fmt.Sprintf("step%d", i)))
+			}
+			p := indexedPersister(paths)
+			pass := Path("loop").pass(0)
+			body := []Path{pass.child(hatua.RootBoard, "a"), pass.child(hatua.RootBoard, "b")}
+			b.ResetTimer()
+			for range b.N {
+				for _, path := range body {
+					p.state.Outputs[path] = nil
+					p.track(path)
+				}
+				p.prune(pass, true)
+			}
+		})
+	}
+}
+
+func TestPruneDropsTheLiveVariablesOfEveryBlockCallBeneathItsPath(t *testing.T) {
+	p := indexedPersister(prunePaths)
+	for _, path := range prunePaths {
+		p.frameVars[path] = &variables{}
+	}
+	p.prune("loop#1", true)
+	kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
+	slices.Sort(kept)
+	if got := slices.Sorted(maps.Keys(p.frameVars)); !slices.Equal(got, kept) {
+		t.Errorf("live Block call variables = %v, want %v", got, kept)
+	}
+}
+
+func TestInBodyHoldsForATryBodyAndEverythingBeneathIt(t *testing.T) {
+	p := &persister{bodies: []Path{"guard"}}
+	for path, want := range map[Path]bool{
+		"guard":         true,
+		"guard.lookup":  true,
+		"guard.loop#0":  true,
+		"guardian":      false,
+		"other":         false,
+		"other.guard":   false,
+		"":              false,
+		"loop#0.guard":  false,
+		"guard#1.inner": true,
+	} {
+		if got := p.inBody(path); got != want {
+			t.Errorf("inBody(%q) = %t, want %t", path, got, want)
+		}
+	}
+}
+
+func TestHoldsStepsIsTrueOnlyForAStepRunningStepsOfItsOwn(t *testing.T) {
+	leaf := hatua.Step{ID: "s", Use: "mail.send"}
+	for name, c := range map[string]struct {
+		step hatua.Step
+		want bool
+	}{
+		"a Host Step":     {leaf, false},
+		"a core.set_var":  {hatua.Step{ID: "s", Use: hatua.SetVarVerb}, false},
+		"a core.end":      {hatua.Step{ID: "s", Use: EndVerb}, false},
+		"a Block call":    {hatua.Step{ID: "s", Use: "block.greet"}, true},
+		"a loop":          {hatua.Step{ID: "s", Use: hatua.RepeatVerb, Steps: []hatua.Step{leaf}}, true},
+		"a fork":          {hatua.Step{ID: "s", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Steps: []hatua.Step{leaf}}}}, true},
+		"a handler alone": {hatua.Step{ID: "s", Use: hatua.TryVerb, Handler: []hatua.Step{leaf}}, true},
+	} {
+		if got := holdsSteps(c.step); got != c.want {
+			t.Errorf("%s: holdsSteps = %t, want %t", name, got, c.want)
+		}
+	}
+}
+
+func TestRunStateCloneSharesNoLoopList(t *testing.T) {
+	state := RunState{Loops: map[Path]LoopState{
+		"each": {Next: 1, Items: []any{"a", map[string]any{"k": "v"}}},
+		"spin": {Next: 2},
+	}}
+	cloned := state.clone()
+	cloned.Loops["each"].Items[0] = "changed"
+	cloned.Loops["each"].Items[1].(map[string]any)["k"] = "changed"
+	if want := []any{"a", map[string]any{"k": "v"}}; !reflect.DeepEqual(state.Loops["each"].Items, want) {
+		t.Errorf("original items = %v after editing the clone, want %v", state.Loops["each"].Items, want)
+	}
+	if items := cloned.Loops["spin"].Items; items != nil {
+		t.Errorf("clone of a loop with no list holds %#v, want nil", items)
+	}
+}
+
+func TestAPersisterForgetsWhenAStepStartedOnceItEnds(t *testing.T) {
+	store, _ := newTestStore()
+	p := &persister{
+		session: startSession(t, store, "run_1"),
+		clock:   time.Now,
+		started: map[Path]time.Time{},
+		owner:   &lossOwner{runID: "run_1"},
+	}
+	step := hatua.Step{ID: "lookup", Use: "crm.lookup"}
+	p.start("lookup")
+	p.ended(step, "lookup", nil)
+	p.start("other")
+	p.ended(step, "other", errors.New("crm is down"))
+	if len(p.started) != 0 {
+		t.Errorf("start times held after the Steps ended = %v, want none", p.started)
+	}
+}
+
+func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
+	var p *persister
+	ctx := context.Background()
+	step := hatua.Step{ID: "s", Use: "mail.send"}
+
+	if _, ok := p.committedOutput("s"); ok {
+		t.Error("committedOutput found an output")
+	}
+	if branch, ok := p.branchTaken("s"); ok || branch != 0 {
+		t.Errorf("branchTaken = %d, %t; want 0, false", branch, ok)
+	}
+	if _, ok := p.loopAt("s"); ok {
+		t.Error("loopAt found progress")
+	}
+	if _, ok := p.tryAt("s"); ok {
+		t.Error("tryAt found a handling state")
+	}
+	if _, ok := p.frameAt("s"); ok {
+		t.Error("frameAt found a Block call")
+	}
+	for i := range 2 {
+		if n, err := p.beginAttempt(ctx, "s"); n != 1 || err != nil {
+			t.Errorf("beginAttempt #%d = %d, %v; want 1, nil", i+1, n, err)
+		}
+	}
+	if got := p.handlerContext(ctx, "s", 1); got != ctx {
+		t.Error("handlerContext changed the context")
+	}
+	p.start("s")
+	p.succeeded(step, "s", nil)
+	p.ended(step, "s", nil)
+	p.forked("s", 0)
+	p.enterLoop("s", []any{"a"})
+	p.enterBody("s")
+	p.leaveBody("s")
+	p.retry("s")
+	p.handling("s", map[string]any{"message": "x"})
+	p.enterFrame("s", "greet", nil, &variables{})
+	for name, err := range map[string]error{
+		"passed": p.passed(ctx, "s", 1),
+		"commit": p.commit(ctx),
+		"finish": p.finish(ctx, StatusSucceeded),
+	} {
+		if err != nil {
+			t.Errorf("%s = %v, want nil", name, err)
+		}
+	}
+	if p.ownsLoss(errors.New("x")) {
+		t.Error("ownsLoss claimed an error")
+	}
+}

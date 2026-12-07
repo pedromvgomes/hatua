@@ -35,8 +35,8 @@ const (
 	ErrorCodeCancelled = "cancelled"
 	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
 	ErrorCodeRepeatCeiling = "repeat_ceiling"
-	// ErrorCodeSessionLost is the code of a run stopped because its Execution
-	// Session was lost: a *SessionLostError.
+	// ErrorCodeSessionLost is the code of a run stopped because its own
+	// Execution Session was lost.
 	ErrorCodeSessionLost = "session_lost"
 )
 
@@ -61,13 +61,16 @@ var (
 
 // SessionLostError reports a run stopped because its Execution Session was
 // lost: a renewal failed, or a Commit or Checkpoint call found the Session no
-// longer holding the run. It fails the run with the code
-// ErrorCodeSessionLost, and is uncatchable: a worker that has lost its run
-// must stop writing to it, and a `core.try` that caught the loss would keep
-// it running.
+// longer holding the run.
 //
 // RunID names the run, and Err is what the Session reported, nil when there
-// is nothing beyond the loss itself.
+// is nothing beyond the loss itself. Err is a Store's own error, whose text
+// reaches the Go error chain and whatever logs it, but not the record of the
+// run it ended, which names the loss with sessionLostMessage.
+//
+// A *SessionLostError ends a run only as that run's own loss — see runLoss.
+// One a Handler returns, from a run it started itself, is an ordinary Step
+// failure of the run that called the Handler.
 type SessionLostError struct {
 	RunID string
 	Err   error
@@ -90,9 +93,44 @@ func (e *SessionLostError) Unwrap() []error {
 	return []error{ErrSessionLost, e.Err}
 }
 
-// ErrorType is ErrorCodeSessionLost, so a run's record names the loss by its
-// code wherever it reads the error's type.
-func (e *SessionLostError) ErrorType() string { return ErrorCodeSessionLost }
+// sessionLostMessage is the message a run's record gives its own Session
+// loss, in place of the error's text, which carries the Store's error and so
+// whatever a backend put in it.
+const sessionLostMessage = "the execution session was lost"
+
+// runLoss is one run's own Execution Session loss: the *SessionLostError the
+// run's persister cancelled the run with, or returned from a Commit or
+// Checkpoint call the Session refused, marked with the run it belongs to.
+//
+// A run tells its own loss from any other by owner, never by ErrSessionLost:
+// a Handler that starts a run of its own, on another Engine, may return that
+// run's loss, marked or not, and that is a failure of the Step, not a loss of
+// this run's Session. Only the run's own runLoss fails it uncaught, leaves
+// the Step out of the journal, skips its final commit and is recorded as
+// ErrorCodeSessionLost.
+//
+// It unwraps to the *SessionLostError, so a caller matches the loss with
+// errors.Is(err, ErrSessionLost) or errors.As into a *SessionLostError.
+type runLoss struct {
+	lost  *SessionLostError
+	owner *lossOwner
+}
+
+// lossOwner is the identity a run marks its own losses with. It is never
+// zero-sized, so two runs' owners are never the same pointer.
+type lossOwner struct {
+	runID string
+}
+
+func (e *runLoss) Error() string { return e.lost.Error() }
+func (e *runLoss) Unwrap() error { return e.lost }
+
+// Is matches another runLoss of the same run, so errors.Is finds a run's own
+// loss anywhere in a chain by a target carrying only its owner.
+func (e *runLoss) Is(target error) bool {
+	other, ok := target.(*runLoss)
+	return ok && other.owner == e.owner
+}
 
 // VersionMismatchError reports a resume given a Workflow Definition other than
 // the one the run started with: its id or version differs from the Run
@@ -133,18 +171,21 @@ func errorType(err error) string {
 	return ErrorTypeError
 }
 
-// isCatchable reports whether a `core.try` may catch err: every Step error
-// is, unless a *cancelError, a *RepeatCeilingError or ErrSessionLost is
+// isCatchable reports whether a `core.try` may catch err, as far as err alone
+// says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
 // anywhere in its chain. Those end the run wherever they are raised: no
 // `core.try` catches one, and none retries the region it came from, because a
 // handler that caught one would keep running a run that has been told to
-// stop. ErrSessionLost is matched by errors.Is, so a *SessionLostError and a
-// Session's own ErrSessionLost, returned through a Handler's Checkpoint call,
-// are both uncatchable.
+// stop.
+//
+// The run's own lost Session is uncatchable too, but only the run can tell its
+// own loss from another's, so a try asks its persister as well (see
+// persister.ownsLoss). A *SessionLostError that is not the run's own is caught
+// like any other failure.
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
-	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling) && !errors.Is(err, ErrSessionLost)
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
 }
 
 // cancelError is a run stopped because its context was cancelled or its

@@ -53,10 +53,12 @@ A transactional **Store** makes each `Commit` one transaction and never holds on
 run.
 
 **A lost session ends the run.** The engine renews the session at about TTL/3, through an
-injectable clock. A failed renewal cancels the run's context and ends the run `failed` with code
-`session_lost`, a typed `*SessionLostError` that `isCatchable` treats as uncatchable, so no
-`core.try` swallows the loss of the run's own ownership. The Workflow Execution has no `cancelled`
-or `waiting` status to say it otherwise.
+injectable clock, until the walk has finished: the renewal does not follow the caller's
+cancellation, so a cancelled run whose handler ignores its context still holds the session, and no
+other worker takes the run and runs the same step beside it. A failed renewal cancels the run's
+context and ends the run `failed` with code `session_lost`, an error wrapping a
+`*SessionLostError` that no `core.try` catches, so none swallows the loss of the run's own
+ownership. The Workflow Execution has no `cancelled` or `waiting` status to say it otherwise.
 
 **Resources sit behind guards.** The **Host** declares a `ResourceKey[T]` once, as a package-level
 variable, and registers a `ResourceGuard[T]` for it with `runner.Register`:
@@ -94,11 +96,27 @@ The decisions above left these open.
   its Run State was stored, and another worker may own it; carrying on would build on a version it
   does not know. The error is uncatchable. That includes the final commit, whatever the run ended
   as: a run that had already failed or been cancelled, and whose end could not be recorded, ends
-  `session_lost` too, with its own error joined to the loss.
+  `session_lost` too, with its own error joined to the loss. A **Checkpoint** call the session
+  refuses as lost is the same loss.
+- **A run's own session loss is told apart by identity, not by `ErrSessionLost`.** The engine marks
+  the loss it raises with the run it belongs to. A handler that starts a run of its own and returns
+  that run's `*SessionLostError` has failed its step, not lost this run's session: a `core.try`
+  catches it, the journal records the failure, the record names the error's own type, and the run's
+  final commit is made. Matching `ErrSessionLost` anywhere in the chain would let one run's loss end
+  another.
+- **The record never carries a Store's error text.** A lost session is recorded with the code
+  `session_lost` and a fixed message, because the Workflow Execution is shown to whoever reads run
+  history, and a backend error may name a host, a user or a query. The error the run returns still
+  wraps the Store's error, so it reaches logs: a **Store** keeps sensitive detail out of the errors
+  its `Commit`, `Renew` and `Load` return.
 - **The engine refuses an id holding a path separator.** A path is unique only while no step,
   **Block** or trigger id holds `.`, `/` or `#`. The SDK's loader holds every id to an identifier,
   but a definition built in Go reaches the engine without passing through it, so `Run` and `Resume`
   check the ids themselves, with or without a **Store**, and refuse with `*UnsafeIDError`.
+- **`SemaphoreGuard`'s cap is advisory once a lease is lost.** Expiry frees the slot at once, so a
+  holder that crashes cannot keep it, but `Use` can only cancel its function's context: a function
+  that ignores it may still be using the resource while a new holder is admitted. A resource that
+  needs hard exclusion enforces it itself.
 - **A lease lost while the function returns nil is not an error from `Use`.** The function finished
   its work; the loss is visible to it through the context's cause, a `*LeaseLostError`, and `Use`
   reports only what the function and the release returned.

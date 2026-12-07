@@ -240,6 +240,12 @@ func resourcesFrom(ctx context.Context) *Resources {
 // Renew fails — fn's context is cancelled with a *LeaseLostError as its
 // cause, and fn is expected to stop.
 //
+// Cancelling fn's context is all Use can do: nothing takes the value back
+// from fn. A guard that frees a lost Lease's slot, as SemaphoreGuard does, may
+// admit another holder while an fn that ignores its context is still using
+// the resource, so a cap a guard enforces is advisory once a Lease is lost. A
+// resource that needs hard exclusion enforces it itself.
+//
 // However fn ends — returning, failing or panicking — Use stops the keepalive
 // and waits for it, so no Renew runs once Use returns, then releases the
 // Lease. A panic continues once the Lease is released. Release runs on a

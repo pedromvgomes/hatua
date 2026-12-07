@@ -17,6 +17,12 @@ import (
 //
 // A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
 // what it is given, and a caller handles the sensitivity of what it saves.
+//
+// The text of an error a Store or a Session returns reaches the Go error chain
+// a run returns, and so whatever logs it: a run that fails a Commit, a Renew
+// or a Load wraps the error as it was given. The run's record names a lost
+// Session with a fixed message instead, but a Store still keeps what must not
+// be logged — a hostname, a user, a credential, a query — out of its errors.
 type Store interface {
 	// StartSession takes exclusive ownership of the execution of runID for
 	// ttl and returns the Session that holds it. ttl is greater than zero.
@@ -39,6 +45,9 @@ type Store interface {
 // A Session is used by one run at a time, but its keepalive calls Renew
 // concurrently with that run's Commit and Checkpoint calls, so its methods
 // are safe for concurrent use.
+//
+// What its methods' errors say reaches logs and the Go error chain, as for a
+// Store: a Session keeps sensitive backend detail out of them.
 type Session interface {
 	// Load returns the run's Run State as its last Commit stored it. It fails
 	// with ErrNoRunState when the run has never committed.

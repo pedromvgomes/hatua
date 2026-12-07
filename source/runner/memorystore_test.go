@@ -641,3 +641,32 @@ func TestMemoryStoreConcurrentStartSessionAdmitsOneHolder(t *testing.T) {
 		t.Fatalf("%d sessions started on one run, want 1", holders)
 	}
 }
+
+func TestMemoryStoreForgetOfALapsedRunKeepsNoHolder(t *testing.T) {
+	store, clock := newTestStore()
+	session := startSession(t, store, "run-1")
+	if err := session.Commit(context.Background(), NoRunStateVersion, testState(0), nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	clock.Advance(testTTL)
+	if err := store.Forget("run-1"); err != nil {
+		t.Fatalf("Forget after the session lapsed: %v", err)
+	}
+	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
+		t.Fatalf("after Forget: %d runs, %d holders; want nothing", runs, holders)
+	}
+}
+
+func TestMemoryStoreLoadCheckpointOnALostSessionFindsNothing(t *testing.T) {
+	ctx := context.Background()
+	store, clock := newTestStore()
+	session := startSession(t, store, "run-1")
+	if err := session.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	clock.Advance(testTTL)
+	data, found, err := session.LoadCheckpoint(ctx, "a")
+	if !errors.Is(err, ErrSessionLost) || found || data != nil {
+		t.Fatalf("LoadCheckpoint = %q, %t, %v; want nothing, not found, ErrSessionLost", data, found, err)
+	}
+}

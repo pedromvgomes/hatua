@@ -74,6 +74,8 @@ type record struct {
 	started  time.Time
 	finished time.Time
 	root     *frame
+	// lost reports whether an error is the run's own lost Session.
+	lost func(error) bool
 	// frames is the list each Step the run reaches is found in: the root
 	// list first, then the steps of each loop pass the run is inside.
 	frames []*frame
@@ -111,8 +113,9 @@ type iterationEntry struct {
 }
 
 // newRecord starts the record of a run of def fired as in, with every Step of
-// the root list pending, and emits it.
-func newRecord(e *Engine, def hatua.Definition, in RunInput) *record {
+// the root list pending, and emits it. lost reports whether an error is the
+// run's own lost Session.
+func newRecord(e *Engine, def hatua.Definition, in RunInput, lost func(error) bool) *record {
 	r := &record{
 		clock:    e.clock,
 		emit:     e.emit,
@@ -123,6 +126,7 @@ func newRecord(e *Engine, def hatua.Definition, in RunInput) *record {
 		payload:  copyMap(in.Payload),
 		status:   hatua.RunRunning,
 		root:     newFrame(def.Steps),
+		lost:     lost,
 	}
 	r.started = r.clock()
 	r.frames = []*frame{r.root}
@@ -198,7 +202,7 @@ func (r *record) finish(step hatua.Step, err error) {
 		return
 	}
 	entry.durationMS = since(entry.started, r.clock())
-	entry.status, entry.err = outcome(err)
+	entry.status, entry.err = outcome(err, r.lost(err))
 	r.skip(flatChildren(step))
 	r.changed()
 }
@@ -211,7 +215,7 @@ func (r *record) cancelBefore(step hatua.Step, err error) {
 	if entry == nil {
 		return
 	}
-	entry.status, entry.err = outcome(err)
+	entry.status, entry.err = outcome(err, r.lost(err))
 	r.changed()
 }
 
@@ -302,7 +306,7 @@ func (r *record) endPass(err error) {
 	r.passes = r.passes[:len(r.passes)-1]
 	r.frames = r.frames[:len(r.frames)-1]
 	pass.durationMS = since(pass.started, r.clock())
-	pass.status, pass.err = outcome(err)
+	pass.status, pass.err = outcome(err, r.lost(err))
 	pass.steps.skipPending()
 	r.changed()
 }
@@ -383,24 +387,38 @@ func (f *frame) runs() []hatua.StepRun {
 }
 
 // outcome is the status a Step or a pass ends with, and the error it records:
-// succeeded with none when err is nil, failed with err otherwise.
-func outcome(err error) (hatua.StepStatus, *hatua.RunError) {
+// succeeded with none when err is nil, failed with err otherwise. lost reports
+// that err is the run's own lost Session, which is recorded with
+// sessionLostMessage rather than err's text: that text carries the Store's
+// error, and the record reaches whoever reads the run's history.
+func outcome(err error, lost bool) (hatua.StepStatus, *hatua.RunError) {
 	if err == nil {
 		return hatua.StepSucceeded, nil
 	}
-	return hatua.StepFailed, &hatua.RunError{Message: err.Error(), Code: errorCode(err)}
+	if lost {
+		return hatua.StepFailed, &hatua.RunError{Message: sessionLostMessage, Code: ErrorCodeSessionLost}
+	}
+	return hatua.StepFailed, &hatua.RunError{Message: err.Error(), Code: recordedCode(err, false)}
 }
 
-// errorCode is the code the record gives err: ErrorCodeSessionLost for a run
-// whose Execution Session was lost, ErrorCodeCancelled for a cancelled run,
-// ErrorCodeRepeatCeiling for a breached repeat ceiling, and the error's type
-// as errorType reads it otherwise.
+// errorCode is the code the run that returned err records it with: any
+// runLoss in err's chain is that run's own lost Session. A run recording an
+// error raised inside it asks its persister instead, because a Handler may
+// return another run's loss (see runLoss).
+func errorCode(err error) string {
+	var loss *runLoss
+	return recordedCode(err, errors.As(err, &loss))
+}
+
+// recordedCode is the code the record gives err: ErrorCodeSessionLost when
+// lost reports err as the run's own lost Session, ErrorCodeCancelled for a
+// cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling, and the
+// error's type as errorType reads it otherwise.
 //
 // A lost Session is checked first: it stops the run by cancelling its
-// context, so its error is a *cancelError too, and a Store's own
-// ErrSessionLost names no type of its own.
-func errorCode(err error) string {
-	if errors.Is(err, ErrSessionLost) {
+// context, so its error is a *cancelError too.
+func recordedCode(err error, lost bool) string {
+	if lost {
 		return ErrorCodeSessionLost
 	}
 	var cancelled *cancelError

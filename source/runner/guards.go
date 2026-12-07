@@ -17,6 +17,13 @@ import (
 // stalls therefore cannot keep a slot forever. Use renews the Lease about
 // every maxLeaseTimeout/3 while its function runs.
 //
+// The cap is advisory once a Lease is lost. Expiry frees the slot at once, and
+// Use can only cancel its function's context, so a function that ignores its
+// context may still be using the resource while a new holder is admitted to
+// the slot: more than capacity holders use it at the same time. A resource
+// that needs hard exclusion — one connection, a strict rate limit — enforces
+// it itself rather than relying on the guard.
+//
 // It panics when capacity is less than 1 or maxLeaseTimeout is not positive:
 // either is a programmer error, and a guard that admits nobody or whose Leases
 // lapse at once would only show up as a run that never makes progress.

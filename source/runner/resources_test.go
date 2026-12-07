@@ -430,3 +430,75 @@ func TestRegisterRefusesANilResourcesGuardOrZeroKey(t *testing.T) {
 		t.Error("Register of a nil guard succeeded")
 	}
 }
+
+func TestUseCancelsTheFunctionsContextOnceItReturns(t *testing.T) {
+	lease := newTestLease(time.Minute)
+	ctx, _ := resourcesContext(t, &testGuard{lease: lease})
+
+	var fnCtx context.Context
+	if err := Use(ctx, testResource, func(ctx context.Context, _ string) error {
+		fnCtx = ctx
+		return nil
+	}); err != nil {
+		t.Fatalf("Use: %v", err)
+	}
+	if !errors.Is(fnCtx.Err(), context.Canceled) {
+		t.Fatalf("function's context after Use returned = %v, want context.Canceled", fnCtx.Err())
+	}
+	if cause := context.Cause(fnCtx); errors.Is(cause, ErrLeaseLost) {
+		t.Errorf("cause = %v, want no lost lease", cause)
+	}
+}
+
+func TestUseRenewsALeaseWhoseTTLIsBelowThreeAtItsTTL(t *testing.T) {
+	for _, ttl := range []time.Duration{1, 2} {
+		lease := newTestLease(ttl)
+		ctx, clock := resourcesContext(t, &testGuard{lease: lease})
+		if err := Use(ctx, testResource, func(context.Context, string) error { return nil }); err != nil {
+			t.Fatalf("Use: %v", err)
+		}
+		if got := clock.ticker(t).interval; got != ttl {
+			t.Errorf("TTL %s: keepalive interval = %s, want %s", ttl, got, ttl)
+		}
+	}
+}
+
+func TestSystemTickerDeliversNoTickOnceStopped(t *testing.T) {
+	ticker := systemClock{}.NewTicker(time.Millisecond)
+	ticker.Stop()
+	select {
+	case <-ticker.C():
+		t.Fatal("a stopped ticker delivered a tick")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestResourceKeyZeroValueHasNoNameAndReachesNoGuard(t *testing.T) {
+	var zero ResourceKey[string]
+	if zero.Name() != "" {
+		t.Errorf("Name() = %q, want empty", zero.Name())
+	}
+	ctx, _ := resourcesContext(t, &testGuard{lease: newTestLease(time.Minute)})
+	err := Use(ctx, zero, func(context.Context, string) error { return nil })
+	var notRegistered *ResourceNotRegisteredError
+	if !errors.As(err, &notRegistered) || notRegistered.Resource != "" {
+		t.Fatalf("Use with the zero key = %v, want a *ResourceNotRegisteredError naming nothing", err)
+	}
+	if got, want := err.Error(), `runner: resource "" is not registered`; got != want {
+		t.Errorf("Error() = %q, want %q", got, want)
+	}
+}
+
+func TestLeaseLostErrorNamesTheResourceAndTheRenewError(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  *LeaseLostError
+		want string
+	}{
+		"revoked by its guard": {&LeaseLostError{Resource: "client"}, `runner: resource "client": lease lost`},
+		"a failed renew":       {&LeaseLostError{Resource: "client", Err: errors.New("expired")}, `runner: resource "client": lease lost: expired`},
+	} {
+		if got := c.err.Error(); got != c.want {
+			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)
+		}
+	}
+}

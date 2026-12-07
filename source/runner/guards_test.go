@@ -414,3 +414,51 @@ func TestUseCancelsItsFunctionWhenASemaphoreLeaseExpires(t *testing.T) {
 		t.Fatalf("Use = %v, want ErrLeaseLost", err)
 	}
 }
+
+func TestSemaphoreGuardRenewStopsTheTimerItReplaces(t *testing.T) {
+	clock := &fakeGuardClock{}
+	g := newSemaphoreGuard(1, 10*time.Second, "r", clock)
+	l := mustAcquire(t, g)
+	original := clock.only(t)
+
+	if err := l.Renew(context.Background()); err != nil {
+		t.Fatalf("Renew: %v", err)
+	}
+	if !original.stopped.Load() {
+		t.Error("the replaced expiry timer is still running")
+	}
+	if renewed := clock.only(t); renewed == original {
+		t.Error("Renew armed no new timer")
+	}
+}
+
+func TestSemaphoreGuardAcquireWaitingForASlotEndsWithItsContext(t *testing.T) {
+	g := newSemaphoreGuard(1, time.Minute, "r", &fakeGuardClock{})
+	mustAcquire(t, g)
+
+	// waitingContext is live when Acquire first checks it and done once it
+	// waits, so Acquire is refused while waiting for the held slot.
+	ctx := &waitingContext{Context: context.Background(), done: make(chan struct{})}
+	close(ctx.done)
+	if _, err := g.Acquire(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Acquire error = %v, want context.Canceled", err)
+	}
+}
+
+// waitingContext reports no error on its first Err call and context.Canceled
+// on every later one, its Done channel already closed: a context that ends
+// between a caller's first check of it and its wait on Done.
+type waitingContext struct {
+	context.Context
+	done  chan struct{}
+	calls atomic.Int32
+}
+
+func (c *waitingContext) Done() <-chan struct{} { return c.done }
+
+func (c *waitingContext) Err() error {
+	if c.calls.Add(1) == 1 {
+		return nil
+	}
+	return context.Canceled
+}

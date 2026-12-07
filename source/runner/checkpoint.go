@@ -21,14 +21,34 @@ type checkpointKey struct{}
 type checkpointScope struct {
 	session Session
 	path    Path
+	// lose, when set, is what a Checkpoint call the Session refuses with
+	// ErrSessionLost returns instead: the run's own loss, which also ends the
+	// run.
+	lose func(error) error
 }
 
-// withCheckpointScope returns ctx carrying the run's Session and the path of
-// the Step being run, which LoadCheckpoint and SaveCheckpoint read. The engine
-// calls it where it builds a Handler's context, and only when the run has a
-// Store.
+// failed is err, a Checkpoint call's error, as the Handler sees it: the run's
+// own loss when the Session reports itself lost and the scope can lose the
+// run, err itself otherwise.
+func (s checkpointScope) failed(err error) error {
+	if s.lose != nil && errors.Is(err, ErrSessionLost) {
+		return s.lose(err)
+	}
+	return err
+}
+
+// withCheckpointScope returns ctx carrying session and the path of the Step
+// being run, which LoadCheckpoint and SaveCheckpoint read.
 func withCheckpointScope(ctx context.Context, session Session, path Path) context.Context {
-	return context.WithValue(ctx, checkpointKey{}, checkpointScope{session: session, path: path})
+	return withRunCheckpointScope(ctx, session, path, nil)
+}
+
+// withRunCheckpointScope is withCheckpointScope for a Handler the engine
+// runs, where a Session refusing a Checkpoint call as lost is the run's own
+// loss, raised through lose. The engine calls it where it builds a Handler's
+// context, and only when the run has a Store.
+func withRunCheckpointScope(ctx context.Context, session Session, path Path, lose func(error) error) context.Context {
+	return context.WithValue(ctx, checkpointKey{}, checkpointScope{session: session, path: path, lose: lose})
 }
 
 // LoadCheckpoint returns the Checkpoint the Handler's Step last saved, decoded
@@ -37,7 +57,9 @@ func withCheckpointScope(ctx context.Context, session Session, path Path) contex
 //
 // Each loop iteration and Block call has its own Checkpoint, keyed by the
 // Step's path. A context without a Store finds none. A stored Checkpoint that
-// does not decode into T fails with an error and reports found == false.
+// does not decode into T fails with an error and reports found == false. A
+// Session that refuses the read as lost ends the run, as it does for
+// SaveCheckpoint.
 func LoadCheckpoint[T any](ctx context.Context) (T, bool, error) {
 	var zero T
 	scope, ok := ctx.Value(checkpointKey{}).(checkpointScope)
@@ -46,7 +68,7 @@ func LoadCheckpoint[T any](ctx context.Context) (T, bool, error) {
 	}
 	data, found, err := scope.session.LoadCheckpoint(ctx, scope.path)
 	if err != nil {
-		return zero, false, err
+		return zero, false, scope.failed(err)
 	}
 	if !found {
 		return zero, false, nil
@@ -64,9 +86,11 @@ func LoadCheckpoint[T any](ctx context.Context) (T, bool, error) {
 // deleted once the Step's success is committed.
 //
 // It fails with ErrNoStore on a context without a Store, with the Session's
-// error, ErrSessionLost among them, when the Store refuses the write, and with
-// the encoder's error when v has no JSON form. Nothing encrypts v: it is
-// stored as given.
+// error when the Store refuses the write, and with the encoder's error when v
+// has no JSON form. A Session that refuses it as lost ends the run, and the
+// error, matching ErrSessionLost, is the run's own loss: returned from the
+// Handler, it fails the Step uncaught. Nothing encrypts v: it is stored as
+// given.
 func SaveCheckpoint[T any](ctx context.Context, v T) error {
 	scope, ok := ctx.Value(checkpointKey{}).(checkpointScope)
 	if !ok {
@@ -76,5 +100,8 @@ func SaveCheckpoint[T any](ctx context.Context, v T) error {
 	if err != nil {
 		return fmt.Errorf("runner: encode checkpoint of %q: %w", scope.path, err)
 	}
-	return scope.session.SaveCheckpoint(ctx, scope.path, data)
+	if err := scope.session.SaveCheckpoint(ctx, scope.path, data); err != nil {
+		return scope.failed(err)
+	}
+	return nil
 }

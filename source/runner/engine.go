@@ -447,12 +447,19 @@ type RunInput struct {
 // been cancelled, with an error matching ErrSessionLost that also wraps the
 // run's own error, if any: its end was never durably recorded.
 //
-// A Session that is lost — a renewal or a commit fails — cancels the run's
-// context with a *SessionLostError as its cause, so a Handler running sees
-// its context done, and the run fails with that error, which no `core.try`
-// catches and the record names ErrorCodeSessionLost. A commit refused for a
-// version conflict, or failing any other way, is a lost Session too: the run
-// can no longer vouch for what is stored.
+// A Session that is lost — a renewal, a commit or a Handler's Checkpoint call
+// fails with it — cancels the run's context with an error wrapping a
+// *SessionLostError as its cause, so a Handler running sees its context done,
+// and the run fails with that error, which no `core.try` catches. A commit
+// refused for a version conflict, or failing any other way, is a lost Session
+// too: the run can no longer vouch for what is stored. The record names the
+// loss with the code ErrorCodeSessionLost and a fixed message, never the
+// Store's error, which the returned error still wraps.
+//
+// Only the run's own Session loss ends it so. A Handler that returns an error
+// wrapping some other run's *SessionLostError — one it started itself — fails
+// its Step like any other error: a `core.try` catches it, the journal records
+// the failure, and the record names its own type.
 //
 // Every Handler's context carries the idempotency key and attempt number of
 // the Step it runs, as IdempotencyKey and Attempt read them, the Step's
@@ -508,7 +515,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // the run in its record. Run and Resume both end here, so a resumed run
 // finishes exactly as a fresh one does.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, stopKeepalive func()) (Result, error) {
-	rec := newRecord(e, def, in)
+	rec := newRecord(e, def, in, persist.ownsLoss)
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
 
@@ -519,7 +526,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	switch {
 	case err == nil:
 		result.Status = StatusSucceeded
-	case errors.Is(err, ErrSessionLost):
+	case persist.ownsLoss(err):
 		result.Status = StatusFailed
 		if errors.As(err, &cancelled) {
 			err = cancelled.err
@@ -530,12 +537,12 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		result.Status = StatusFailed
 	}
 	if persist.session != nil {
-		// A lost Session is not written through again. A run whose final
+		// The run's own lost Session is not written through again. A run whose final
 		// commit fails has not durably recorded its end, whatever that end
 		// was, and another worker may already own it, so it fails as a lost
 		// Session. The error still carries the run's own failure or
 		// cancellation, joined after the loss.
-		if !errors.Is(err, ErrSessionLost) {
+		if !persist.ownsLoss(err) {
 			if commitErr := persist.finish(ctx, result.Status); commitErr != nil {
 				result.Status, err = StatusFailed, errors.Join(commitErr, err)
 			}
@@ -578,17 +585,22 @@ func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), er
 }
 
 // keepAlive renews session on a ticker of ttl/3 from clock until stop is
-// called or ctx ends. A Renew that fails while ctx is live calls lost with its
-// error and ends the keepalive; one cut short by ctx ending does not. The
-// returned stop returns once the keepalive's goroutine has exited, so no Renew
-// is in flight or still to come.
+// called. A Renew that fails before stop calls lost with its error and ends
+// the keepalive; one cut short by stop does not. The returned stop returns
+// once the keepalive's goroutine has exited, so no Renew is in flight or still
+// to come.
+//
+// ctx's cancellation does not reach the keepalive: a cancelled run still
+// holds its Session until its walk has finished and its final commit is made.
+// Without that, a Handler that ignores its context outlives the Session, and
+// another worker can take the run and run the same Step again beside it.
 func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl time.Duration, lost func(error)) (stop func()) {
 	interval := ttl / 3
 	if interval <= 0 {
 		interval = ttl
 	}
 	ticker := clock.NewTicker(interval)
-	renewCtx, end := context.WithCancel(ctx)
+	renewCtx, end := context.WithCancel(context.WithoutCancel(ctx))
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

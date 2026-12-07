@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -613,5 +614,255 @@ func TestResumeOfAnUnknownRunLeavesNothingInAMemoryStore(t *testing.T) {
 	}
 	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
 		t.Fatalf("after the refused Resume: %d runs, %d holders; want nothing", runs, holders)
+	}
+}
+
+func TestResumeMarksAReplayedStepRunningThenSucceededInTheRecord(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	h := newResumeHarness("notify")
+	var emitted emissions
+	engine, _ := interrupt(t, h, def, WithClock(tickingClock()), WithRecorder(emitted.emit))
+	emitted.got = nil
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	lookup := stepRun(t, result.Execution.Steps, "lookup")
+	if lookup.Status != hatua.StepSucceeded || lookup.DurationMS != 1 {
+		t.Errorf("replayed lookup = %s after %vms, want succeeded after the 1ms between its start and its end", lookup.Status, lookup.DurationMS)
+	}
+	outlines := emitted.outlines()
+	if !slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "lookup=running") }) {
+		t.Errorf("emitted %v, want lookup marked running before it succeeded", outlines)
+	}
+}
+
+// replayDefinition records a `core.map` and a Block call's outputs, then reads
+// both in a Host Step.
+const replayDefinition = `
+id: wf_replay
+name: Replay
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+blocks:
+  - id: greet
+    name: Greet
+    params:
+      - { k: who, label: Who, t: text }
+    outputs:
+      - { k: line, label: Line, t: text }
+    steps:
+      - id: ret
+        use: core.return
+        with: { line: "hi {{params.who}}" }
+steps:
+  - id: shape
+    use: core.map
+    with:
+      entries:
+        - { key: who, value: "{{triggers.start.name}}", type: text }
+  - id: hello
+    use: block.greet
+    with: { who: "{{steps.shape.who}}" }
+  - id: notify
+    use: mail.send
+    with: { to: "{{steps.shape.who}}: {{steps.hello.line}}" }
+`
+
+func TestResumeReplaysTheOutputsOfACoreMapAndABlockCallIntoTheScope(t *testing.T) {
+	def := loadDefinition(t, replayDefinition)
+	h := newResumeHarness("notify")
+	engine, _ := interrupt(t, h, def)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	notify := stepRun(t, result.Execution.Steps, "notify")
+	if want := map[string]any{"to": "Ada: hi Ada"}; !reflect.DeepEqual(notify.ResolvedInput, want) {
+		t.Errorf("notify resolved %v, want %v read from the replayed outputs", notify.ResolvedInput, want)
+	}
+}
+
+func TestResumeRecordsTheInputAContainerInProgressStored(t *testing.T) {
+	def := loadDefinition(t, resumeDefinition)
+	for _, c := range []struct {
+		stopAt Path
+		step   string
+		want   map[string]any
+	}{
+		{"each#1.item", "each", map[string]any{hatua.ForEachListField: []any{"a", "b"}}},
+		{"hello.greet/send", "hello", map[string]any{"who": "cust-Ada"}},
+	} {
+		t.Run(c.step, func(t *testing.T) {
+			h := newResumeHarness(c.stopAt)
+			engine, _ := interrupt(t, h, def)
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil {
+				t.Fatalf("Resume: %v", err)
+			}
+			if got := stepRun(t, result.Execution.Steps, c.step).ResolvedInput; !reflect.DeepEqual(got, c.want) {
+				t.Errorf("record of %s resolved %#v, want the stored %#v", c.step, got, c.want)
+			}
+		})
+	}
+}
+
+// forkDefinition forks on a variable, then mails.
+const forkDefinition = `
+id: wf_fork
+name: Fork
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: flag, t: boolean, value: true }
+steps:
+  - id: split
+    use: core.fork
+    branches:
+      - label: Flagged
+        when: "{{var.flag}}"
+        steps:
+          - id: flagged
+            use: mail.send
+            with: { to: flagged }
+      - label: Otherwise
+        steps:
+          - id: other
+            use: mail.send
+            with: { to: other }
+  - id: after
+    use: mail.send
+    with: { to: after }
+`
+
+// storeRunState commits state as the Run State of state.RunID in store, as a
+// worker that stopped after its first commit leaves it.
+func storeRunState(t *testing.T, store Store, state RunState) {
+	t.Helper()
+	ctx := context.Background()
+	session, err := store.StartSession(ctx, state.RunID, testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer session.Close(ctx)
+	if err := session.Commit(ctx, NoRunStateVersion, state, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+}
+
+func TestResumeOfAForkWhoseStoredBranchIsNoneOfItsBranchesRunsNone(t *testing.T) {
+	def := loadDefinition(t, forkDefinition)
+	for _, taken := range []int{-1, 2} {
+		t.Run(fmt.Sprint(taken), func(t *testing.T) {
+			store := NewMemoryStore()
+			storeRunState(t, store, RunState{
+				RunID: "run_1", WorkflowID: "wf_fork", WorkflowVersion: 1, Trigger: "start",
+				Now: startInput().Now, Vars: map[string]any{"flag": true}, Forks: map[Path]int{"split": taken},
+			})
+			rec := &recorder{}
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+			}
+			if got := rec.verbs(); !slices.Equal(got, []string{"mail.send"}) {
+				t.Errorf("handlers called = %v, want only after's", got)
+			}
+			for id, want := range map[string]hatua.StepStatus{"split": hatua.StepSucceeded, "flagged": hatua.StepSkipped, "other": hatua.StepSkipped, "after": hatua.StepSucceeded} {
+				if got := stepRun(t, result.Execution.Steps, id).Status; got != want {
+					t.Errorf("%s = %s, want %s", id, got, want)
+				}
+			}
+		})
+	}
+}
+
+// contextDefinition reads the Run Context and the run's instant.
+const contextDefinition = `
+id: wf_context
+name: Context
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: lookup
+    use: crm.lookup
+    with:
+      name: "{{triggers.start.name}}"
+      tenant: "{{run.tenant}}"
+  - id: notify
+    use: mail.send
+    with: { to: "{{dt.now()}}" }
+`
+
+func TestResumeReadsTheRunContextAndInstantTheRunStartedWith(t *testing.T) {
+	def := loadDefinition(t, contextDefinition)
+	want, _ := reference(t, def)
+	if want.Status != StatusSucceeded {
+		t.Fatalf("reference run = %s, %v", want.Status, want.Err)
+	}
+
+	h := newResumeHarness("lookup")
+	engine, _ := interrupt(t, h, def)
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	for _, id := range []string{"lookup", "notify"} {
+		got := stepRun(t, result.Execution.Steps, id).ResolvedInput
+		if wantInput := stepRun(t, want.Execution.Steps, id).ResolvedInput; !reflect.DeepEqual(got, wantInput) {
+			t.Errorf("resumed %s resolved %v, want the uninterrupted run's %v", id, got, wantInput)
+		}
+	}
+}
+
+func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store, storeClock := newSpyStore()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clock *tickerClock
+	calls := 0
+	var cause error
+	handlers := standardHandlers(&recorder{})
+	handlers["mail.send"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		calls++
+		if calls == 1 {
+			cancel()
+			return nil, ctx.Err()
+		}
+		storeClock.Advance(testTTL + 1)
+		clock.mu.Lock()
+		resumed := clock.tickers[len(clock.tickers)-1]
+		clock.mu.Unlock()
+		resumed.tick()
+		<-ctx.Done()
+		cause = context.Cause(ctx)
+		return nil, ctx.Err()
+	}
+	engine, c := storeEngine(t, handlers, store)
+	clock = c
+	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
+		t.Fatalf("interrupted run = %s, want cancelled", result.Status)
+	}
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	var lost *SessionLostError
+	if !errors.As(cause, &lost) {
+		t.Fatalf("handler's context cause = %v, want a *SessionLostError", cause)
+	}
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "notify" {
+		t.Fatalf("Resume = %s at %q, %v; want failed at notify with a lost Session", result.Status, result.FailedStep, err)
 	}
 }
