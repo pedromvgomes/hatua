@@ -311,6 +311,23 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 	}
 }
 
+// resumedPersister carries on the Run State state, loaded through session,
+// reading the root Board's variables from scope. Its commits continue from
+// state's Version and its journal from state's JournalSeq.
+func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, cancel context.CancelCauseFunc) *persister {
+	return &persister{
+		runID:     state.RunID,
+		clock:     e.clock,
+		session:   session,
+		resources: e.resources,
+		cancel:    cancel,
+		state:     state,
+		started:   map[Path]time.Time{},
+		rootVars:  scope.vars,
+		frameVars: map[Path]*variables{},
+	}
+}
+
 // committedOutput is the output the Step at path committed, and whether it
 // has committed: a re-walk replays it into the Scope in place of running the
 // Step. A Step that succeeded recording no output has committed nil.
@@ -320,6 +337,49 @@ func (p *persister) committedOutput(path Path) (map[string]any, bool) {
 	}
 	output, ok := p.state.Outputs[path]
 	return output, ok
+}
+
+// branchTaken is the Branch the condition fork at path took, and whether it
+// has taken one: a fork that has decided runs that Branch again rather than
+// evaluating its conditions.
+func (p *persister) branchTaken(path Path) (int, bool) {
+	if p == nil {
+		return 0, false
+	}
+	branch, ok := p.state.Forks[path]
+	return branch, ok
+}
+
+// loopAt is the progress of the loop at path, and whether it has any: a loop
+// that has progressed continues at its Next pass, and a `core.for_each`
+// iterates its Items rather than resolving its list.
+func (p *persister) loopAt(path Path) (LoopState, bool) {
+	if p == nil {
+		return LoopState{}, false
+	}
+	loop, ok := p.state.Loops[path]
+	return loop, ok
+}
+
+// tryAt is the handling state of the `core.try` at path, and whether it has
+// one.
+func (p *persister) tryAt(path Path) (TryState, bool) {
+	if p == nil {
+		return TryState{}, false
+	}
+	try, ok := p.state.Tries[path]
+	return try, ok
+}
+
+// frameAt is the Block call in progress at path, and whether there is one: a
+// call re-entered with it takes its params and variables rather than resolving
+// and seeding them.
+func (p *persister) frameAt(path Path) (Frame, bool) {
+	if p == nil {
+		return Frame{}, false
+	}
+	frame, ok := p.state.Frames[path]
+	return frame, ok
 }
 
 // write commits the Run State as it stands, with the journal entries pending,

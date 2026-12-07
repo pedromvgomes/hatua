@@ -462,7 +462,15 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 			return Result{}, err
 		}
 	}
+	return e.walk(ctx, def, in, handlers, scope, persist, stopKeepalive)
+}
 
+// walk runs def's root Board against scope, persisting through persist, and
+// ends the run: its final commit, the keepalive stopped with stopKeepalive and
+// the Session closed when persist holds one, and the Result built. in names
+// the run in its record. Run and Resume both end here, so a resumed run
+// finishes exactly as a fresh one does.
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, stopKeepalive func()) (Result, error) {
 	rec := newRecord(e, def, in)
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
