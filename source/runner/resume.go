@@ -17,6 +17,10 @@ var (
 	// finished: it succeeded, and running any of it again would repeat what it
 	// already did.
 	ErrRunFinished = errors.New("runner: run has finished")
+	// ErrRunIDMismatch reports a Resume whose Session loaded a Run State
+	// naming a run other than the one it was started on. Every
+	// *RunIDMismatchError matches it with errors.Is.
+	ErrRunIDMismatch = errors.New("runner: run state names another run")
 )
 
 // Resume carries on the run runID of def from the Run State its last Commit
@@ -33,6 +37,8 @@ var (
 //   - the Store refuses to start an Execution Session on runID — another
 //     Session holds it: ErrSessionHeld;
 //   - no Run State is stored for runID: ErrNoRunState;
+//   - the Run State the Session loaded names a run other than runID:
+//     *RunIDMismatchError;
 //   - def's id or version is not the one the Run State names:
 //     *VersionMismatchError;
 //   - the Run State is marked finished: ErrRunFinished;
@@ -118,6 +124,9 @@ func (e *Engine) resumable(ctx context.Context, session Session, def hatua.Defin
 	state, err := session.Load(ctx)
 	if err != nil {
 		return RunState{}, nil, fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
+	}
+	if state.RunID != runID {
+		return RunState{}, nil, &RunIDMismatchError{RunID: runID, Stored: state.RunID}
 	}
 	stored := hatua.WorkflowRef{ID: state.WorkflowID, Version: state.WorkflowVersion}
 	given := hatua.WorkflowRef{ID: def.ID, Version: def.Version}

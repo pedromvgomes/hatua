@@ -417,9 +417,10 @@ type RunInput struct {
 // as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
 // or an error matching ErrSessionLost, for StatusFailed — a lost Execution
 // Session fails the run even when it stopped the run by cancelling its
-// context; and for StatusCancelled an error that wraps ctx.Err(), checked
-// before each Step, after a Handler fails and throughout a `core.try`'s wait
-// between attempts.
+// context; and for StatusCancelled an error that wraps context.Cause(ctx),
+// which is ctx.Err() unless the caller cancelled with a cause, checked before
+// each Step, after a Handler fails and throughout a `core.try`'s wait between
+// attempts.
 //
 // Once Steps have started, the run also builds its Workflow Execution, the
 // record of the run, and returns it as Result.Execution. Its `run_id` is
@@ -429,7 +430,9 @@ type RunInput struct {
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
 // run that failed or was cancelled; a cancelled one names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
-// it. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
+// it, with a message naming that Step and whether the run was cancelled or its
+// deadline passed, never the context's cause, which the returned error still
+// wraps. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
 // and its `output` what it recorded under `steps.<id>`; each pass of a loop
 // records its body's own values in its iteration. With WithRecorder, the
 // Host's recorder receives a copy of the record at every change while the

@@ -1087,3 +1087,186 @@ func TestRecordListsOnlyTheCallWhenARunIsCancelledInsideABlock(t *testing.T) {
 		}
 	}
 }
+
+// hostCause is the text a Host cancels a run with. It may name anything the
+// Host knows, so none of it belongs in the record.
+const hostCause = "shutdown: lost connection to db.example.invalid:5432 as user svc-placeholder"
+
+// cancelCauseDefinition reaches a Host Step, and a `core.try` waiting to retry
+// one, inside a fork inside a loop, so a cancellation is recorded at every
+// depth the record nests.
+const cancelCauseDefinition = `
+id: wf_cancel_cause
+name: Cancel cause
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: loop
+    use: core.repeat
+    until: "{{true}}"
+    steps:
+      - id: split
+        use: core.fork
+        branches:
+          - when: "{{true}}"
+            steps:
+              - { id: lookup, use: crm.lookup, with: { name: Ada } }
+              - id: guard
+                use: core.try
+                with: { attempts: 2, backoff_ms: 3600000 }
+                steps:
+                  - { id: notify, use: mail.send, with: { to: Ada } }
+                handler:
+                  - { id: warn, use: mail.send, with: { to: ops } }
+          - steps:
+              - { id: other, use: mail.send, with: { to: nobody } }
+`
+
+// recordedErrors is every RunError in steps, at any depth, the iterations of
+// each loop included.
+func recordedErrors(steps []hatua.StepRun) []hatua.RunError {
+	var out []hatua.RunError
+	for _, step := range steps {
+		if step.Error != nil {
+			out = append(out, *step.Error)
+		}
+		for _, pass := range step.Iterations {
+			if pass.Error != nil {
+				out = append(out, *pass.Error)
+			}
+			out = append(out, recordedErrors(pass.Steps)...)
+		}
+	}
+	return out
+}
+
+// checkNoCauseRecorded fails the test when any of records names hostCause or
+// records a cancellation with anything but a fixed message, and when none of
+// them records the cancellation want.
+func checkNoCauseRecorded(t *testing.T, records []hatua.Execution, want string) {
+	t.Helper()
+	found := false
+	for i, x := range records {
+		data, err := yaml.Marshal(x)
+		if err != nil {
+			t.Fatalf("marshal: %v", err)
+		}
+		if strings.Contains(string(data), "db.example.invalid") {
+			t.Fatalf("record %d carries the cancel cause:\n%s", i, data)
+		}
+		for _, runErr := range recordedErrors(x.Steps) {
+			if runErr.Code == ErrorCodeCancelled && !strings.HasPrefix(runErr.Message, "the run") {
+				t.Fatalf("record %d error = %+v, want a fixed cancellation", i, runErr)
+			}
+			found = found || runErr.Message == want
+		}
+	}
+	if !found {
+		t.Fatalf("no record names %q", want)
+	}
+}
+
+func TestTheRecordOfACancelledRunCarriesNoneOfTheCancelCause(t *testing.T) {
+	cause := errors.New(hostCause)
+	for _, tc := range []struct {
+		name string
+		// lookup and send are the Handlers' work, given the run's cancel; arm
+		// makes the next record emitted cancel the run.
+		lookup func(ctx context.Context, cancel context.CancelCauseFunc) (map[string]any, error)
+		send   func(arm func()) (map[string]any, error)
+		want   string
+	}{
+		{
+			name: "while a step ran",
+			lookup: func(_ context.Context, cancel context.CancelCauseFunc) (map[string]any, error) {
+				cancel(cause)
+				return nil, errors.New("crm gave up")
+			},
+			want: `the run was cancelled while step "lookup" ran`,
+		},
+		{
+			name: "while a step ran, returning the cause",
+			lookup: func(ctx context.Context, cancel context.CancelCauseFunc) (map[string]any, error) {
+				cancel(cause)
+				return nil, fmt.Errorf("crm: %w", context.Cause(ctx))
+			},
+			want: `the run was cancelled while step "lookup" ran`,
+		},
+		{
+			name: "before a step",
+			lookup: func(_ context.Context, cancel context.CancelCauseFunc) (map[string]any, error) {
+				cancel(cause)
+				return map[string]any{"customer": "cust-Ada"}, nil
+			},
+			want: `the run was cancelled before step "guard"`,
+		},
+		{
+			name: "while a try waited to retry",
+			send: func(arm func()) (map[string]any, error) {
+				arm()
+				return nil, errors.New("mail is busy")
+			},
+			want: `the run was cancelled while step "guard" waited to retry`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(context.Background())
+			defer cancel(nil)
+			armed := false
+			handlers := standardHandlers(&recorder{})
+			if tc.lookup != nil {
+				handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+					return tc.lookup(ctx, cancel)
+				}
+			}
+			if tc.send != nil {
+				handlers["mail.send"] = func(context.Context, map[string]any) (map[string]any, error) {
+					return tc.send(func() { armed = true })
+				}
+			}
+			seen := &emissions{}
+			emit := func(x hatua.Execution) {
+				seen.emit(x)
+				if armed {
+					cancel(cause)
+				}
+			}
+			engine := recordEngine(t, handlers, WithRecorder(emit))
+
+			result, err := engine.Run(ctx, loadDefinition(t, cancelCauseDefinition), startInput())
+			if result.Status != StatusCancelled || !errors.Is(err, cause) || !strings.Contains(err.Error(), hostCause) {
+				t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
+			}
+			checkNoCauseRecorded(t, append(seen.got, result.Execution), tc.want)
+			loop := stepRun(t, result.Execution.Steps, "loop")
+			if len(loop.Iterations) != 1 {
+				t.Fatalf("loop = %s, want one pass", outline(result.Execution.Steps))
+			}
+			pass := loop.Iterations[0]
+			for what, runErr := range map[string]*hatua.RunError{
+				"loop": loop.Error, "its pass": pass.Error, "split": stepRun(t, pass.Steps, "split").Error,
+			} {
+				if runErr == nil || runErr.Code != ErrorCodeCancelled {
+					t.Errorf("record of %s = %+v, want code %s", what, runErr, ErrorCodeCancelled)
+				}
+			}
+		})
+	}
+}
+
+func TestTheRecordOfARunPastItsDeadlineCarriesNoneOfTheDeadlineCause(t *testing.T) {
+	cause := errors.New(hostCause)
+	ctx, cancel := context.WithDeadlineCause(context.Background(), time.Now().Add(-time.Second), cause)
+	defer cancel()
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, cause) {
+		t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
+	}
+	checkNoCauseRecorded(t, append(seen.got, result.Execution), `the run's deadline passed before step "lookup"`)
+}

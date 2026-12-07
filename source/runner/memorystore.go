@@ -165,6 +165,9 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	if err := m.guard(ctx); err != nil {
 		return err
 	}
+	if state.RunID != m.runID {
+		return fmt.Errorf("runner: commit of run %q: state names run %q", m.runID, state.RunID)
+	}
 	if state.Version != expectedVersion+1 {
 		return fmt.Errorf("runner: commit of run %q: state version %d is not expected version %d plus one",
 			m.runID, state.Version, expectedVersion)

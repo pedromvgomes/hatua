@@ -105,14 +105,24 @@ The decisions above left these open.
   catches it, the journal records the failure, the record names the error's own type, and the run's
   final commit is made. Matching `ErrSessionLost` anywhere in the chain would let one run's loss end
   another.
-- **Only the run's own session loss gets a fixed record message.** The loss is recorded with the
-  code `session_lost` and a fixed message, because the Workflow Execution is shown to whoever reads
-  run history, and a backend error may name a host, a user or a query. Every other error a handler
-  returns reaches the record as the handler returned it, text included, and that covers a
-  `SaveCheckpoint` or `LoadCheckpoint` failure the session did not report as lost: the runner hands
-  it to the handler unchanged. The error the run returns wraps the Store's error in either case, so
-  it reaches logs. A **Store** therefore keeps sensitive detail out of every error it returns, not
-  only those of `Commit`, `Renew` and `Load`.
+- **Only the run's own session loss and a cancellation get fixed record messages.** The Workflow
+  Execution is shown to whoever reads run history. The loss is recorded with the code
+  `session_lost` and a fixed message, because a backend error may name a host, a user or a query. A
+  cancellation is recorded with the code `cancelled` and a message naming only the step the run
+  stopped at and whether it was cancelled or its deadline passed, read from `ctx.Err()`. The
+  context's cause never reaches the record: `context.WithCancelCause` and
+  `context.WithTimeoutCause` take any error, so a cause carries whatever the **Host** cancelled
+  with. Every other error a handler returns reaches the record as the handler returned it, text
+  included, and that covers a `SaveCheckpoint` or `LoadCheckpoint` failure the session did not
+  report as lost: the runner hands it to the handler unchanged. The error the run returns wraps the
+  Store's error and the context's cause, so both reach logs. A **Store** therefore keeps sensitive
+  detail out of every error it returns, not only those of `Commit`, `Renew` and `Load`.
+- **Resume refuses a Run State naming another run.** The run id is what every idempotency key a
+  resumed run hands its handlers is built from, so a **Store** that returned another run's Run
+  State would have this run send that run's keys, and a provider deduplicating by key could answer
+  with that run's results. `Resume` checks the loaded Run State's run id against the one it was
+  given, before anything else in it, and refuses a mismatch with `*RunIDMismatchError`.
+  `MemoryStore` refuses a `Commit` whose Run State names a run other than its session's.
 - **The engine refuses an id holding a path separator.** A path is unique only while no step,
   **Block** or trigger id holds `.`, `/` or `#`. The SDK's loader holds every id to an identifier,
   but a definition built in Go reaches the engine without passing through it, so `Run` and `Resume`

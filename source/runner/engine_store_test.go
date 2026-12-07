@@ -662,6 +662,13 @@ func TestNewEngineRefusesASessionTTLBelowOne(t *testing.T) {
 	}
 }
 
+// ownLoss reports whether err carries the loss of runID's own Session: the
+// runLoss its persister raised, marked with runID's owner.
+func ownLoss(err error, runID string) bool {
+	var loss *runLoss
+	return errors.As(err, &loss) && loss.owner.runID == runID
+}
+
 // refuseLast makes store refuse every Commit from the one numbered after
 // accepted, so a run whose earlier commits are accepted has its final one
 // refused.
@@ -690,7 +697,7 @@ func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
 	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want a *SessionLostError", err)
 	}
-	if code := errorCode(err); code != ErrorCodeSessionLost {
+	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
 		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
 	}
 	var stepErr *StepError
@@ -721,7 +728,7 @@ func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T)
 	if !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want one matching ErrSessionLost", err)
 	}
-	if code := errorCode(err); code != ErrorCodeSessionLost {
+	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
 		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
 	}
 	if !errors.Is(err, context.Canceled) {

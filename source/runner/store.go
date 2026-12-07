@@ -60,7 +60,10 @@ type Store interface {
 // as long as the backend stalls.
 type Session interface {
 	// Load returns the run's Run State as its last Commit stored it. It fails
-	// with ErrNoRunState when the run has never committed.
+	// with ErrNoRunState when the run has never committed. The Run State's
+	// RunID is the run this Session was started on: a resume refuses one naming
+	// any other with a *RunIDMismatchError, because the run id is what every
+	// idempotency key the resumed run hands a Handler is built from.
 	//
 	// The returned Run State shares nothing with the Store: changing it
 	// changes nothing stored.
@@ -79,7 +82,8 @@ type Session interface {
 	// State exists when NoRunStateVersion is expected; that compare-and-set
 	// is the guarantee no stale worker overwrites a newer one. It fails with
 	// ErrSessionLost when this Session no longer holds the run. A state whose
-	// Version is not expectedVersion+1 is refused with an error.
+	// Version is not expectedVersion+1, or whose RunID is not the run this
+	// Session was started on, is refused with an error.
 	//
 	// The Store keeps a copy of state and entries: a caller may change either
 	// once Commit returns without changing what was stored. A transactional

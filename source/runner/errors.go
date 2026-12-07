@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -149,6 +150,25 @@ func (e *VersionMismatchError) Error() string {
 		e.RunID, e.Stored.ID, e.Stored.Version, e.Given.ID, e.Given.Version)
 }
 
+// RunIDMismatchError reports a resume whose Session loaded a Run State naming
+// another run: the Store returned the record of Stored for a Session started on
+// RunID. Nothing of the run is executed against it, because every idempotency
+// key a resumed run hands its Handlers is built from the run id, and one built
+// from another run's would let a provider deduplicating by key return that
+// run's results. It matches ErrRunIDMismatch with errors.Is.
+type RunIDMismatchError struct {
+	RunID  string
+	Stored string
+}
+
+// Error names both runs.
+func (e *RunIDMismatchError) Error() string {
+	return fmt.Sprintf("runner: resume run %q: the store returned the run state of run %q", e.RunID, e.Stored)
+}
+
+// Unwrap exposes ErrRunIDMismatch.
+func (e *RunIDMismatchError) Unwrap() error { return ErrRunIDMismatch }
+
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
 // handler can branch on; any other error's type is "error".
@@ -191,12 +211,31 @@ func isCatchable(err error) bool {
 // cancelError is a run stopped because its context was cancelled or its
 // deadline passed. It is uncatchable, and the run that returns it is
 // StatusCancelled. Engine.Run returns the error it carries, not the wrapper.
+//
+// err carries the context's cause, which is whatever the Host cancelled the
+// context with — context.WithCancelCause and context.WithTimeoutCause take any
+// error, text included. recorded is what the run's record says instead, built
+// by newCancelError from where the run stopped and the context's own error, so
+// the cause's text reaches the Go error chain and never the record.
 type cancelError struct {
-	err error
+	err      error
+	recorded string
 }
 
 func (e *cancelError) Error() string { return e.err.Error() }
 func (e *cancelError) Unwrap() error { return e.err }
+
+// newCancelError is the *cancelError of a run whose context ctx is done,
+// stopped where at says — `before step "x"` — carrying err. Its recorded
+// message says whether the run was cancelled or its deadline passed, read from
+// ctx.Err(), never from the context's cause.
+func newCancelError(ctx context.Context, at string, err error) *cancelError {
+	reason := "the run was cancelled"
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = "the run's deadline passed"
+	}
+	return &cancelError{err: err, recorded: reason + " " + at}
+}
 
 // RepeatCeilingError reports a `core.repeat` whose `until` still did not hold
 // after Ceiling passes of its body, the most one entry into the loop may run.

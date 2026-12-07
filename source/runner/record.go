@@ -387,27 +387,26 @@ func (f *frame) runs() []hatua.StepRun {
 }
 
 // outcome is the status a Step or a pass ends with, and the error it records:
-// succeeded with none when err is nil, failed with err otherwise. lost reports
-// that err is the run's own lost Session, which is recorded with
-// sessionLostMessage rather than err's text: that text carries the Store's
-// error, and the record reaches whoever reads the run's history.
+// succeeded with none when err is nil, failed with err otherwise. The record
+// reaches whoever reads the run's history, so two failures are recorded with a
+// fixed message rather than err's text. lost reports that err is the run's own
+// lost Session, recorded with sessionLostMessage: its text carries the Store's
+// error. A cancelled run is recorded with the message its *cancelError built:
+// its text carries the context's cause, which is whatever the Host cancelled
+// it with.
 func outcome(err error, lost bool) (hatua.StepStatus, *hatua.RunError) {
 	if err == nil {
 		return hatua.StepSucceeded, nil
 	}
-	if lost {
-		return hatua.StepFailed, &hatua.RunError{Message: sessionLostMessage, Code: ErrorCodeSessionLost}
+	message := err.Error()
+	var cancelled *cancelError
+	switch {
+	case lost:
+		message = sessionLostMessage
+	case errors.As(err, &cancelled):
+		message = cancelled.recorded
 	}
-	return hatua.StepFailed, &hatua.RunError{Message: err.Error(), Code: recordedCode(err, false)}
-}
-
-// errorCode is the code the run that returned err records it with: any
-// runLoss in err's chain is that run's own lost Session. A run recording an
-// error raised inside it asks its persister instead, because a Handler may
-// return another run's loss (see runLoss).
-func errorCode(err error) string {
-	var loss *runLoss
-	return recordedCode(err, errors.As(err, &loss))
+	return hatua.StepFailed, &hatua.RunError{Message: message, Code: recordedCode(err, lost)}
 }
 
 // recordedCode is the code the record gives err: ErrorCodeSessionLost when

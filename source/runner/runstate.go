@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"maps"
 	"strconv"
 	"strings"
 	"time"
@@ -196,8 +197,8 @@ func (s RunState) clone() RunState {
 			out.Outputs[path] = copyMap(output)
 		}
 	}
-	out.Forks = copyValue(s.Forks).(map[Path]int)
-	out.Attempts = copyValue(s.Attempts).(map[Path]int)
+	out.Forks = maps.Clone(s.Forks)
+	out.Attempts = maps.Clone(s.Attempts)
 	if s.Loops != nil {
 		out.Loops = make(map[Path]LoopState, len(s.Loops))
 		for path, loop := range s.Loops {

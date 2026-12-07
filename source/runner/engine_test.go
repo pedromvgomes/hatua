@@ -833,6 +833,49 @@ steps:
 	}
 }
 
+// A repeat's `until` is checked as a Step field is, so no Host function is
+// reachable from it: every call it can make is a core function, which reads
+// only the Scope, and so it holds the same way when a resumed run evaluates it
+// again over the committed state.
+func TestEngineRefusesAHostFunctionCalledFromARepeatsUntil(t *testing.T) {
+	var got map[string]any
+	engine := greetEngine(t, &got)
+	def := loadDefinition(t, `
+id: wf_host_until
+name: Host function in until
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: loop
+    use: core.repeat
+    until: '{{ crm.greet(triggers.start.name) == "Hello, Ada" }}'
+    steps:
+      - id: shape
+        use: data.shape
+        with:
+          label: Ada
+`)
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidDefinitionError", err)
+	}
+	found := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
+		return d.Code == hatua.DefinitionCode(expressions.CodeExprUnknownReference) &&
+			d.StepID == "loop" && d.FieldKey == "until"
+	})
+	if !found {
+		t.Fatalf("diagnostics = %+v, want EXPR_UNKNOWN_REFERENCE on loop.until", invalid.Diagnostics)
+	}
+	if got != nil {
+		t.Fatalf("data.shape ran with %#v, want no Handler called", got)
+	}
+}
+
 func TestNewEngineRefusesAHostFunctionShadowingACoreOne(t *testing.T) {
 	host := expressions.Registry{"text.upper": expressions.CoreFunctions()["text.upper"]}
 	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(host)); err == nil {

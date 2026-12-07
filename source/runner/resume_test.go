@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	hatua "hatua.dev/go"
 )
@@ -540,6 +541,30 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		}
 	})
 
+	t.Run("another run's state", func(t *testing.T) {
+		inner := NewMemoryStore()
+		storeRunState(t, inner, RunState{
+			RunID: "run_2", WorkflowID: "wf_flow", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+		})
+		rec := &recorder{}
+		engine, _ := storeEngine(t, standardHandlers(rec), misKeyedStore{Store: inner, run: "run_2"})
+		result, err := engine.Resume(context.Background(), def, "run_1")
+		var mismatch *RunIDMismatchError
+		if !errors.As(err, &mismatch) || !errors.Is(err, ErrRunIDMismatch) || !reflect.DeepEqual(result, Result{}) {
+			t.Fatalf("Resume = %+v, %v; want the zero Result and a *RunIDMismatchError", result, err)
+		}
+		if want := (RunIDMismatchError{RunID: "run_1", Stored: "run_2"}); *mismatch != want {
+			t.Errorf("mismatch = %+v, want %+v", *mismatch, want)
+		}
+		if msg := err.Error(); !strings.Contains(msg, `"run_1"`) || !strings.Contains(msg, `"run_2"`) {
+			t.Errorf("Error() = %q, want it to name both runs", msg)
+		}
+		if got := rec.verbs(); len(got) != 0 {
+			t.Errorf("handlers called = %v, want none", got)
+		}
+		loadStored(t, inner, "run_2")
+	})
+
 	t.Run("an invalid definition", func(t *testing.T) {
 		h := newResumeHarness("notify")
 		engine, store := interrupt(t, h, def)
@@ -742,6 +767,17 @@ steps:
     use: mail.send
     with: { to: after }
 `
+
+// misKeyedStore starts every Session on run, whichever run it is asked for,
+// as a Store reading the wrong row would.
+type misKeyedStore struct {
+	Store
+	run string
+}
+
+func (s misKeyedStore) StartSession(ctx context.Context, _ string, ttl time.Duration) (Session, error) {
+	return s.Store.StartSession(ctx, s.run, ttl)
+}
 
 // storeRunState commits state as the Run State of state.RunID in store, as a
 // worker that stopped after its first commit leaves it.

@@ -62,7 +62,8 @@ type boardRun struct {
 // The context is checked before each Step: a run cancelled between Steps
 // stops with a *cancelError naming the Step it did not start, which the record
 // marks failed with it. The error wraps the context's cause, so a run whose
-// context its lost Session cancelled carries that loss.
+// context its lost Session cancelled carries that loss; the record names only
+// the Step and whether the run was cancelled or its deadline passed.
 func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (flow, error) {
 	return b.stepsAt(ctx, scope, list, b.at)
 }
@@ -72,7 +73,8 @@ func (b *boardRun) steps(ctx context.Context, scope *Scope, list []hatua.Step) (
 func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step, parent Path) (flow, error) {
 	for _, step := range list {
 		if ctx.Err() != nil {
-			err := &cancelError{err: fmt.Errorf("runner: run cancelled before step %q: %w", hatua.StepKey(b.board, step.ID), context.Cause(ctx))}
+			at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
+			err := newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 			b.record.cancelBefore(step, err)
 			return flowNext, err
 		}
@@ -363,11 +365,12 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 	if err != nil {
 		stepErr := b.fail(step, err)
 		if ctx.Err() != nil {
+			at := fmt.Sprintf("while step %q ran", hatua.StepKey(b.board, step.ID))
 			cause := context.Cause(ctx)
 			if errors.Is(err, cause) {
-				return &cancelError{err: fmt.Errorf("runner: run cancelled: %w", stepErr)}
+				return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w", stepErr))
 			}
-			return &cancelError{err: fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr)}
+			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr))
 		}
 		return stepErr
 	}
@@ -653,7 +656,8 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 	case <-ctx.Done():
 	}
 	if ctx.Err() != nil {
-		return &cancelError{err: fmt.Errorf("runner: run cancelled while step %q waited to retry: %w", step.ID, context.Cause(ctx))}
+		at := fmt.Sprintf("while step %q waited to retry", step.ID)
+		return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 	}
 	return nil
 }

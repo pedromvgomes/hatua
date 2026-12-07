@@ -155,7 +155,9 @@ func TestMemoryStoreCommitVersionConflict(t *testing.T) {
 	}
 	// A state expected to exist where none does.
 	other := startSession(t, store, "run-2")
-	if err := other.Commit(ctx, 0, testState(1), nil); !errors.Is(err, ErrVersionConflict) {
+	absent := testState(1)
+	absent.RunID = "run-2"
+	if err := other.Commit(ctx, 0, absent, nil); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("update of absent state = %v, want ErrVersionConflict", err)
 	}
 }
@@ -439,6 +441,22 @@ func TestMemoryStoreASessionThatWritesNothingLeavesNothingBehind(t *testing.T) {
 	}
 }
 
+func TestMemoryStoreCommitRefusesAStateNamingAnotherRun(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStore()
+	session := startSession(t, store, "run-2")
+	err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("a")})
+	if err == nil || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Commit of run-1's state = %v, want a plain refusal", err)
+	}
+	if _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Load after refused commit = %v, want ErrNoRunState", err)
+	}
+	if runs, _ := storedRuns(store); runs != 0 || journalOf(store, "run-2") != nil {
+		t.Fatalf("%d runs stored after a refused commit, want nothing written", runs)
+	}
+}
+
 func TestMemoryStoreCreatesARunOnItsFirstWrite(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
@@ -450,7 +468,9 @@ func TestMemoryStoreCreatesARunOnItsFirstWrite(t *testing.T) {
 		t.Fatalf("Load after only a Checkpoint = %v, want ErrNoRunState", err)
 	}
 	committed := startSession(t, store, "run-2")
-	if err := committed.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+	created := testState(0)
+	created.RunID = "run-2"
+	if err := committed.Commit(ctx, NoRunStateVersion, created, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if runs, _ := storedRuns(store); runs != 2 {
