@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -435,7 +436,9 @@ type RunInput struct {
 // run proceeds.
 //
 // With a Store, the run holds an Execution Session for its whole length,
-// renewed about every third of its ttl, and closed when the run ends. It
+// renewed about every third of its ttl, and closed when the run ends — a
+// Handler's panic included, which Run lets through once it has stopped the
+// renewal and closed the Session, making no final commit. It
 // creates the run's Run State at Version 0, holding the Trigger, the Run
 // Context, the run's instant and the seeded variables, and commits it again,
 // one Version higher each time, at every commit point: a Step's success, a
@@ -499,22 +502,24 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := newPersister(e, def, in, now, scope, cancel)
-	var stopKeepalive func()
+	var release func()
 	if e.store != nil {
-		stopKeepalive, err = e.openSession(ctx, persist)
+		stopKeepalive, err := e.openSession(ctx, persist)
 		if err != nil {
 			return Result{}, err
 		}
+		release = releaseSession(ctx, persist.session, stopKeepalive)
+		defer release()
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, stopKeepalive)
+	return e.walk(ctx, def, in, handlers, scope, persist, release)
 }
 
 // walk runs def's root Board against scope, persisting through persist, and
-// ends the run: its final commit, the keepalive stopped with stopKeepalive and
-// the Session closed when persist holds one, and the Result built. in names
-// the run in its record. Run and Resume both end here, so a resumed run
-// finishes exactly as a fresh one does.
-func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, stopKeepalive func()) (Result, error) {
+// ends the run: its final commit, then the Session let go with release when
+// persist holds one, and the Result built. in names the run in its record. Run
+// and Resume both end here, so a resumed run finishes exactly as a fresh one
+// does.
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
 	rec := newRecord(e, def, in, persist.ownsLoss)
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
@@ -547,11 +552,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 				result.Status, err = StatusFailed, errors.Join(commitErr, err)
 			}
 		}
-		stopKeepalive()
-		// Closing hands the run on at once; a Close that fails leaves the
-		// Session to lapse at the end of its ttl, which ends the hold all the
-		// same.
-		_ = persist.session.Close(context.WithoutCancel(ctx))
+		release()
 	}
 	switch {
 	case err == nil:
@@ -582,6 +583,23 @@ func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), er
 		return nil, fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
 	}
 	return keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = p.lose(err) }), nil
+}
+
+// releaseSession is the release of session, which stop's keepalive renews: it
+// stops the keepalive, then closes session on a context ctx's cancellation
+// does not reach. It acts on its first call only, so a run defers it as soon
+// as its Session is open and also calls it once its final commit is made.
+// Without the deferred call, a Handler's panic that the Host recovers leaves
+// the keepalive renewing the Session for as long as the process lives, and
+// every later Resume of the run is refused as held.
+//
+// Closing hands the run on at once; a Close that fails leaves the Session to
+// lapse at the end of its ttl, which ends the hold all the same.
+func releaseSession(ctx context.Context, session Session, stop func()) func() {
+	return sync.OnceFunc(func() {
+		stop()
+		_ = session.Close(context.WithoutCancel(ctx))
+	})
 }
 
 // keepAlive renews session on a ticker of ttl/3 from clock until stop is

@@ -59,7 +59,9 @@ func withRunCheckpointScope(ctx context.Context, session Session, path Path, los
 // Step's path. A context without a Store finds none. A stored Checkpoint that
 // does not decode into T fails with an error and reports found == false. A
 // Session that refuses the read as lost ends the run, as it does for
-// SaveCheckpoint.
+// SaveCheckpoint. Any other error the Session returns reaches the Handler as
+// the Session returned it, and so does its text: a Handler that returns it
+// fails its Step with it, and the Workflow Execution records that text.
 func LoadCheckpoint[T any](ctx context.Context) (T, bool, error) {
 	var zero T
 	scope, ok := ctx.Value(checkpointKey{}).(checkpointScope)
@@ -89,8 +91,10 @@ func LoadCheckpoint[T any](ctx context.Context) (T, bool, error) {
 // error when the Store refuses the write, and with the encoder's error when v
 // has no JSON form. A Session that refuses it as lost ends the run, and the
 // error, matching ErrSessionLost, is the run's own loss: returned from the
-// Handler, it fails the Step uncaught. Nothing encrypts v: it is stored as
-// given.
+// Handler, it fails the Step uncaught, and the Workflow Execution records it
+// with a fixed message. Any other Session error is returned as the Session
+// returned it, so a Handler that returns it puts its text in the Workflow
+// Execution. Nothing encrypts v: it is stored as given.
 func SaveCheckpoint[T any](ctx context.Context, v T) error {
 	scope, ok := ctx.Value(checkpointKey{}).(checkpointScope)
 	if !ok {

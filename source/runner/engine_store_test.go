@@ -1261,3 +1261,77 @@ func TestACheckpointCallRefusedAsLostEndsTheRun(t *testing.T) {
 		})
 	}
 }
+
+// recovered runs run and returns what it panicked with, nil when it returned.
+func recovered(run func()) (value any) {
+	defer func() { value = recover() }()
+	run()
+	return nil
+}
+
+// checkKeepaliveStopped fails the test unless the keepalive ticking on ticker
+// has stopped its ticker and receives no tick.
+func checkKeepaliveStopped(t *testing.T, ticker *manualTicker) {
+	t.Helper()
+	if !ticker.stopped.Load() {
+		t.Error("the keepalive's ticker was not stopped")
+	}
+	// The tick channel is unbuffered, so a send succeeds only if a keepalive
+	// is still receiving on it.
+	select {
+	case ticker.ticks <- time.Time{}:
+		t.Error("the keepalive still receives ticks after the panic")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	for name, start := range map[string]func(t *testing.T, engine *Engine, fail *atomic.Bool) func(){
+		"Run": func(t *testing.T, engine *Engine, _ *atomic.Bool) func() {
+			return func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+		},
+		"Resume": func(t *testing.T, engine *Engine, fail *atomic.Bool) func() {
+			fail.Store(true)
+			if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+				t.Fatal("Run with a failing lookup succeeded")
+			}
+			fail.Store(false)
+			return func() { _, _ = engine.Resume(context.Background(), def, "run_1") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fail, panics atomic.Bool
+			handlers := standardHandlers(&recorder{})
+			lookup := handlers["crm.lookup"]
+			handlers["crm.lookup"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+				if fail.Load() {
+					return nil, errors.New("crm is down")
+				}
+				if panics.Load() {
+					panic("the handler broke")
+				}
+				return lookup(ctx, fields)
+			}
+			store, _ := newTestStore()
+			engine, clock := storeEngine(t, handlers, store)
+
+			run := start(t, engine, &fail)
+			panics.Store(true)
+			if got := recovered(run); got != "the handler broke" {
+				t.Fatalf("%s panicked with %v, want the Handler's panic", name, got)
+			}
+			panics.Store(false)
+
+			clock.mu.Lock()
+			last := clock.tickers[len(clock.tickers)-1]
+			clock.mu.Unlock()
+			checkKeepaliveStopped(t, last)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
+			}
+		})
+	}
+}

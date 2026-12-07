@@ -104,11 +104,14 @@ The decisions above left these open.
   catches it, the journal records the failure, the record names the error's own type, and the run's
   final commit is made. Matching `ErrSessionLost` anywhere in the chain would let one run's loss end
   another.
-- **The record never carries a Store's error text.** A lost session is recorded with the code
-  `session_lost` and a fixed message, because the Workflow Execution is shown to whoever reads run
-  history, and a backend error may name a host, a user or a query. The error the run returns still
-  wraps the Store's error, so it reaches logs: a **Store** keeps sensitive detail out of the errors
-  its `Commit`, `Renew` and `Load` return.
+- **Only the run's own session loss gets a fixed record message.** The loss is recorded with the
+  code `session_lost` and a fixed message, because the Workflow Execution is shown to whoever reads
+  run history, and a backend error may name a host, a user or a query. Every other error a handler
+  returns reaches the record as the handler returned it, text included, and that covers a
+  `SaveCheckpoint` or `LoadCheckpoint` failure the session did not report as lost: the runner hands
+  it to the handler unchanged. The error the run returns wraps the Store's error in either case, so
+  it reaches logs. A **Store** therefore keeps sensitive detail out of every error it returns, not
+  only those of `Commit`, `Renew` and `Load`.
 - **The engine refuses an id holding a path separator.** A path is unique only while no step,
   **Block** or trigger id holds `.`, `/` or `#`. The SDK's loader holds every id to an identifier,
   but a definition built in Go reaches the engine without passing through it, so `Run` and `Resume`
@@ -140,6 +143,11 @@ The decisions above left these open.
   would return "continue" where one stops the run or the **Block** call.
 - **A resumed `core.repeat` already at or above the ceiling fails immediately** with the ceiling
   error, rather than running one more pass.
+- **A handler's panic releases the session as it unwinds.** The engine recovers nothing: the panic
+  reaches the **Host** as it was raised. On its way out the keepalive is stopped and the session
+  closed, so a **Host** that recovers can resume the run at once instead of finding it held by a
+  session renewed for as long as the process lives. No final commit is made, so the run resumes
+  from its last one.
 - **A Step's Checkpoint is deleted by the commit that records its success** and kept when it fails
   or is interrupted, so the next attempt loads it.
 
@@ -176,6 +184,12 @@ The decisions above left these open.
   whole prefix on each commit. The port treats the Run State as opaque, so a **Store** implementer
   who needs less is free to store it by pieces, writing only what changed since the version it
   holds, without the engine knowing. A run without a **Store** snapshots and copies nothing.
+- **A `core.try` around a long loop grows every commit with the loop's passes.** A retry runs the
+  try's body again from pass 0 and numbers each attempt one higher than the last at that path, so
+  the attempt number of every Step in every finished pass stays in the Run State until the try's
+  body ends, one entry per pass per Step. Each commit inside that body carries them all, so its size
+  grows with the passes run. Nothing bounds this short of the try ending; a **Store** that keeps the
+  Run State in pieces writes only the entries a commit added.
 - **`MemoryStore` keeps every run until it is forgotten.** It creates a run's data on its first
   write and holds it, journal included, until `Forget` removes it, so it is meant for tests and
   short-lived single-process **Hosts**.

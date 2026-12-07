@@ -53,6 +53,9 @@ type Scope struct {
 type variables struct {
 	mu     sync.RWMutex
 	values map[string]any
+	// writes counts the calls of set, so a reader that kept a snapshot can
+	// tell whether it is still current without copying the values again.
+	writes uint64
 }
 
 // set writes one variable.
@@ -63,6 +66,7 @@ func (v *variables) set(key string, value any) {
 		v.values = make(map[string]any)
 	}
 	v.values[key] = expressions.Normalize(value)
+	v.writes++
 }
 
 // snapshot copies the variables' top-level map, or returns nil when none is
@@ -71,6 +75,21 @@ func (v *variables) snapshot() map[string]any {
 	v.mu.RLock()
 	defer v.mu.RUnlock()
 	return maps.Clone(v.values)
+}
+
+// written is the number of writes the variables have taken.
+func (v *variables) written() uint64 {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return v.writes
+}
+
+// snapshotAt is snapshot together with the number of writes it reflects,
+// both read under one lock, so no write falls between them.
+func (v *variables) snapshotAt() (map[string]any, uint64) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return maps.Clone(v.values), v.writes
 }
 
 // NewScope returns an empty Scope whose expressions can call Hatua's core

@@ -53,11 +53,8 @@ func (p Path) pass(n int) Path {
 // parent is the Path p was made beneath by child or pass: p without its last
 // "." segment or "#" pass, and the empty Path for a Step on the root Board.
 func (p Path) parent() Path {
-	i := strings.LastIndexAny(string(p), ".#")
-	if i < 0 {
-		return ""
-	}
-	return p[:i]
+	// LastIndexAny is -1 for a Path with no separator, whose parent is "".
+	return p[:max(strings.LastIndexAny(string(p), ".#"), 0)]
 }
 
 // RunState is what the engine persists of one run through a Session, so a
@@ -299,6 +296,11 @@ type persister struct {
 	// call's in progress, by the call's Path; every commit reads them.
 	rootVars  *variables
 	frameVars map[Path]*variables
+	// snapped is the number of writes each live variables had taken when its
+	// snapshot now in the Run State was made. A commit copies only the
+	// variables written since, so the frames of Block calls the walk is not
+	// inside cost nothing per commit.
+	snapped map[*variables]uint64
 	// bodies is the Path of each `core.try` whose body is running, outermost
 	// first. Only a try's retry runs a Path again, so the attempt numbers
 	// beneath one stay until its body is done with.
@@ -495,14 +497,39 @@ func (p *persister) ownsLoss(err error) bool {
 	return p != nil && err != nil && errors.Is(err, &runLoss{owner: p.owner})
 }
 
-// refreshVars reads the live variables into the Run State.
+// refreshVars reads the live variables into the Run State, copying only those
+// written since their snapshot in it was made.
 func (p *persister) refreshVars() {
-	p.state.Vars = p.rootVars.snapshot()
-	for path, vars := range p.frameVars {
-		frame := p.state.Frames[path]
-		frame.Vars = vars.snapshot()
-		p.state.Frames[path] = frame
+	if vars, changed := p.snapshotIfWritten(p.rootVars); changed {
+		p.state.Vars = vars
 	}
+	for path, live := range p.frameVars {
+		if vars, changed := p.snapshotIfWritten(live); changed {
+			frame := p.state.Frames[path]
+			frame.Vars = vars
+			p.state.Frames[path] = frame
+		}
+	}
+}
+
+// snapshotIfWritten is a snapshot of vars, and true, unless the Run State
+// already holds one taken at the number of writes vars has now.
+func (p *persister) snapshotIfWritten(vars *variables) (map[string]any, bool) {
+	if seen, ok := p.snapped[vars]; ok && seen == vars.written() {
+		return nil, false
+	}
+	snapshot, writes := vars.snapshotAt()
+	if p.snapped == nil {
+		p.snapped = map[*variables]uint64{}
+	}
+	p.snapped[vars] = writes
+	return snapshot, true
+}
+
+// dropFrameVars forgets the live variables of the Block call at path.
+func (p *persister) dropFrameVars(path Path) {
+	delete(p.snapped, p.frameVars[path])
+	delete(p.frameVars, path)
 }
 
 // start notes that the Step at path starts now.
@@ -536,7 +563,7 @@ func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any)
 		delete(p.state.Loops, path)
 		delete(p.state.Tries, path)
 		delete(p.state.Frames, path)
-		delete(p.frameVars, path)
+		p.dropFrameVars(path)
 	}
 	if p.session != nil {
 		p.pending = append(p.pending, p.entry(step, path, hatua.StepSucceeded, output))
@@ -714,6 +741,8 @@ func (p *persister) enterFrame(path Path, block string, params map[string]any, v
 	}
 	p.state.Frames[path] = Frame{Block: block, Params: copyMap(normalizeMap(params))}
 	p.frameVars[path] = vars
+	// The Frame holds no snapshot of vars yet, whatever vars has taken.
+	delete(p.snapped, vars)
 	p.track(path)
 }
 
@@ -758,7 +787,7 @@ func (p *persister) dropBeneath(path Path, attempts bool) (kept bool) {
 	delete(p.state.Loops, path)
 	delete(p.state.Tries, path)
 	delete(p.state.Frames, path)
-	delete(p.frameVars, path)
+	p.dropFrameVars(path)
 	if attempts {
 		delete(p.state.Attempts, path)
 	}

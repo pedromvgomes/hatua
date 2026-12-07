@@ -9,6 +9,7 @@ import (
 	"slices"
 	"testing"
 	"time"
+	"unsafe"
 
 	hatua "hatua.dev/go"
 )
@@ -324,5 +325,125 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	}
 	if p.ownsLoss(errors.New("x")) {
 		t.Error("ownsLoss claimed an error")
+	}
+}
+
+// mapIdentity is the address of m's storage: two snapshots share one only
+// when they are the same copy.
+func mapIdentity(m map[string]any) unsafe.Pointer {
+	return reflect.ValueOf(m).UnsafePointer()
+}
+
+func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T) {
+	root, outer, inner := &variables{}, &variables{}, &variables{}
+	root.set("r", 1)
+	outer.set("o", 1)
+	inner.set("i", 1)
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p.enterFrame("outer", "greet", nil, outer)
+	p.enterFrame("outer.greet/inner", "greet", nil, inner)
+	p.refreshVars()
+	rootSnap, outerSnap := mapIdentity(p.state.Vars), mapIdentity(p.state.Frames["outer"].Vars)
+	innerSnap := mapIdentity(p.state.Frames["outer.greet/inner"].Vars)
+
+	inner.set("i", 2)
+	p.refreshVars()
+	if mapIdentity(p.state.Vars) != rootSnap {
+		t.Error("the root Board's unwritten variables were copied again")
+	}
+	if mapIdentity(p.state.Frames["outer"].Vars) != outerSnap {
+		t.Error("the enclosing Block call's unwritten variables were copied again")
+	}
+	got := p.state.Frames["outer.greet/inner"].Vars
+	if mapIdentity(got) == innerSnap || !reflect.DeepEqual(got, map[string]any{"i": float64(2)}) {
+		t.Errorf("the written Block call's variables = %v, want a fresh copy holding i = 2", got)
+	}
+
+	// Entering a Block call anew empties its Frame, so its variables are
+	// copied at the next commit even though they took no write since.
+	p.enterFrame("outer", "greet", nil, outer)
+	p.refreshVars()
+	if got := p.state.Frames["outer"].Vars; !reflect.DeepEqual(got, map[string]any{"o": float64(1)}) {
+		t.Errorf("a re-entered Block call's variables = %v, want o = 1", got)
+	}
+
+	p.succeeded(hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
+	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the call succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
+	}
+	p.enterFrame("again", "greet", nil, outer)
+	p.refreshVars()
+	p.prune("", true)
+	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the call was pruned: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
+	}
+}
+
+func TestParentIsThePathAStepOrPassWasMadeBeneath(t *testing.T) {
+	for path, want := range map[Path]Path{
+		"fetch":                   "",
+		"loop#2":                  "loop",
+		"loop#2.lookup":           "loop#2",
+		"enrich.enrich_block/get": "enrich",
+		"":                        "",
+	} {
+		if got := path.parent(); got != want {
+			t.Errorf("%q.parent() = %q, want %q", path, got, want)
+		}
+	}
+}
+
+// index is a copy of p's index of Paths by parent.
+func index(p *persister) map[Path][]Path {
+	out := map[Path][]Path{}
+	for parent, children := range p.children {
+		out[parent] = slices.Sorted(maps.Keys(children))
+	}
+	return out
+}
+
+func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
+	ctx := context.Background()
+	for name, enter := range map[string]func(p *persister, path Path){
+		"a fork's Branch":        func(p *persister, path Path) { p.forked(path, 0) },
+		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
+		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, path, 1) },
+		"a try's handling":       func(p *persister, path Path) { p.handling(path, map[string]any{"message": "x"}) },
+		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+			enter(p, "outer#0.inner")
+			p.prune("outer", true)
+			checkHeld(t, p.state, nil, nil)
+			if len(p.frameVars) != 0 {
+				t.Errorf("live Block call variables = %v, want none", p.frameVars)
+			}
+			// outer itself stays indexed under the root: prune drops what lies
+			// beneath a Path, never the Path.
+			if got, want := index(p), map[Path][]Path{"": {"outer"}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("index = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestPruneLeavesIndexedExactlyThePathsHoldingTheAttemptNumbersItKeeps(t *testing.T) {
+	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p.state.Attempts = map[Path]int{"t.a": 1, "t.a.x": 1}
+	p.state.Outputs = map[Path]map[string]any{"t.a.y": nil, "t.a.y.z": nil, "t.b": nil}
+	for _, path := range []Path{"t.a", "t.a.x", "t.a.y", "t.a.y.z", "t.b"} {
+		p.track(path)
+	}
+	p.prune("t", false)
+	if got := slices.Sorted(maps.Keys(p.state.Outputs)); len(got) != 0 {
+		t.Errorf("outputs = %v, want none", got)
+	}
+	if got, want := slices.Sorted(maps.Keys(p.state.Attempts)), []Path{"t.a", "t.a.x"}; !slices.Equal(got, want) {
+		t.Errorf("attempts = %v, want %v", got, want)
+	}
+	want := map[Path][]Path{"": {"t"}, "t": {"t.a"}, "t.a": {"t.a.x"}}
+	if got := index(p); !reflect.DeepEqual(got, want) {
+		t.Errorf("index = %v, want %v", got, want)
 	}
 }
