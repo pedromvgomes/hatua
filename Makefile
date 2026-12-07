@@ -36,6 +36,14 @@ COVERAGE ?=
 COVERAGE_STAGE ?=
 INSTALL_FLAGS ?=
 
+# Gathering coverage reports the tests did not just write would stage whatever an earlier run left
+# on disk, so a stage without COVERAGE is refused.
+ifneq ($(COVERAGE_STAGE),)
+ifeq ($(COVERAGE),)
+$(error COVERAGE_STAGE gathers coverage reports, so it needs COVERAGE=1)
+endif
+endif
+
 # The Go modules, each built from its own go.mod: toleo releases them as modules of their own.
 GO_MODULES := source/sdk/go source/runner
 go_selected := $(if $(MODULE),$(MODULE),$(GO_MODULES))
@@ -119,7 +127,7 @@ codegen-check: ## Fail when a generated source is stale
 # <style href precedence>, so the published bundle carries that CSS inside the JavaScript and no
 # stylesheet beside it. Vite would emit one from the class-map imports; a plugin in
 # packages/react/vite.config.ts drops it, and this is what notices if that plugin stops working.
-check-stylesheet: ## Fail when the library ships a stylesheet
+check-stylesheet: build ## Fail when the library ships a stylesheet
 	cd source
 	if find packages/react/dist -name '*.css' | grep -q .; then
 	  echo "::error::packages/react/dist contains a stylesheet; see ADR-0003"
@@ -184,8 +192,14 @@ go-check/%:
 
 go-tidy: $(addprefix go-tidy/,$(go_selected)) ## Fail when a go.mod is not tidy on its own
 
-# Against the module's own go.mod and the released siblings' checksums, not the workspace.
+# Against the module's own go.mod and the released siblings' checksums, not the workspace. A release
+# pull request moves a module's require to a sibling version that is tagged only once it merges, so
+# while the release plan is present the versions it names are served by the proxy
+# `toleo init --release` sets up.
 go-tidy/%:
+	if [ -f .toleo/release.yaml ]; then
+	  eval "$$(env -u GITHUB_ENV toleo init --release --json | jq -r '.data.env | to_entries[] | "export \(.key)=\(.value | @sh)"')"
+	fi
 	cd $*
 	GOWORK=off go mod tidy -diff
 

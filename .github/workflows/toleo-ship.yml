@@ -116,14 +116,53 @@ jobs:
 
       - uses: ./.github/actions/toleo
 
+      # toleo runs here without the mirror token: nothing in this step's environment can push to a
+      # mirror, so a faulty toleo can at worst write the wrong files, which the next step commits
+      # and `announce` checks against the hashes toleo recorded.
+      - name: Export each version
+        env:
+          MODULE: ${{ inputs.module }}
+          REPO: ${{ steps.mirror.outputs.repo }}
+          PREFIX: ${{ steps.mirror.outputs.prefix }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          exports="${RUNNER_TEMP}/mirror-export"
+          rm -rf "$exports"
+          mkdir -p "$exports"
+
+          # Unfinished versions are older than pending ones, so main moves forward in this order.
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+
+          n=0
+          # The versions are read from descriptor 3, so nothing the loop runs can consume them
+          # from stdin.
+          while IFS=$'\t' read -r -u 3 tag commit; do
+            n=$((n + 1))
+            if [[ "$tag" != "${PREFIX}/v"* ]]; then
+              echo "::error::${tag} is not a ${PREFIX}/ tag, so it has no version in ${REPO}"
+              exit 1
+            fi
+            # The chain can reach this stage with its tag job skipped, since a failure two jobs
+            # back arrives here as `skipped`. A commit that carries no tag was never built and
+            # tagged by this release, and it is never mirrored.
+            tagged_at="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
+            if [[ "$tagged_at" != "$commit" ]]; then
+              echo "::error::${tag} does not name ${commit} in this repository, so it was not tagged by this release and is not mirrored"
+              exit 1
+            fi
+            # The files toleo hashed for this version.
+            toleo go mirror export --module "$MODULE" --commit "$commit" --out "${exports}/${n}"
+            printf '%s\t%s\t%s\n' "$n" "$tag" "$commit" >> "${exports}/entries.tsv"
+          done 3< <(jq -r '.[] | [.tag, .commit] | @tsv' <<< "$entries")
+
       - name: Mirror each version
         env:
           GIT_TOKEN: ${{ steps.token.outputs.token }}
           MODULE: ${{ inputs.module }}
           REPO: ${{ steps.mirror.outputs.repo }}
           PREFIX: ${{ steps.mirror.outputs.prefix }}
-          PENDING: ${{ inputs.pending }}
-          UNFINISHED: ${{ inputs.unfinished }}
         run: |
           set -euo pipefail
           remote="https://x-access-token:${GIT_TOKEN}@github.com/pedromvgomes/${REPO}.git"
@@ -156,31 +195,15 @@ jobs:
             mirror_main="$("${mirror[@]}" rev-parse refs/mirror/heads/main)"
           fi
 
-          # Unfinished versions are older than pending ones, so main moves forward in this order.
-          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+          exports="${RUNNER_TEMP}/mirror-export"
 
-          n=0
           # The versions are read from descriptor 3, so nothing the loop runs can consume them
           # from stdin.
-          while IFS=$'\t' read -r -u 3 tag commit; do
-            n=$((n + 1))
-            if [[ "$tag" != "${PREFIX}/v"* ]]; then
-              echo "::error::${tag} is not a ${PREFIX}/ tag, so it has no version in ${REPO}"
-              exit 1
-            fi
-            # The chain can reach this stage with its tag job skipped, since a failure two jobs
-            # back arrives here as `skipped`. A commit that carries no tag was never built and
-            # tagged by this release, and it is never mirrored.
-            tagged_at="$(git rev-parse --quiet --verify "refs/tags/${tag}^{commit}" || true)"
-            if [[ "$tagged_at" != "$commit" ]]; then
-              echo "::error::${tag} does not name ${commit} in this repository, so it was not tagged by this release and is not mirrored"
-              exit 1
-            fi
+          while IFS=$'\t' read -r -u 3 n tag commit; do
             mirror_tag="${tag#"${PREFIX}/"}"
 
-            # The files toleo hashed for this version, and the tree they make.
-            out="$work/export-${n}"
-            toleo go mirror export --module "$MODULE" --commit "$commit" --out "$out"
+            # The tree the exported files make.
+            out="${exports}/${n}"
             tree="$(GIT_DIR="$work/mirror/.git" GIT_WORK_TREE="$out" GIT_INDEX_FILE="$work/index-${n}" \
               bash -c 'git add -A && git write-tree')"
             echo "${tag} at ${commit} is tree ${tree} in ${REPO}"
@@ -224,4 +247,4 @@ jobs:
             else
               "${mirror[@]}" push "$remote" "${version_commit}:refs/tags/${mirror_tag}"
             fi
-          done 3< <(jq -r '.[] | [.tag, .commit] | @tsv' <<< "$entries")
+          done 3< "${exports}/entries.tsv"

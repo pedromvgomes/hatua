@@ -52,7 +52,9 @@ a read-only mirror, and the runner imports the SDK and never the reverse.
   nothing is replaced. Ordinary CI builds the runner in workspace mode only; it does not build it
   with `GOWORK=off`, because no released SDK carries what the runner on `main` uses. toleo's build
   stage builds each module from its own `go.mod`, which is where that proof is made.
-  `toleo check` is not part of ordinary pull-request CI.
+  `toleo check` is not part of ordinary pull-request CI. A release pull request names a sibling
+  version that is tagged only once it merges, so the sibling check accepts the versions in
+  `.toleo/release.yaml`, and `go-tidy` resolves them from the proxy `toleo init --release` serves.
 
 ## Operations are make targets
 

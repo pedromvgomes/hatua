@@ -17,8 +17,9 @@
 #
 #   - a module that imports a sibling and does not require it
 #   - a sibling required at a version that is not one of its tags — a
-#     pseudo-version included. `v0.0.0` is accepted only while the sibling has
-#     never been released.
+#     pseudo-version included — or a version in .toleo/release.yaml, which a
+#     release pull request names before it is tagged. `v0.0.0` is accepted only
+#     while the sibling has never been released.
 #   - any `replace`: a replace of a sibling pins the module to a directory its
 #     release does not have, and no other module is replaced here either
 #   - a go.mod whose module is not in the table below, or not in its directory
@@ -63,8 +64,11 @@ prefix_of() {
   return 1
 }
 
+# Whether <tag> is a tag of the repository, or a tag the release plan names. The release pull
+# request moves a module's require to the version the plan gives its dependency, which is tagged
+# only once that pull request merges.
 has_tag() {
-  grep -qxF -- "$1" "$tags_file"
+  grep -qxF -- "$1" "$tags_file" || grep -qxF -- "$1" <<<"$planned_tags"
 }
 
 # Whether <module> <version> is listed in bare_versions and tagged.
@@ -86,6 +90,24 @@ has_release() {
     [[ "$m" == "$1" ]] && has_tag "$v" && return 0
   done
   return 1
+}
+
+# Prints `<prefix>/<version>` for each release of .toleo/release.yaml, the plan of an open release
+# pull request. Only the keys of an entry count, so the plan's own `version:` at the top level is
+# not read as a release.
+planned_tags_of() {
+  local plan="$root/.toleo/release.yaml" module version prefix
+  [[ -f "$plan" ]] || return 0
+  while IFS=$'\t' read -r module version; do
+    prefix="$(prefix_of "$module")" || continue
+    echo "${prefix}/${version}"
+  done < <(awk '
+    function flush() { if (module != "" && version != "") print module "\t" version; module = ""; version = "" }
+    /^  - / { flush() }
+    /^    module:/ { module = $2 }
+    /^    version:/ { version = $2 }
+    END { flush() }
+  ' "$plan")
 }
 
 # Prints `<path>\t<tag_prefix>` for each entry of .toleo.yaml's `modules:`
@@ -130,6 +152,8 @@ fail() {
   echo "::error file=$1::$2"
   failures=$((failures + 1))
 }
+
+planned_tags="$(planned_tags_of)"
 
 toleo="$root/.toleo.yaml"
 if [[ ! -f "$toleo" ]]; then
@@ -204,7 +228,7 @@ for gomod in "${gomods[@]}"; do
     elif [[ "$version" == v0.0.0 ]] && ! has_release "$path"; then
       :
     else
-      fail "$gomod" "${path} is required at ${version}, and ${prefix}/${version} is not a tag"
+      fail "$gomod" "${path} is required at ${version}, and ${prefix}/${version} is neither a tag nor a version of the release plan"
     fi
   done < <(jq -r '.Require[]? | [.Path, .Version] | @tsv' <<<"$json")
 

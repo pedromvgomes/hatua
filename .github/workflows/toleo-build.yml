@@ -111,6 +111,15 @@ jobs:
       - name: Build as a consumer would
         run: toleo init --release
 
+      # Without GOWORK=off the module resolves its sibling from the committed go.work, and the
+      # build passes for a module a consumer of the release could not build.
+      - name: The build runs without the workspace
+        run: |
+          if [ "$(go env GOWORK)" != off ]; then
+            echo "::error::GOWORK is $(go env GOWORK), not off, so this would build in the workspace"
+            exit 1
+          fi
+
       - run: make go-check MODULE="${MODULE}"
         env:
           MODULE: ${{ matrix.entry.path }}

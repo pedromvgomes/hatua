@@ -64,6 +64,30 @@ check "v0.0.0 is refused once the sibling has a tag" refuse \
   $'require hatua.dev/go v0.0.0'
 check "a module that imports the sibling without requiring it is refused" refuse ""
 
+# The plan of a release pull request, as toleo writes it: a top-level version, then the releases.
+plan() {
+  mkdir -p "$repo/.toleo"
+  printf 'version: 1\nreleases:\n' > "$repo/.toleo/release.yaml"
+  while (($# > 0)); do
+    printf '  - path: %s\n    module: %s\n    version: %s\n    level: 0\n    reason: changed\n' \
+      "$1" "$2" "$3" >> "$repo/.toleo/release.yaml"
+    shift 3
+  done
+}
+
+plan source/sdk/go hatua.dev/go v0.3.0
+check "a version the release plan gives the sibling is accepted" accept \
+  $'require hatua.dev/go v0.3.0'
+plan source/runner hatua.dev/runner v0.3.0
+check "a version the plan gives another module is refused" refuse \
+  $'require hatua.dev/go v0.3.0'
+plan source/sdk/go hatua.dev/go v0.4.0
+check "a version the plan does not give the sibling is refused" refuse \
+  $'require hatua.dev/go v0.3.0'
+rm -r "$repo/.toleo"
+check "the same version is refused without a plan" refuse \
+  $'require hatua.dev/go v0.3.0'
+
 rm "$repo/source/runner/run.go"
 check "a module that imports no sibling and requires none is accepted" accept ""
 printf '%s' $'package runner\n\n// see "hatua.dev/go/schema" for the layout\n\n/*\n\t"hatua.dev/go"\n*/\n\nvar path = "hatua.dev/go"\n' > "$repo/source/runner/run.go"
