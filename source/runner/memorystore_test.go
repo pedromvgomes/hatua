@@ -68,7 +68,11 @@ func failed(path Path) JournalEntry {
 func journalOf(store *MemoryStore, runID string) []JournalEntry {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	return append([]JournalEntry(nil), store.runs[runID].journal...)
+	run := store.runs[runID]
+	if run == nil {
+		return nil
+	}
+	return append([]JournalEntry(nil), run.journal...)
 }
 
 func TestMemoryStoreLoadWithoutCommitIsNoRunState(t *testing.T) {
@@ -403,6 +407,108 @@ func TestMemoryStoreCloseKeepsRunState(t *testing.T) {
 	}
 	if len(journalOf(store, "run-1")) != 1 {
 		t.Fatal("Close changed the journal")
+	}
+}
+
+// storedRuns is the number of runs store holds data or a holder for.
+func storedRuns(store *MemoryStore) (runs, holders int) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return len(store.runs), len(store.holders)
+}
+
+func TestMemoryStoreASessionThatWritesNothingLeavesNothingBehind(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStore()
+	session := startSession(t, store, "run-1")
+	if _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Load = %v, want ErrNoRunState", err)
+	}
+	if _, found, err := session.LoadCheckpoint(ctx, "a"); found || err != nil {
+		t.Fatalf("LoadCheckpoint = %v, %v; want not found", found, err)
+	}
+	if err := session.Commit(ctx, 3, testState(4), nil); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("Commit = %v, want ErrVersionConflict", err)
+	}
+	if runs, _ := storedRuns(store); runs != 0 {
+		t.Fatalf("%d runs stored while the session wrote nothing, want 0", runs)
+	}
+	session.Close(ctx)
+	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
+		t.Fatalf("after Close: %d runs, %d holders; want nothing", runs, holders)
+	}
+}
+
+func TestMemoryStoreCreatesARunOnItsFirstWrite(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStore()
+	checkpointed := startSession(t, store, "run-1")
+	if err := checkpointed.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	if _, err := checkpointed.Load(ctx); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Load after only a Checkpoint = %v, want ErrNoRunState", err)
+	}
+	committed := startSession(t, store, "run-2")
+	if err := committed.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if runs, _ := storedRuns(store); runs != 2 {
+		t.Fatalf("%d runs stored, want 2", runs)
+	}
+}
+
+func TestMemoryStoreForgetRemovesARun(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStore()
+	session := startSession(t, store, "run-1")
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{failed("a")}); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := session.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	session.Close(ctx)
+
+	if err := store.Forget("run-1"); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
+		t.Fatalf("after Forget: %d runs, %d holders; want nothing", runs, holders)
+	}
+	next := startSession(t, store, "run-1")
+	if _, err := next.Load(ctx); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Load after Forget = %v, want ErrNoRunState", err)
+	}
+	if _, found, _ := next.LoadCheckpoint(ctx, "a"); found {
+		t.Fatal("the checkpoint outlived Forget")
+	}
+	if err := store.Forget("never-stored"); err != nil {
+		t.Fatalf("Forget of an unknown run = %v, want nil", err)
+	}
+}
+
+func TestMemoryStoreForgetIsRefusedWhileASessionHoldsTheRun(t *testing.T) {
+	ctx := context.Background()
+	store, clock := newTestStore()
+	session := startSession(t, store, "run-1")
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := store.Forget("run-1"); !errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Forget while held = %v, want ErrSessionHeld", err)
+	}
+	if got, err := session.Load(ctx); err != nil || got.Version != 0 {
+		t.Fatalf("Load after a refused Forget = %+v, %v; want the state intact", got, err)
+	}
+
+	clock.Advance(testTTL)
+	if err := store.Forget("run-1"); err != nil {
+		t.Fatalf("Forget after the session lapsed: %v", err)
+	}
+	assertSessionLost(t, session)
+	if runs, _ := storedRuns(store); runs != 0 {
+		t.Fatalf("%d runs stored after Forget, want 0: a lapsed session wrote", runs)
 	}
 }
 

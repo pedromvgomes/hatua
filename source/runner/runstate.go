@@ -257,7 +257,9 @@ func (p Path) within(root Path) bool {
 // A persister with no Session keeps the Run State in memory and commits
 // nothing, so attempt numbers count the same with or without a Store. It keeps
 // no journal and never reads the clock, so a run without a Store reads the
-// clock exactly as its record does. A nil *persister keeps nothing.
+// clock exactly as its record does. Nor does it snapshot variables or copy
+// outputs: a run without a Store never revisits a Path whose output it would
+// replay, so it keeps no outputs at all. A nil *persister keeps nothing.
 //
 // The walk is sequential, so one goroutine uses a persister; only lose is also
 // called from the Session's keepalive.
@@ -384,16 +386,16 @@ func (p *persister) frameAt(path Path) (Frame, bool) {
 
 // write commits the Run State as it stands, with the journal entries pending,
 // through the Session, returning the Session's error as it reported it. With
-// no Session it only drops the pending entries.
+// no Session it only drops the pending entries, and reads no variables.
 //
 // The Commit runs on a context the run's cancellation does not reach: what
 // has succeeded is persisted even as a cancelled run stops.
 func (p *persister) write(ctx context.Context) error {
-	p.refreshVars()
 	if p.session == nil {
 		p.pending = nil
 		return nil
 	}
+	p.refreshVars()
 	next := p.state
 	next.Version++
 	entries := p.pending
@@ -463,11 +465,13 @@ func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any)
 	if p == nil {
 		return
 	}
-	output = copyMap(normalizeMap(output))
-	if p.state.Outputs == nil {
-		p.state.Outputs = map[Path]map[string]any{}
+	if p.session != nil {
+		output = copyMap(normalizeMap(output))
+		if p.state.Outputs == nil {
+			p.state.Outputs = map[Path]map[string]any{}
+		}
+		p.state.Outputs[path] = output
 	}
-	p.state.Outputs[path] = output
 	if holdsSteps(step) {
 		p.prune(path, true)
 		delete(p.state.Forks, path)
@@ -665,28 +669,32 @@ func (p *persister) finish(ctx context.Context, status Status) error {
 // numbers there too when attempts is set, unless root is inside a try body
 // still running, whose retry would run those Paths again.
 func (p *persister) prune(root Path, attempts bool) {
+	child, pass := string(root)+".", string(root)+"#"
+	within := func(path Path) bool {
+		return strings.HasPrefix(string(path), child) || strings.HasPrefix(string(path), pass)
+	}
 	for path := range p.state.Outputs {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Outputs, path)
 		}
 	}
 	for path := range p.state.Forks {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Forks, path)
 		}
 	}
 	for path := range p.state.Loops {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Loops, path)
 		}
 	}
 	for path := range p.state.Tries {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Tries, path)
 		}
 	}
 	for path := range p.state.Frames {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Frames, path)
 			delete(p.frameVars, path)
 		}
@@ -695,7 +703,7 @@ func (p *persister) prune(root Path, attempts bool) {
 		return
 	}
 	for path := range p.state.Attempts {
-		if path.within(root) {
+		if within(path) {
 			delete(p.state.Attempts, path)
 		}
 	}

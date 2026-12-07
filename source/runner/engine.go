@@ -113,6 +113,38 @@ func (e *UnsupportedStepError) Error() string {
 // Unwrap exposes ErrUnsupportedStep.
 func (e *UnsupportedStepError) Unwrap() error { return ErrUnsupportedStep }
 
+// ErrUnsafeID reports a Step, Block or Trigger id holding one of the
+// characters a Path joins its segments with — ".", "/" or "#" — under which
+// two positions of a run could share a Path, and with it an idempotency key, a
+// Checkpoint, a committed output and an attempt count. It is returned wrapped
+// in an *UnsafeIDError that names the id.
+var ErrUnsafeID = errors.New("id holds a path separator")
+
+// pathSeparators are the characters a Path joins its segments with, which no
+// id it is built from may hold.
+const pathSeparators = ".#/"
+
+// UnsafeIDError names an id the engine refuses because it holds a Path
+// separator. Kind is "step", "block" or "trigger"; Board is the Block a Step
+// sits on, or hatua.RootBoard, and is empty for a Block or a Trigger.
+type UnsafeIDError struct {
+	Kind  string
+	ID    string
+	Board hatua.BoardID
+}
+
+// Error names the id, its kind, and the characters it may not hold.
+func (e *UnsafeIDError) Error() string {
+	where := ""
+	if e.Kind == "step" && e.Board != hatua.RootBoard {
+		where = fmt.Sprintf(" on block %q", e.Board)
+	}
+	return fmt.Sprintf("runner: %s %q%s: %v (none of %q may appear in an id)", e.Kind, e.ID, where, ErrUnsafeID, pathSeparators)
+}
+
+// Unwrap exposes ErrUnsafeID.
+func (e *UnsafeIDError) Unwrap() error { return ErrUnsafeID }
+
 // VariableError reports a root variable whose Template value did not resolve
 // when the run seeded it. Key names the variable, and Err is the error the
 // evaluator returned.
@@ -327,6 +359,8 @@ type RunInput struct {
 //
 //   - in.RunID is empty: ErrNoRunID;
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
+//   - a Trigger id, the id of a Block the root Board reaches, or the id of a
+//     Step on any of those Boards holds ".", "/" or "#": *UnsafeIDError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
 //   - a verb on the root Board, or on a Block it reaches, has no Handler:
@@ -409,6 +443,9 @@ type RunInput struct {
 // commit appends the journal entries of the Steps that ended since the last,
 // failures included, and deletes the Checkpoint of each Step it records
 // succeeding. The run's final commit marks a run that succeeded as finished.
+// A final commit that fails fails the run, whether it had succeeded, failed or
+// been cancelled, with an error matching ErrSessionLost that also wraps the
+// run's own error, if any: its end was never durably recorded.
 //
 // A Session that is lost — a renewal or a commit fails — cancels the run's
 // context with a *SessionLostError as its cause, so a Handler running sees
@@ -493,11 +530,14 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		result.Status = StatusFailed
 	}
 	if persist.session != nil {
-		// A lost Session is not written through again. A run that succeeded
-		// but whose final commit fails has not durably finished, so it fails.
+		// A lost Session is not written through again. A run whose final
+		// commit fails has not durably recorded its end, whatever that end
+		// was, and another worker may already own it, so it fails as a lost
+		// Session. The error still carries the run's own failure or
+		// cancellation, joined after the loss.
 		if !errors.Is(err, ErrSessionLost) {
-			if commitErr := persist.finish(ctx, result.Status); commitErr != nil && result.Status == StatusSucceeded {
-				result.Status, err = StatusFailed, commitErr
+			if commitErr := persist.finish(ctx, result.Status); commitErr != nil {
+				result.Status, err = StatusFailed, errors.Join(commitErr, err)
 			}
 		}
 		stopKeepalive()
@@ -602,6 +642,9 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	}
 
 	boards := reachableBoards(def)
+	if err := checkIDs(def, boards); err != nil {
+		return nil, err
+	}
 
 	var unsupported *UnsupportedStepError
 	for _, board := range boards {
@@ -638,6 +681,34 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 		return nil, &MissingHandlersError{Verbs: missing}
 	}
 	return handlers, nil
+}
+
+// checkIDs refuses, with an *UnsafeIDError, the first id holding a Path
+// separator among def's Triggers, the Blocks in boards and every Step on
+// them. The SDK's loader holds every id to an identifier, but a Definition
+// built in Go reaches the engine without passing through it, and a Path is
+// only unique while no id it joins holds a separator.
+func checkIDs(def hatua.Definition, boards []hatua.Board) error {
+	for _, trigger := range def.Triggers {
+		if strings.ContainsAny(trigger.ID, pathSeparators) {
+			return &UnsafeIDError{Kind: "trigger", ID: trigger.ID}
+		}
+	}
+	for _, board := range boards {
+		if board.ID != hatua.RootBoard && strings.ContainsAny(board.ID, pathSeparators) {
+			return &UnsafeIDError{Kind: "block", ID: board.ID}
+		}
+		var unsafe *UnsafeIDError
+		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
+			if unsafe == nil && strings.ContainsAny(step.ID, pathSeparators) {
+				unsafe = &UnsafeIDError{Kind: "step", ID: step.ID, Board: board.ID}
+			}
+		})
+		if unsafe != nil {
+			return unsafe
+		}
+	}
+	return nil
 }
 
 // reachableBoards is the root Board followed by every Block a call reaches

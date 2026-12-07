@@ -37,7 +37,7 @@ var (
 //     *VersionMismatchError;
 //   - the Run State is marked finished: ErrRunFinished;
 //   - def is refused as Run refuses it: *InvalidDefinitionError,
-//     *UnsupportedStepError or *MissingHandlersError.
+//     *UnsupportedStepError, *MissingHandlersError or *UnsafeIDError.
 //
 // A Session started for a run Resume refuses is closed again before it
 // returns.

@@ -92,10 +92,24 @@ The decisions above left these open.
 - **Every `Commit` failure ends the run `failed` with code `session_lost`**, whether the cause was a
   stale session, a version conflict or a backend error. After a failure the run cannot tell whether
   its Run State was stored, and another worker may own it; carrying on would build on a version it
-  does not know. The error is uncatchable.
+  does not know. The error is uncatchable. That includes the final commit, whatever the run ended
+  as: a run that had already failed or been cancelled, and whose end could not be recorded, ends
+  `session_lost` too, with its own error joined to the loss.
+- **The engine refuses an id holding a path separator.** A path is unique only while no step,
+  **Block** or trigger id holds `.`, `/` or `#`. The SDK's loader holds every id to an identifier,
+  but a definition built in Go reaches the engine without passing through it, so `Run` and `Resume`
+  check the ids themselves, with or without a **Store**, and refuse with `*UnsafeIDError`.
 - **A lease lost while the function returns nil is not an error from `Use`.** The function finished
   its work; the loss is visible to it through the context's cause, a `*LeaseLostError`, and `Use`
   reports only what the function and the release returned.
+- **The idempotency key names a position, not a request.** It is built from the run id and the
+  path alone, so it is stable across retries and resumes, and so is the **Checkpoint**, keyed the
+  same way. What a step resolves as its input at that position can differ between attempts: a
+  `core.try` retry runs its body again with the variables the failed attempt left, so a loop inside
+  it restarts at pass 0 and a step there may resolve another input under a key it already used. A
+  handler whose input can differ between attempts folds its resolved input into the key it sends a
+  provider, and validates a loaded **Checkpoint** against its current input before continuing from
+  it.
 - **`ErrLeaseLost` is catchable.** A `core.try` may handle it, unlike a lost session: losing one
   resource's lease says nothing about who owns the run, and retrying the step acquires a new one.
 - **A resumed `core.try` body restarts at attempt 1** with a fresh retry budget. The retry count is
@@ -138,5 +152,14 @@ The decisions above left these open.
 - **A Host implements the Store once** and gets resume for every workflow. The compare-and-set
   on the version, not the session, is what it must get right.
 - **Every Host handler call costs a commit.** That is the price of counting attempts durably.
+- **Every commit carries the whole Run State**, so its cost grows with the size of the run: the
+  outputs of every root step that succeeded stay in it to the end, because a resume replays them, and
+  a `core.for_each` carries its list for as long as it runs. A long sequential workflow pays for its
+  whole prefix on each commit. The port treats the Run State as opaque, so a **Store** implementer
+  who needs less is free to store it by pieces, writing only what changed since the version it
+  holds, without the engine knowing. A run without a **Store** snapshots and copies nothing.
+- **`MemoryStore` keeps every run until it is forgotten.** It creates a run's data on its first
+  write and holds it, journal included, until `Forget` removes it, so it is meant for tests and
+  short-lived single-process **Hosts**.
 - **Everything is in `hatua.dev/runner`.** The SDK gains nothing, and a **Host** that only reads
   definitions carries no persistence.

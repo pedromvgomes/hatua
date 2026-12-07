@@ -11,8 +11,15 @@ import (
 )
 
 // MemoryStore is a Store that keeps every run in memory, so a run lives as long
-// as the process does. It suits tests and a Host that runs one process; a
-// Store shared by several workers is a Host's own implementation.
+// as the process does. A Store shared by several workers is a Host's own
+// implementation.
+//
+// It keeps every run it stores — its Run State, its whole journal and its
+// Checkpoints — until Forget removes it, so it is meant for tests and for a
+// short-lived Host that runs one process; a Host that runs for long calls
+// Forget on each run it is done with. A run's data is created by its first
+// Commit or SaveCheckpoint, so a Session that writes nothing — a Resume of a
+// run the store does not know, for one — leaves nothing behind once it ends.
 //
 // A single mutex guards every run, so each Commit is atomic and a Session's
 // validity is judged at the instant of the call it guards.
@@ -21,6 +28,10 @@ type MemoryStore struct {
 
 	mu   sync.Mutex
 	runs map[string]*memoryRun
+	// holders is the Session that owns each run's execution, by run id. A
+	// holder that has expired still sits here until a new Session replaces it
+	// or Forget removes it; a closed one is removed as it closes.
+	holders map[string]*memorySession
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -40,7 +51,7 @@ func WithMemoryStoreClock(clock func() time.Time) MemoryStoreOption {
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
-	s := &MemoryStore{now: time.Now, runs: map[string]*memoryRun{}}
+	s := &MemoryStore{now: time.Now, runs: map[string]*memoryRun{}, holders: map[string]*memorySession{}}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -52,9 +63,6 @@ type memoryRun struct {
 	state       *RunState
 	journal     []JournalEntry
 	checkpoints map[Path][]byte
-	// holder is the Session that owns the run's execution, nil when none does.
-	// A holder that has expired still sits here until a new Session replaces it.
-	holder *memorySession
 }
 
 // StartSession implements Store.
@@ -67,18 +75,42 @@ func (s *MemoryStore) StartSession(ctx context.Context, runID string, ttl time.D
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	now := s.now()
+	if holder := s.holders[runID]; holder != nil && holder.live(now) {
+		return nil, fmt.Errorf("%w: run %q", ErrSessionHeld, runID)
+	}
+	session := &memorySession{store: s, runID: runID, ttl: ttl, expiresAt: now.Add(ttl)}
+	s.holders[runID] = session
+	return session, nil
+}
+
+// Forget removes everything stored for runID: its Run State, its journal and
+// its Checkpoints. It refuses with ErrSessionHeld while a live Session holds
+// the run; a Session that has lapsed is lost for good, as a takeover would
+// leave it. Forgetting a run the store does not know does nothing.
+func (s *MemoryStore) Forget(runID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if holder := s.holders[runID]; holder != nil {
+		if holder.live(s.now()) {
+			return fmt.Errorf("%w: run %q", ErrSessionHeld, runID)
+		}
+		delete(s.holders, runID)
+	}
+	delete(s.runs, runID)
+	return nil
+}
+
+// run is the data stored for runID, created when create is set and there is
+// none; nil when there is none and create is not set. The caller holds the
+// store's mutex.
+func (s *MemoryStore) run(runID string, create bool) *memoryRun {
 	run := s.runs[runID]
-	if run == nil {
+	if run == nil && create {
 		run = &memoryRun{checkpoints: map[Path][]byte{}}
 		s.runs[runID] = run
 	}
-	now := s.now()
-	if run.holder != nil && run.holder.live(now) {
-		return nil, fmt.Errorf("%w: run %q", ErrSessionHeld, runID)
-	}
-	session := &memorySession{store: s, runID: runID, run: run, ttl: ttl, expiresAt: now.Add(ttl)}
-	run.holder = session
-	return session, nil
+	return run
 }
 
 // memorySession is a Session on a MemoryStore. Its fields are guarded by the
@@ -86,17 +118,16 @@ func (s *MemoryStore) StartSession(ctx context.Context, runID string, ttl time.D
 type memorySession struct {
 	store     *MemoryStore
 	runID     string
-	run       *memoryRun
 	ttl       time.Duration
 	expiresAt time.Time
 	closed    bool
 }
 
 // live reports whether the session still holds its run at now. A session that
-// another has replaced as holder is never live, even if its ttl has not run
-// out.
+// another has replaced as holder, or whose run was forgotten, is never live,
+// even if its ttl has not run out.
 func (m *memorySession) live(now time.Time) bool {
-	return !m.closed && m.run.holder == m && now.Before(m.expiresAt)
+	return !m.closed && m.store.holders[m.runID] == m && now.Before(m.expiresAt)
 }
 
 // guard is the check every method but Close opens with: the context's error,
@@ -118,15 +149,16 @@ func (m *memorySession) Load(ctx context.Context) (RunState, error) {
 	if err := m.guard(ctx); err != nil {
 		return RunState{}, err
 	}
-	if m.run.state == nil {
+	run := m.store.run(m.runID, false)
+	if run == nil || run.state == nil {
 		return RunState{}, ErrNoRunState
 	}
-	return m.run.state.clone(), nil
+	return run.state.clone(), nil
 }
 
 // Commit implements Session. Every check runs before anything is written, so a
 // refused Commit leaves the Run State, the journal and the Checkpoints as they
-// were.
+// were, and creates nothing for a run that had nothing stored.
 func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state RunState, entries []JournalEntry) error {
 	m.store.mu.Lock()
 	defer m.store.mu.Unlock()
@@ -138,20 +170,21 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 			m.runID, state.Version, expectedVersion)
 	}
 	stored := NoRunStateVersion
-	if m.run.state != nil {
-		stored = m.run.state.Version
+	if run := m.store.run(m.runID, false); run != nil && run.state != nil {
+		stored = run.state.Version
 	}
 	if stored != expectedVersion {
 		return fmt.Errorf("%w: run %q is at version %d, commit expected %d",
 			ErrVersionConflict, m.runID, stored, expectedVersion)
 	}
 
+	run := m.store.run(m.runID, true)
 	cloned := state.clone()
-	m.run.state = &cloned
+	run.state = &cloned
 	for _, entry := range entries {
-		m.run.journal = append(m.run.journal, entry.clone())
+		run.journal = append(run.journal, entry.clone())
 		if entry.Status == hatua.StepSucceeded {
-			delete(m.run.checkpoints, entry.Path)
+			delete(run.checkpoints, entry.Path)
 		}
 	}
 	return nil
@@ -164,7 +197,7 @@ func (m *memorySession) SaveCheckpoint(ctx context.Context, path Path, data []by
 	if err := m.guard(ctx); err != nil {
 		return err
 	}
-	m.run.checkpoints[path] = slices.Clone(data)
+	m.store.run(m.runID, true).checkpoints[path] = slices.Clone(data)
 	return nil
 }
 
@@ -175,7 +208,11 @@ func (m *memorySession) LoadCheckpoint(ctx context.Context, path Path) ([]byte, 
 	if err := m.guard(ctx); err != nil {
 		return nil, false, err
 	}
-	data, found := m.run.checkpoints[path]
+	run := m.store.run(m.runID, false)
+	if run == nil {
+		return nil, false, nil
+	}
+	data, found := run.checkpoints[path]
 	if !found {
 		return nil, false, nil
 	}
@@ -199,8 +236,8 @@ func (m *memorySession) Close(context.Context) error {
 	m.store.mu.Lock()
 	defer m.store.mu.Unlock()
 	m.closed = true
-	if m.run.holder == m {
-		m.run.holder = nil
+	if m.store.holders[m.runID] == m {
+		delete(m.store.holders, m.runID)
 	}
 	return nil
 }

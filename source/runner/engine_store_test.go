@@ -125,7 +125,11 @@ func loadStored(t *testing.T, store Store, runID string) RunState {
 func checkpointOf(store *MemoryStore, runID string, path Path) bool {
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	_, ok := store.runs[runID].checkpoints[path]
+	run := store.runs[runID]
+	if run == nil {
+		return false
+	}
+	_, ok := run.checkpoints[path]
 	return ok
 }
 
@@ -653,5 +657,138 @@ func TestRunWithoutAStoreNumbersAttemptsAndHasNowhereToCheckpoint(t *testing.T) 
 func TestNewEngineRefusesASessionTTLBelowOne(t *testing.T) {
 	if _, err := NewEngine(NewRegistry(), nil, WithSessionTTL(0)); !errors.Is(err, ErrSessionTTL) {
 		t.Fatalf("NewEngine = %v, want ErrSessionTTL", err)
+	}
+}
+
+// refuseLast makes store refuse every Commit from the one numbered after
+// accepted, so a run whose earlier commits are accepted has its final one
+// refused.
+func refuseLast(store *spyStore, accepted int) {
+	store.refuse = func(n int) error {
+		if n > accepted {
+			return errors.New("the backend is unreachable")
+		}
+		return nil
+	}
+}
+
+func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	// The first commit creates the Run State and the second starts lookup's
+	// attempt; the third is the final one.
+	refuseLast(store, 2)
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, errors.New("crm is down")
+	}
+	engine, _ := storeEngine(t, handlers, store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	var lost *SessionLostError
+	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
+		t.Fatalf("err = %v, want a *SessionLostError", err)
+	}
+	if code := errorCode(err); code != ErrorCodeSessionLost {
+		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
+	}
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "lookup" {
+		t.Errorf("err = %v, want it to carry lookup's own failure too", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "lookup" {
+		t.Fatalf("result = %+v, want failed at lookup", result)
+	}
+	if got := len(store.accepted()); got != 2 {
+		t.Errorf("accepted commits = %d, want 2: the final one was refused", got)
+	}
+}
+
+func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	refuseLast(store, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		return nil, ctx.Err()
+	}
+	engine, _ := storeEngine(t, handlers, store)
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Err != err {
+		t.Fatalf("err = %v, want one matching ErrSessionLost", err)
+	}
+	if code := errorCode(err); code != ErrorCodeSessionLost {
+		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want it to carry the cancellation too", err)
+	}
+	if result.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+}
+
+// unsafeIDCases are definitions each holding one id with a Path separator,
+// built in Go as a Host might, past the loader that would refuse them.
+func unsafeIDCases(t *testing.T) map[string]struct {
+	def  hatua.Definition
+	want UnsafeIDError
+} {
+	t.Helper()
+	rootStep := loadDefinition(t, flowDefinition)
+	rootStep.Steps[2].ID = "do.ne"
+
+	trigger := loadDefinition(t, flowDefinition)
+	trigger.Triggers = append(trigger.Triggers, hatua.Trigger{ID: "other#1", Use: "core.manual"})
+
+	nested := loadDefinition(t, resumeDefinition)
+	loop := slices.IndexFunc(nested.Steps, func(s hatua.Step) bool { return s.ID == "loop" })
+	nested.Steps[loop].Steps[0].ID = "again#0"
+
+	block := loadDefinition(t, resumeDefinition)
+	block.Blocks[0].ID = "gr/eet"
+	hello := slices.IndexFunc(block.Steps, func(s hatua.Step) bool { return s.ID == "hello" })
+	block.Steps[hello].Use = "block.gr/eet"
+
+	blockStep := loadDefinition(t, resumeDefinition)
+	blockStep.Blocks[0].Steps[0].ID = "no.te"
+
+	return map[string]struct {
+		def  hatua.Definition
+		want UnsafeIDError
+	}{
+		"a root step":     {rootStep, UnsafeIDError{Kind: "step", ID: "do.ne"}},
+		"a trigger":       {trigger, UnsafeIDError{Kind: "trigger", ID: "other#1"}},
+		"a nested step":   {nested, UnsafeIDError{Kind: "step", ID: "again#0"}},
+		"a block":         {block, UnsafeIDError{Kind: "block", ID: "gr/eet"}},
+		"a step in block": {blockStep, UnsafeIDError{Kind: "step", ID: "no.te", Board: "greet"}},
+	}
+}
+
+func TestRunRefusesAnIDHoldingAPathSeparator(t *testing.T) {
+	for name, c := range unsafeIDCases(t) {
+		for _, withStore := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, store %t", name, withStore), func(t *testing.T) {
+				rec := &recorder{}
+				var store Store
+				if withStore {
+					store = NewMemoryStore()
+				}
+				engine, _ := storeEngine(t, standardHandlers(rec), store)
+				result, err := engine.Run(context.Background(), c.def, startInput())
+				var unsafe *UnsafeIDError
+				if !errors.As(err, &unsafe) || !errors.Is(err, ErrUnsafeID) || !reflect.DeepEqual(result, Result{}) {
+					t.Fatalf("Run = %+v, %v; want the zero Result and an *UnsafeIDError", result, err)
+				}
+				if *unsafe != c.want {
+					t.Errorf("refused %+v, want %+v", *unsafe, c.want)
+				}
+				if got := rec.verbs(); len(got) != 0 {
+					t.Errorf("handlers called = %v, want none", got)
+				}
+			})
+		}
 	}
 }

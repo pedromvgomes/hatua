@@ -36,6 +36,15 @@ func withAttempt(ctx context.Context, runID string, path Path, attempt int) cont
 // repeated call is applied once. It identifies the run and the Step's position
 // in it and is the same on every retry and resume of that Step. It is "" on a
 // context the engine did not build for a Handler.
+//
+// The key names a position, not a request: what the Step resolves as its input
+// at that position can differ between attempts. A `core.try` retry runs its
+// body again with the variables the failed attempt left, so a loop inside it
+// restarts at pass 0 and a Step there may resolve another input under a key
+// already used. A Checkpoint is keyed by position the same way. A Handler whose
+// resolved input can differ between attempts folds that input into the key it
+// sends a provider, and checks a Checkpoint it loads against its current input
+// before continuing from it.
 func IdempotencyKey(ctx context.Context) string {
 	info, _ := ctx.Value(attemptKey{}).(attemptInfo)
 	return info.key

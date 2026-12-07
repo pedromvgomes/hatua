@@ -583,3 +583,35 @@ func TestResumeOfARunThatFailedRunsTheFailedStepAgain(t *testing.T) {
 		t.Errorf("journal = %v, want %v", got, want)
 	}
 }
+
+func TestResumeRefusesAnIDHoldingAPathSeparator(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	h := newResumeHarness("notify")
+	engine, store := interrupt(t, h, def)
+	unsafe := loadDefinition(t, flowDefinition)
+	unsafe.Steps[2].ID = "do.ne"
+
+	result, err := engine.Resume(context.Background(), unsafe, "run_1")
+	var refused *UnsafeIDError
+	if !errors.As(err, &refused) || !errors.Is(err, ErrUnsafeID) || !reflect.DeepEqual(result, Result{}) {
+		t.Fatalf("Resume = %+v, %v; want the zero Result and an *UnsafeIDError", result, err)
+	}
+	if refused.ID != "do.ne" {
+		t.Errorf("refused id %q, want do.ne", refused.ID)
+	}
+	if h.calls["notify"] != 1 {
+		t.Errorf("notify ran %d times, want only the interrupted call", h.calls["notify"])
+	}
+	loadStored(t, store, "run_1")
+}
+
+func TestResumeOfAnUnknownRunLeavesNothingInAMemoryStore(t *testing.T) {
+	store := NewMemoryStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	if _, err := engine.Resume(context.Background(), loadDefinition(t, flowDefinition), "run_1"); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Resume = %v, want ErrNoRunState", err)
+	}
+	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
+		t.Fatalf("after the refused Resume: %d runs, %d holders; want nothing", runs, holders)
+	}
+}

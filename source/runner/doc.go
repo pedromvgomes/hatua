@@ -28,7 +28,9 @@
 // worker: WithStore makes each run take an Execution Session on it, and
 // commit a RunState (runstate.go) and the journal entries each succeeded
 // Step adds, atomically, through Session.Commit. NewMemoryStore
-// (memorystore.go) is the in-memory implementation. A Commit is checked
+// (memorystore.go) is the in-memory implementation, for tests and short-lived
+// single-process Hosts: it keeps every run until MemoryStore.Forget removes
+// it. A Commit is checked
 // against the version it expects, so a stale worker cannot overwrite a newer
 // one, and a lost session or a failed Commit ends the run failed with code
 // session_lost, which no `core.try` catches.
