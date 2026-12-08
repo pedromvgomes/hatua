@@ -281,6 +281,16 @@ obligation to reach a `core.return` only when *both* regions return. Error-type 
 matcher: a **Fork** inside the handler branches on the failure's `type`.
 _Avoid_: catch, rescue, error handler, on-error branch
 
+**Outcome**:
+The payload a **Workflow Execution** ends with, set by one of three terminal **Steps**: `core.end`
+ends it succeeded and carries an *outcome*, `core.fail` ends it failed and carries a message and a
+payload that an enclosing **Try** can catch, and `core.stop` ends it failed the same way but that
+nothing can catch. All three end a path: no **Step** after one of them can run, and a **Block**
+path that reaches one needs no `core.return`. A payload is a mapping of typed entries, written the
+way a **Mapping** writes its own. A failed **Workflow Execution** carries the same payload in its
+error, so a **Host** reads how a run ended from the record and not from its **Steps**.
+_Avoid_: result, return value, exit code, abort, terminate
+
 **Binding**:
 A name a container puts into the scope of the children it owns — a **Loop**'s `item`, a **Try**'s
 `error`. **A binding is an output of the container Step itself**, read as
