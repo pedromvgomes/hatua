@@ -141,6 +141,8 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 	switch step.Use {
 	case EndVerb:
 		return b.end(scope, step, path)
+	case hatua.FailVerb, hatua.StopVerb:
+		return flowNext, b.raise(scope, step)
 	case hatua.ReturnVerb:
 		return b.ret(scope, step, path)
 	case hatua.ForkVerb:
@@ -300,6 +302,33 @@ func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
 	b.persist.succeeded(step, path, nil)
 	b.traced(step, nil)
 	return flowEnd, nil
+}
+
+// raise runs a `core.fail` or a `core.stop`: it resolves its `message` and its
+// `outcome` entries against scope, each typed by the type it declares, and
+// fails the run with them. A `core.fail` returns a *StepError whose Err is a
+// *failError, which a `core.try` around it catches; a `core.stop` returns a
+// *stopError, which nothing catches. Either is journaled as the Step's failure
+// and enters nothing in the Run State, so a re-walk that reaches it resolves
+// both again and fails the run again.
+//
+// A field that does not resolve fails the Step with a *StepError whose Err is
+// a *TemplateError naming it, as for any other Step.
+func (b *boardRun) raise(scope *Scope, step hatua.Step) error {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return b.fail(step, err)
+	}
+	b.record.input(step, fields)
+	message, _ := fields["message"].(string)
+	var payload map[string]any
+	if entries, _ := fields[outcomeField].(map[string]any); len(entries) > 0 {
+		payload = copyMap(normalizeMap(entries))
+	}
+	if step.Use == hatua.StopVerb {
+		return &stopError{stepID: step.ID, board: b.board, message: message, payload: payload}
+	}
+	return b.fail(step, &failError{message: message, payload: payload})
 }
 
 // ret runs a `core.return`: it binds the Block's declared outputs from its
@@ -587,14 +616,17 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 //
 // The handler runs in its own Scope nested in scope, the only one in which
 // `steps.<id>.error` is bound: the failure's `message`, its `type` as
-// errorType reads it, and the id of the innermost Step that failed. A handler
+// errorType reads it, the id of the innermost Step that failed, and the
+// `payload` failureOf gives it. A handler
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling, the run's
-// own lost Session — is never retried and never handled: it leaves the try at once, as does anything the
-// body or the handler hands back that is not a failure — a `core.end`, or a
-// `core.return` ending the Block call the try sits in. A run cancelled
+// An uncatchable error — a cancelled run, a breached repeat ceiling, a
+// `core.stop` at any depth of the body or of a Block it calls, the run's own
+// lost Session — is never retried and never handled: it leaves the try at
+// once, as does anything the body or the handler hands back that is not a
+// failure — a `core.end`, or a `core.return` ending the Block call the try
+// sits in. A run cancelled
 // during a wait between attempts stops with a *cancelError naming the try.
 //
 // `attempts` or `backoff_ms` that do not resolve fail the try before its body
@@ -700,10 +732,20 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 }
 
 // failureOf is the `error` a try's handler reads for err: the cause's text,
-// its type, and the id of the innermost Step that failed. An error carrying no
-// *StepError names no Step, and its message is its whole text.
+// its type, the id of the innermost Step that failed, and its payload. An
+// error carrying no *StepError names no Step, and its message is its whole
+// text.
+//
+// The payload is the `outcome` entries of the `core.fail` that raised err, and
+// an empty object for any other failure: `payload` is declared an object, so
+// it is one whatever was caught, and `error.payload.<key>` naming no entry is
+// a missing path like any other.
 func failureOf(err error) map[string]any {
-	failure := map[string]any{"message": err.Error(), "type": errorType(err), "step": ""}
+	payload := map[string]any{}
+	if _, entries, ok := outcomeError(err); ok && entries != nil {
+		payload = copyMap(entries)
+	}
+	failure := map[string]any{"message": err.Error(), "type": errorType(err), "step": "", "payload": payload}
 	if stepErr := innermostStepError(err); stepErr != nil {
 		failure["step"] = stepErr.StepID
 		if stepErr.Err != nil {

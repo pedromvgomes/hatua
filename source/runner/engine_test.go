@@ -2955,7 +2955,7 @@ func TestFailureOfReadsTheInnermostStepError(t *testing.T) {
 		{
 			"a step error inside a step error",
 			fmt.Errorf("outer: %w", &StepError{StepID: "call", Use: "block.fetch", Err: &StepError{StepID: "lookup", Use: "crm.lookup", Err: cause}}),
-			map[string]any{"message": "typed: timeout", "type": "timeout", "step": "lookup"},
+			map[string]any{"message": "typed: timeout", "type": "timeout", "step": "lookup", "payload": map[string]any{}},
 		},
 		{
 			"an innermost step error with no cause",
@@ -2964,12 +2964,13 @@ func TestFailureOfReadsTheInnermostStepError(t *testing.T) {
 				"message": `runner: step "call" (block.fetch): runner: step "lookup" (crm.lookup): <nil>`,
 				"type":    ErrorTypeError,
 				"step":    "lookup",
+				"payload": map[string]any{},
 			},
 		},
 		{
 			"no step error",
 			cause,
-			map[string]any{"message": "typed: timeout", "type": "timeout", "step": ""},
+			map[string]any{"message": "typed: timeout", "type": "timeout", "step": "", "payload": map[string]any{}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -3325,5 +3326,255 @@ func TestEngineTryWithoutAHandlerFailsWithItsBodysError(t *testing.T) {
 	}
 	if got := lookups(rec); got != 2 || len(run.trace) != 0 || len(sentTo(rec)) != 0 {
 		t.Fatalf("crm.lookup called %d times, trace = %v, sent to %v; want both attempts and nothing after", got, run.trace, sentTo(rec))
+	}
+}
+
+// failDefinition looks the customer up and fails the run with a message and
+// payload read from that lookup and a variable.
+func failDefinition(verb string) string {
+	return blockDefinition(` []`, `
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - id: halt
+    use: `+verb+`
+    with:
+      message: "no account for {{steps.lookup.customer}}"
+      outcome:
+        - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+        - { key: retries, value: "{{1 + 2}}", type: number }
+        - { key: from, value: "{{var.root}}", type: text }`)
+}
+
+// failPayload is the payload failDefinition's outcome resolves to.
+var failPayload = map[string]any{"customer": "cust-Ada", "retries": 3.0, "from": "workflow"}
+
+func TestEngineCoreFailFailsTheRunWithItsMessageAndPayload(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, failDefinition(hatua.FailVerb)), startInput())
+	var stepErr *StepError
+	var failed *failError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "halt" || !errors.As(stepErr.Err, &failed) {
+		t.Fatalf("err = %v, want a *StepError at halt wrapping the fail", err)
+	}
+	if failed.message != "no account for cust-Ada" || !reflect.DeepEqual(failed.payload, failPayload) {
+		t.Fatalf("fail = %q with %#v, want its resolved message and payload %#v", failed.message, failed.payload, failPayload)
+	}
+	if errorType(err) != ErrorTypeFail {
+		t.Fatalf("errorType = %q, want %q", errorType(err), ErrorTypeFail)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "halt" || result.Err != err || result.Ended || result.Outcome != nil {
+		t.Fatalf("result = %s at %q, ended %t, outcome %#v; want failed at halt with no outcome", result.Status, result.FailedStep, result.Ended, result.Outcome)
+	}
+	if want := []string{"lookup"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestEngineCoreTryCatchesACoreFailAndItsHandlerReadsThePayload(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+      - id: refuse
+        use: core.fail
+        with:
+          message: "refused {{steps.lookup.customer}}"
+          outcome:
+            - { key: reason, value: "{{steps.lookup.customer}}-closed", type: text }
+    handler:
+      - id: why
+        use: mail.send
+        with: { to: "{{steps.guard.error.payload.reason}}" }
+      - id: what
+        use: mail.send
+        with: { to: "{{steps.guard.error.type}}:{{steps.guard.error.step}}:{{steps.guard.error.message}}" }
+  - { id: after, use: mail.send, with: { to: done } }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the try to handle the fail", result.Status, err)
+	}
+	want := []string{"cust-Ada-closed", "fail:refuse:refused cust-Ada", "done"}
+	if got := sentTo(rec); !slices.Equal(got, want) {
+		t.Fatalf("sent to %v, want %v", got, want)
+	}
+	if got := rec.verbs()[:3]; !slices.Equal(got, []string{"crm.lookup", "crm.lookup", "mail.send"}) {
+		t.Fatalf("handlers called = %v, want the body run for both attempts before the handler", rec.verbs())
+	}
+}
+
+func TestEngineCoreStopIsNeitherCaughtNorRetried(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    with: { attempts: 3 }
+    steps:
+      - { id: before, use: mail.send, with: { to: body } }
+      - id: halt
+        use: core.stop
+        with:
+          message: halted
+          outcome:
+            - { key: code, value: "{{40 + 2}}", type: number }
+    handler:
+      - { id: handled, use: mail.send, with: { to: handler } }
+  - { id: after, use: mail.send, with: { to: never } }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	var stopped *stopError
+	if !errors.As(err, &stopped) || stopped.stepID != "halt" || stopped.message != "halted" ||
+		!reflect.DeepEqual(stopped.payload, map[string]any{"code": 42.0}) {
+		t.Fatalf("err = %v, want the stop at halt with its message and payload", err)
+	}
+	if got, want := err.Error(), `runner: step "halt" (core.stop): halted`; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "halt" {
+		t.Fatalf("result = %s at %q, want failed at halt", result.Status, result.FailedStep)
+	}
+	if got := sentTo(rec); !slices.Equal(got, []string{"body"}) {
+		t.Fatalf("sent to %v, want the body once and neither the handler nor a retry", got)
+	}
+}
+
+func TestEngineCoreStopInABlockCalledFromATryBodyIsNotCaught(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(`
+  - id: halting
+    name: Halting
+    params:
+      - { k: where, label: Where, t: text }
+    outputs: []
+    steps:
+      - { id: inside, use: mail.send, with: { to: block } }
+      - id: halt
+        use: core.stop
+        with: { message: "halted in {{params.where}}" }`, `
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - { id: call, use: block.halting, with: { where: "{{var.root}}" } }
+    handler:
+      - { id: handled, use: mail.send, with: { to: handler } }
+  - { id: after, use: mail.send, with: { to: never } }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	var stopped *stopError
+	if !errors.As(err, &stopped) || stopped.board != "halting" || stopped.payload != nil {
+		t.Fatalf("err = %v, want the stop in the halting block with no payload", err)
+	}
+	if got, want := err.Error(), `runner: step "halting/halt" (core.stop): halted in workflow`; got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "halt" {
+		t.Fatalf("result = %s at %q, want failed at halt", result.Status, result.FailedStep)
+	}
+	if got := sentTo(rec); !slices.Equal(got, []string{"block"}) {
+		t.Fatalf("sent to %v, want the block's Step once and neither the handler nor a retry", got)
+	}
+}
+
+func TestEngineCoreTryCatchesAHostErrorThatNamesItsTypeStop(t *testing.T) {
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	handlers["crm.lookup"] = rec.handler("crm.lookup", func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, &typedTestError{kind: ErrorCodeStop}
+	})
+	engine := newEngine(t, handlers)
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: handled
+        use: mail.send
+        with: { to: "{{steps.guard.error.type}}" }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the Host's error caught", result.Status, err)
+	}
+	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup", "crm.lookup", "mail.send"}) {
+		t.Fatalf("handlers called = %v, want both attempts then the handler", got)
+	}
+	if got := sentTo(rec); !slices.Equal(got, []string{"stop"}) {
+		t.Fatalf("sent to %v, want the handler to read type stop", got)
+	}
+}
+
+func TestEngineOutcomeErrorWhoseMessageDoesNotResolveFailsTheRun(t *testing.T) {
+	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
+		t.Run(verb, func(t *testing.T) {
+			engine := newEngine(t, standardHandlers(&recorder{}))
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: halt
+    use: `+verb+`
+    with: { message: "{{1 / 0}}" }`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			var templateErr *TemplateError
+			if !errors.As(err, &templateErr) || templateErr.Field != "message" {
+				t.Fatalf("err = %v, want a *TemplateError naming message", err)
+			}
+			if _, _, raised := outcomeError(err); raised {
+				t.Fatalf("err = %v, want no fail or stop raised", err)
+			}
+			if result.Status != StatusFailed || result.FailedStep != "halt" {
+				t.Fatalf("result = %s at %q, want failed at halt", result.Status, result.FailedStep)
+			}
+		})
+	}
+}
+
+func TestEngineRunsTheOutcomeErrorVerbs(t *testing.T) {
+	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
+		if !executable(hatua.RootBoard, hatua.Step{ID: "halt", Use: verb}) {
+			t.Errorf("%s is not executable on the root Board", verb)
+		}
+		if !executable("block", hatua.Step{ID: "halt", Use: verb}) {
+			t.Errorf("%s is not executable on a Block's Board", verb)
+		}
+		if executable(hatua.RootBoard, hatua.Step{ID: "halt", Use: verb, Steps: []hatua.Step{{ID: "x", Use: "mail.send"}}}) {
+			t.Errorf("%s holding Steps is executable, want it refused", verb)
+		}
+	}
+}
+
+func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.T) {
+	payload := map[string]any{"reason": "closed"}
+	caught := failureOf(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}})
+	want := map[string]any{"message": "refused", "type": ErrorTypeFail, "step": "refuse", "payload": payload}
+	if !reflect.DeepEqual(caught, want) {
+		t.Fatalf("failureOf(fail) = %#v, want %#v", caught, want)
+	}
+	caught["payload"].(map[string]any)["reason"] = "changed"
+	if payload["reason"] != "closed" {
+		t.Fatal("the caught payload shares its map with the fail's")
+	}
+	for name, err := range map[string]error{
+		"a fail declaring none":   &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}},
+		"a Host error":            &StepError{StepID: "lookup", Use: "crm.lookup", Err: errors.New("crm is down")},
+		"a Host error typed fail": &StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}},
+	} {
+		if got := failureOf(err)["payload"]; !reflect.DeepEqual(got, map[string]any{}) {
+			t.Errorf("%s: payload = %#v, want an empty object", name, got)
+		}
 	}
 }

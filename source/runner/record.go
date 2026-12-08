@@ -73,7 +73,10 @@ type record struct {
 	status   hatua.RunStatus
 	// outcome is the entries of the `core.end` that stopped the run, set as
 	// the record ends.
-	outcome  map[string]any
+	outcome map[string]any
+	// err is why the run did not succeed, as the Step that stopped it records
+	// it, set as the record ends; nil for a run that succeeded.
+	err      *hatua.RunError
 	started  time.Time
 	finished time.Time
 	root     *frame
@@ -314,14 +317,19 @@ func (r *record) endPass(err error) {
 	r.changed()
 }
 
-// end closes the record: the run's status, its outcome, when it finished, and
-// every Step still pending skipped.
-func (r *record) end(status Status, outcome map[string]any) {
+// end closes the record: the run's status, its outcome, why it failed, when it
+// finished, and every Step still pending skipped. failure is the error that
+// stopped a run that did not succeed, recorded as outcome records it on a
+// Step, so the run's `error` is the one its failing Step carries and is
+// redacted alike.
+func (r *record) end(status Status, ended map[string]any, failure error) {
 	r.finished = r.clock()
-	r.outcome = copyMap(outcome)
+	r.outcome = copyMap(ended)
 	r.status = hatua.RunFailed
 	if status == StatusSucceeded {
 		r.status = hatua.RunSucceeded
+	} else if failure != nil {
+		_, r.err = outcome(failure, r.lost(failure))
 	}
 	r.root.skipPending()
 	r.changed()
@@ -357,6 +365,7 @@ func (r *record) execution() hatua.Execution {
 		StartedAt: stamp(r.started),
 		Steps:     r.root.runs(),
 		Outcome:   copyMap(r.outcome),
+		Error:     copyError(r.err),
 	}
 	if r.status != hatua.RunRunning {
 		x.FinishedAt = stamp(r.finished)
@@ -399,25 +408,34 @@ func (f *frame) runs() []hatua.StepRun {
 // error. A cancelled run is recorded with the message its *cancelError built:
 // its text carries the context's cause, which is whatever the Host cancelled
 // it with.
+//
+// A `core.fail` or `core.stop` is recorded with its own `message`, not the
+// text of the error wrapping it, and its entries as the payload.
 func outcome(err error, lost bool) (hatua.StepStatus, *hatua.RunError) {
 	if err == nil {
 		return hatua.StepSucceeded, nil
 	}
 	message := err.Error()
+	var payload map[string]any
 	var cancelled *cancelError
 	switch {
 	case lost:
 		message = sessionLostMessage
 	case errors.As(err, &cancelled):
 		message = cancelled.recorded
+	default:
+		if raised, entries, ok := outcomeError(err); ok {
+			message, payload = raised, copyMap(entries)
+		}
 	}
-	return hatua.StepFailed, &hatua.RunError{Message: message, Code: recordedCode(err, lost)}
+	return hatua.StepFailed, &hatua.RunError{Message: message, Code: recordedCode(err, lost), Payload: payload}
 }
 
 // recordedCode is the code the record gives err: ErrorCodeSessionLost when
 // lost reports err as the run's own lost Session, ErrorCodeCancelled for a
-// cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling, and the
-// error's type as errorType reads it otherwise.
+// cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling,
+// ErrorCodeStop for a `core.stop`, and the error's type as errorType reads it
+// otherwise — ErrorTypeFail for a `core.fail`.
 //
 // A lost Session is checked first: it stops the run by cancelling its
 // context, so its error is a *cancelError too.
@@ -432,6 +450,10 @@ func recordedCode(err error, lost bool) string {
 	var ceiling *RepeatCeilingError
 	if errors.As(err, &ceiling) {
 		return ErrorCodeRepeatCeiling
+	}
+	var stopped *stopError
+	if errors.As(err, &stopped) {
+		return ErrorCodeStop
 	}
 	return errorType(err)
 }
@@ -451,6 +473,7 @@ func copyError(err *hatua.RunError) *hatua.RunError {
 		return nil
 	}
 	out := *err
+	out.Payload = copyMap(err.Payload)
 	return &out
 }
 

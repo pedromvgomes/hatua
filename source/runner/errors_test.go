@@ -2,6 +2,8 @@ package runner
 
 import (
 	"errors"
+	"fmt"
+	"reflect"
 	"testing"
 
 	hatua "hatua.dev/go"
@@ -48,5 +50,79 @@ func TestUnsafeIDErrorNamesTheIDItsKindAndItsBlock(t *testing.T) {
 		if got := c.err.Error(); got != c.want {
 			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+func TestIsCatchableReadsTheGoTypeAndNeverTheNamedType(t *testing.T) {
+	stop := &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted"}
+	fail := &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"a core.fail":                     {fail, true},
+		"a core.stop":                     {stop, false},
+		"a core.stop wrapped":             {fmt.Errorf("outer: %w", stop), false},
+		"a core.stop inside a Step error": {&StepError{StepID: "call", Use: "block.halting", Err: stop}, false},
+		"a Host error typed stop":         {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, true},
+		"a Host error typed fail":         {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, true},
+		"a repeat ceiling":                {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
+	} {
+		if got := isCatchable(c.err); got != c.want {
+			t.Errorf("%s: isCatchable(%v) = %t, want %t", name, c.err, got, c.want)
+		}
+	}
+}
+
+func TestRecordedCodeNamesAFailAndAStopAndAHostsOwnTypeAlike(t *testing.T) {
+	stop := &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted"}
+	for name, c := range map[string]struct {
+		err  error
+		want string
+	}{
+		"a core.fail":             {&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}, ErrorTypeFail},
+		"a core.stop":             {stop, ErrorCodeStop},
+		"a core.stop wrapped":     {fmt.Errorf("outer: %w", stop), ErrorCodeStop},
+		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, ErrorCodeStop},
+		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
+		"a cancelled core.stop":   {&cancelError{err: stop}, ErrorCodeCancelled},
+	} {
+		if got := recordedCode(c.err, false); got != c.want {
+			t.Errorf("%s: recordedCode = %q, want %q", name, got, c.want)
+		}
+	}
+	if got := recordedCode(stop, true); got != ErrorCodeSessionLost {
+		t.Errorf("recordedCode of the run's own loss = %q, want %q", got, ErrorCodeSessionLost)
+	}
+}
+
+func TestOutcomeRecordsAFailAndAStopByTheirOwnMessageAndPayload(t *testing.T) {
+	payload := map[string]any{"code": 42.0}
+	for name, c := range map[string]struct {
+		err  error
+		want hatua.RunError
+	}{
+		"a core.fail": {
+			&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}},
+			hatua.RunError{Message: "refused", Code: ErrorTypeFail, Payload: payload},
+		},
+		"a core.stop": {
+			&stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", payload: payload},
+			hatua.RunError{Message: "halted", Code: ErrorCodeStop, Payload: payload},
+		},
+		"a core.fail declaring no payload": {
+			&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}},
+			hatua.RunError{Message: "refused", Code: ErrorTypeFail},
+		},
+	} {
+		status, runErr := outcome(c.err, false)
+		if status != hatua.StepFailed || runErr == nil || !reflect.DeepEqual(*runErr, c.want) {
+			t.Errorf("%s: outcome = %s, %+v; want failed with %+v", name, status, runErr, c.want)
+		}
+	}
+	_, runErr := outcome(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}}, false)
+	runErr.Payload["code"] = 0.0
+	if payload["code"] != 42.0 {
+		t.Fatal("the recorded payload shares its map with the fail's")
 	}
 }

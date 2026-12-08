@@ -1222,3 +1222,72 @@ func TestTheTerminatorsAndReturnAlwaysRunOnAReWalk(t *testing.T) {
 		}
 	}
 }
+
+func TestResumeOfARunACoreFailOrStopEndedRaisesTheSameErrorAgain(t *testing.T) {
+	for verb, code := range map[string]string{hatua.FailVerb: ErrorTypeFail, hatua.StopVerb: ErrorCodeStop} {
+		t.Run(verb, func(t *testing.T) {
+			def := loadDefinition(t, failDefinition(verb))
+			h := newResumeHarness("")
+			store, _ := newSpyStore()
+			engine, _ := storeEngine(t, h.handlers(), store)
+
+			first, err := engine.Run(context.Background(), def, startInput())
+			if err == nil || first.Status != StatusFailed || first.FailedStep != "halt" {
+				t.Fatalf("Run = %s at %q, %v; want failed at halt", first.Status, first.FailedStep, err)
+			}
+			want := hatua.RunError{Message: "no account for cust-Ada", Code: code, Payload: failPayload}
+			if first.Execution.Error == nil || !reflect.DeepEqual(*first.Execution.Error, want) {
+				t.Fatalf("record error = %+v, want %+v", first.Execution.Error, want)
+			}
+			state := loadStored(t, store, "run_1")
+			if state.Status != "" || state.Outcome != nil {
+				t.Fatalf("stored run state = %q with outcome %#v, want unfinished with none", state.Status, state.Outcome)
+			}
+			if got, want := journalPaths(journalOf(store.inner, "run_1")), []string{"lookup", "halt!"}; !slices.Equal(got, want) {
+				t.Fatalf("journal = %v, want %v", got, want)
+			}
+
+			resumed, err := engine.Resume(context.Background(), def, "run_1")
+			if err == nil || resumed.Status != StatusFailed || resumed.FailedStep != "halt" {
+				t.Fatalf("Resume = %s at %q, %v; want failed at halt again", resumed.Status, resumed.FailedStep, err)
+			}
+			if err.Error() != first.Err.Error() || recordedCode(err, false) != code {
+				t.Fatalf("Resume err = %v, want %v again", err, first.Err)
+			}
+			if resumed.Execution.Error == nil || !reflect.DeepEqual(*resumed.Execution.Error, want) {
+				t.Fatalf("resumed record error = %+v, want %+v", resumed.Execution.Error, want)
+			}
+			if h.calls["lookup"] != 1 {
+				t.Fatalf("lookup called %d times, want once: the resume replays it", h.calls["lookup"])
+			}
+			if state := loadStored(t, store, "run_1"); state.Status != "" {
+				t.Fatalf("stored run state = %q after the resume, want unfinished", state.Status)
+			}
+			if got, want := journalPaths(journalOf(store.inner, "run_1")), []string{"lookup", "halt!", "halt!"}; !slices.Equal(got, want) {
+				t.Fatalf("journal = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
+func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
+	engine := newEngine(t, standardHandlers(&recorder{}))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: refuse
+    use: core.fail
+    with:
+      message: "refused in {{var.root}}"
+      outcome:
+        - { key: from, value: "{{var.root}}", type: text }`))
+	scope := newScope(engine.functions)
+	scope.SetVar("root", "restored")
+	persist := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist.state.Outputs = map[Path]map[string]any{"refuse": nil}
+	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+
+	_, err := run.steps(context.Background(), scope, def.Steps)
+	var failed *failError
+	if !errors.As(err, &failed) || failed.message != "refused in restored" || !reflect.DeepEqual(failed.payload, map[string]any{"from": "restored"}) {
+		t.Fatalf("steps = %v, want the fail raised again from the restored variables", err)
+	}
+}

@@ -25,6 +25,8 @@ const (
 	// ErrorTypeList is the type of a `core.for_each` list that is not a list:
 	// a *ListError.
 	ErrorTypeList = "list"
+	// ErrorTypeFail is the type of the failure a `core.fail` raises.
+	ErrorTypeFail = "fail"
 )
 
 // The codes a run's record gives the failures no `core.try` catches, in place
@@ -39,6 +41,8 @@ const (
 	// ErrorCodeSessionLost is the code of a run stopped because its own
 	// Execution Session was lost.
 	ErrorCodeSessionLost = "session_lost"
+	// ErrorCodeStop is the code of a run a `core.stop` ended.
+	ErrorCodeStop = "stop"
 )
 
 // Errors a Store and its Sessions report, and the engine reports when it
@@ -217,11 +221,15 @@ func errorType(err error) string {
 }
 
 // isCatchable reports whether a `core.try` may catch err, as far as err alone
-// says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
-// anywhere in its chain. Those end the run wherever they are raised: no
-// `core.try` catches one, and none retries the region it came from, because a
-// handler that caught one would keep running a run that has been told to
-// stop.
+// says: every Step error is, unless a *cancelError, a *RepeatCeilingError or a
+// *stopError is anywhere in its chain. Those end the run wherever they are
+// raised: no `core.try` catches one, and none retries the region it came from,
+// because a handler that caught one would keep running a run that has been
+// told to stop.
+//
+// Catchability is read from the Go type alone, never from the type an error
+// names: a Host error naming its type "stop" is caught like any other, and
+// only the runner raises a *stopError.
 //
 // The run's own lost Session is uncatchable too, but only the run can tell its
 // own loss from another's, so a try asks its persister as well (see
@@ -230,7 +238,61 @@ func errorType(err error) string {
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
-	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
+	var stopped *stopError
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling) && !errors.As(err, &stopped)
+}
+
+// failError is the failure a `core.fail` raises, reaching a caller as the Err
+// of the Step's *StepError: the Step's resolved `message` and its `outcome`
+// entries as the payload, nil when it declares none. Its type is
+// ErrorTypeFail, so a `core.try` catches it and its handler reads the payload
+// as `error.payload`.
+//
+// The type is unexported so that a Handler cannot raise one: a Host error that
+// names its type "fail" is recorded with that code and carries no payload.
+type failError struct {
+	message string
+	payload map[string]any
+}
+
+func (e *failError) Error() string { return e.message }
+
+// ErrorType is ErrorTypeFail.
+func (e *failError) ErrorType() string { return ErrorTypeFail }
+
+// stopError is the failure a `core.stop` raises: the Step's resolved `message`
+// and its `outcome` entries as the payload, nil when it declares none. It
+// fails the run and is uncatchable (see isCatchable), and the run's record
+// names it with ErrorCodeStop.
+//
+// StepID is the Step's id on its Board, and Board the Block it sits on, or
+// hatua.RootBoard. The type is unexported so that only a `core.stop` raises
+// one: a Handler returning an error that the runner treats as uncatchable
+// would turn any Host failure into one no `core.try` can handle.
+type stopError struct {
+	stepID  string
+	board   hatua.BoardID
+	message string
+	payload map[string]any
+}
+
+// Error names the Step, as hatua.StepKey names it, and its message.
+func (e *stopError) Error() string {
+	return fmt.Sprintf("runner: step %q (%s): %s", hatua.StepKey(e.board, e.stepID), hatua.StopVerb, e.message)
+}
+
+// outcomeError is the message and payload of the `core.fail` or `core.stop`
+// that raised err, anywhere in its chain, and whether one did.
+func outcomeError(err error) (message string, payload map[string]any, ok bool) {
+	var stopped *stopError
+	if errors.As(err, &stopped) {
+		return stopped.message, stopped.payload, true
+	}
+	var failed *failError
+	if errors.As(err, &failed) {
+		return failed.message, failed.payload, true
+	}
+	return "", nil, false
 }
 
 // cancelError is a run stopped because its context was cancelled or its

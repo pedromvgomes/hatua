@@ -10,7 +10,8 @@ const (
 	// stopped at a `core.end`, which carries its outcome.
 	StatusSucceeded Status = "succeeded"
 	// StatusFailed is a run stopped by a Step whose fields or condition did
-	// not resolve, or whose Handler returned an error.
+	// not resolve, whose Handler returned an error, or that is a `core.fail`
+	// no `core.try` caught or a `core.stop`.
 	StatusFailed Status = "failed"
 	// StatusCancelled is a run stopped because its context was cancelled or
 	// its deadline passed.
@@ -49,7 +50,8 @@ type Result struct {
 	// declares no variables.
 	Vars map[string]any
 	// FailedStep is the id of the Step that stopped the run: the one that
-	// failed, or the one running when the context was cancelled. It is empty
+	// failed — a `core.fail` or `core.stop` included — or the one running when
+	// the context was cancelled. It is empty
 	// when the run succeeded or was cancelled between Steps.
 	FailedStep string
 	// Err is why the run did not succeed, and the same error Engine.Run
