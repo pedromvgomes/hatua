@@ -22,7 +22,7 @@ const outputsOf = (use) => {
 }
 
 describe('the core manifest set', () => {
-  it('declares eight step verbs and two triggers', () => {
+  it('declares ten step verbs and two triggers', () => {
     expect(manifests.filter((manifest) => manifest.kind === 'component').map((m) => m.use)).toEqual(
       expect.arrayContaining([
         'core.fork',
@@ -30,6 +30,8 @@ describe('the core manifest set', () => {
         'core.for_each',
         'core.try',
         'core.end',
+        'core.fail',
+        'core.stop',
         'core.map',
         'core.set_var',
         'core.return',
@@ -39,12 +41,25 @@ describe('the core manifest set', () => {
       'core.manual',
       'core.schedule',
     ])
-    expect(manifests).toHaveLength(10)
+    expect(manifests).toHaveLength(12)
   })
 
   it('gives the structural verbs no fields and no outputs', () => {
-    for (const use of ['core.fork', 'core.repeat', 'core.end', 'core.set_var', 'core.return']) {
+    for (const use of ['core.fork', 'core.repeat', 'core.set_var', 'core.return']) {
       expect(fieldsOf(use), use).toEqual([])
+      expect(outputsOf(use), use).toEqual([])
+    }
+  })
+
+  it('carries an optional outcome map on every outcome verb, and no outputs', () => {
+    expect(fieldsOf('core.end')).toEqual([{ k: 'outcome', kind: 'map', req: false }])
+    for (const use of ['core.fail', 'core.stop']) {
+      expect(fieldsOf(use), use).toEqual([
+        { k: 'message', kind: 'text', req: true },
+        { k: 'outcome', kind: 'map', req: false },
+      ])
+    }
+    for (const use of ['core.end', 'core.fail', 'core.stop']) {
       expect(outputsOf(use), use).toEqual([])
     }
   })
@@ -72,6 +87,7 @@ describe('the core manifest set', () => {
           { k: 'message', t: 'text' },
           { k: 'type', t: 'text' },
           { k: 'step', t: 'text' },
+          { k: 'payload', t: 'object' },
         ],
       },
     ])

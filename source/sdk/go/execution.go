@@ -27,19 +27,23 @@ const (
 // than embedding it: painting an old run against today's definition would put
 // durations on steps that did not exist and silently drop steps that did.
 //
-// There is no run-level metadata field, deliberately. Totals and pivots are
-// derived from the per-step values below using the measure/dimension roles the
-// component manifests declare, so runners do not each invent a summary shape.
+// How the run ended is the only run-level record: Outcome holds the entries of
+// the core.end that finished it, and Error why it failed, whatever failed it.
+// Totals and pivots are derived from the per-step values below using the
+// measure/dimension roles the component manifests declare, so runners do not
+// each invent a summary shape.
 type Execution struct {
-	RunID      string        `yaml:"run_id"`
-	Status     RunStatus     `yaml:"status"`
-	Workflow   WorkflowRef   `yaml:"workflow"`
-	Trigger    *TriggerFired `yaml:"trigger,omitempty"`
-	StartedAt  string        `yaml:"started_at"`
-	FinishedAt string        `yaml:"finished_at,omitempty"`
-	DurationMS float64       `yaml:"duration_ms,omitempty"`
-	Steps      []StepRun     `yaml:"steps"`
-	Log        []LogEntry    `yaml:"log,omitempty"`
+	RunID      string         `yaml:"run_id"`
+	Status     RunStatus      `yaml:"status"`
+	Workflow   WorkflowRef    `yaml:"workflow"`
+	Trigger    *TriggerFired  `yaml:"trigger,omitempty"`
+	StartedAt  string         `yaml:"started_at"`
+	FinishedAt string         `yaml:"finished_at,omitempty"`
+	DurationMS float64        `yaml:"duration_ms,omitempty"`
+	Steps      []StepRun      `yaml:"steps"`
+	Log        []LogEntry     `yaml:"log,omitempty"`
+	Outcome    map[string]any `yaml:"outcome,omitempty"`
+	Error      *RunError      `yaml:"error,omitempty"`
 }
 
 // WorkflowRef resolves through the Host's version store.
@@ -78,10 +82,12 @@ type Iteration struct {
 }
 
 // RunError carries a stable machine code alongside the message, so a UI can
-// react without parsing prose.
+// react without parsing prose. Payload holds the outcome entries of the
+// core.fail or core.stop that raised it.
 type RunError struct {
-	Message string `yaml:"message"`
-	Code    string `yaml:"code,omitempty"`
+	Message string         `yaml:"message"`
+	Code    string         `yaml:"code,omitempty"`
+	Payload map[string]any `yaml:"payload,omitempty"`
 }
 
 // LogEntry is one line of run output.

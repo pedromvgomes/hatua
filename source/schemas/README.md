@@ -40,9 +40,9 @@ source so neither can drift from the other:
 
 - `definition-diagnostics.yaml` — the document's diagnostic codes and what each blocks, emitted to
   `packages/model/src/generated/diagnostics.ts` and `sdk/go/diagnostics.gen.go`.
-- `core-manifests.yaml` — the Component Manifests for the verbs under `core.`: the eight step verbs
-  (`core.fork`, `core.repeat`, `core.for_each`, `core.try`, `core.end`, `core.map`,
-  `core.set_var`, `core.return`) and the two triggers (`core.manual`, `core.schedule`). No Host
+- `core-manifests.yaml` — the Component Manifests for the verbs under `core.`: the ten step verbs
+  (`core.fork`, `core.repeat`, `core.for_each`, `core.try`, `core.end`, `core.fail`,
+  `core.stop`, `core.map`, `core.set_var`, `core.return`) and the two triggers (`core.manual`, `core.schedule`). No Host
   may declare a `core.` verb (ADR-0014), so Hatua ships these itself. The file is validated
   against `component-manifest.schema.yaml` at generation time and emitted as `coreManifests` in
   `packages/schema/src/generated/core.ts` and as `coreManifests` in `sdk/go/core.gen.go`.

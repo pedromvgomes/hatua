@@ -5,10 +5,15 @@ package hatua
 // TryVerb in definition.go; MappingVerb in slots.go). Every core verb has a
 // constant, so a caller never spells one as a literal.
 //
-// EndVerb stops the workflow. ManualVerb and ScheduleVerb are Trigger verbs:
-// a run started by hand, and a run started on a cron schedule.
+// EndVerb, FailVerb and StopVerb finish the run and carry its outcome: EndVerb
+// as succeeded, FailVerb as failed with an error a core.try catches, and
+// StopVerb as failed with an error nothing catches. ManualVerb and ScheduleVerb
+// are Trigger verbs: a run started by hand, and a run started on a cron
+// schedule.
 const (
 	EndVerb      = "core.end"
+	FailVerb     = "core.fail"
+	StopVerb     = "core.stop"
 	ManualVerb   = "core.manual"
 	ScheduleVerb = "core.schedule"
 )

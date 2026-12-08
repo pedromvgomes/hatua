@@ -418,6 +418,8 @@ describe('the core verbs’ manifests', () => {
     'core.for_each',
     'core.try',
     'core.end',
+    'core.fail',
+    'core.stop',
     'core.map',
     'core.set_var',
     'core.return',
@@ -425,9 +427,9 @@ describe('the core verbs’ manifests', () => {
     'core.schedule',
   ]
 
-  it('declare exactly the ten core verbs, each once', () => {
+  it('declare exactly the twelve core verbs, each once', () => {
     const uses = coreManifests.map((m) => m.use)
-    expect(uses).toHaveLength(10)
+    expect(uses).toHaveLength(12)
     expect(new Set(uses).size).toBe(uses.length)
     expect([...uses].sort()).toEqual([...CORE_VERBS].sort())
   })
@@ -502,6 +504,25 @@ describe('the core verbs’ manifests', () => {
         use: 'core.fork',
         branches: [
           { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
+          {
+            label: 'Broken',
+            when: '{{ var.count < 0 }}',
+            steps: [
+              {
+                id: 'broken',
+                use: 'core.fail',
+                with: {
+                  message: 'The count went negative',
+                  outcome: [{ key: 'count', value: '{{ var.count }}', type: 'number' }],
+                },
+              },
+            ],
+          },
+          {
+            label: 'Runaway',
+            when: '{{ var.count > 100 }}',
+            steps: [{ id: 'runaway', use: 'core.stop', with: { message: 'The count ran away' } }],
+          },
           { label: 'Otherwise', steps: [] },
         ],
       },

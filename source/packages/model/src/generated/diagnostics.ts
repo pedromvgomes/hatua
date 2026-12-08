@@ -24,6 +24,7 @@ export type DefinitionCode =
   | 'RETURN_OUTSIDE_BLOCK'
   | 'BLOCK_PATH_WITHOUT_RETURN'
   | 'STEP_AFTER_RETURN'
+  | 'STEP_AFTER_END'
   | 'BLOCK_ID_DUPLICATE'
   | 'DECLARATION_KEY_DUPLICATE'
   | 'STEP_ID_DUPLICATE'
@@ -124,6 +125,11 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     code: 'STEP_AFTER_RETURN',
     blocks: 'publish',
     message: 'Nothing after `core.return` can run.',
+  },
+  STEP_AFTER_END: {
+    code: 'STEP_AFTER_END',
+    blocks: 'publish',
+    message: 'Nothing after this step can run, because it finishes the workflow.',
   },
   BLOCK_ID_DUPLICATE: {
     code: 'BLOCK_ID_DUPLICATE',

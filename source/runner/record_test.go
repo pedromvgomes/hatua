@@ -209,7 +209,7 @@ func TestRecordMarksAFailedStepWithItsErrorAndCode(t *testing.T) {
 		t.Fatalf("record = %s: %s, want failed: %s", x.Status, got, want)
 	}
 	lookup := stepRun(t, x.Steps, "lookup")
-	if want := (hatua.RunError{Message: err.Error(), Code: "unavailable"}); lookup.Error == nil || *lookup.Error != want {
+	if want := (hatua.RunError{Message: err.Error(), Code: "unavailable"}); lookup.Error == nil || !reflect.DeepEqual(*lookup.Error, want) {
 		t.Fatalf("lookup error = %+v, want %+v", lookup.Error, want)
 	}
 	if lookup.Output != nil {
@@ -308,7 +308,7 @@ func TestRecordGivesEachLoopPassItsOwnIteration(t *testing.T) {
 	if second.Error == nil || !strings.Contains(second.Error.Message, "mailbox b is full") || second.Error.Code != ErrorTypeError {
 		t.Fatalf("pass 1 error = %+v, want the send's failure", second.Error)
 	}
-	if each.Error == nil || *each.Error != *second.Error {
+	if each.Error == nil || !reflect.DeepEqual(each.Error, second.Error) {
 		t.Fatalf("each error = %+v, want the failing pass's %+v", each.Error, second.Error)
 	}
 }

@@ -50,6 +50,10 @@ export const error = z.strictObject({
    * Stable machine code, so the UI can react without parsing prose.
    */
   code: z.string().optional(),
+  /**
+   * The `outcome` entries of the `core.fail` or `core.stop` that raised the error, as an object.
+   */
+  payload: z.record(z.string(), z.unknown()).optional(),
 })
 export type Error = z.infer<typeof error>
 
@@ -70,7 +74,7 @@ export type LogEntry = z.infer<typeof logEntry>
 /**
  * The record of one run of a Workflow Definition, rendered as run history. The Runner (hatua.dev/runner) produces one for each run, and a Host may also hand one in from its own runner. Hatua only reads it: the designer never edits an execution.
  * An execution REFERENCES its definition by version rather than embedding it. That is why published versions are immutable and retained — painting a three-week-old run against today's definition would put durations on steps that did not exist and silently drop steps that did.
- * There is no run-level metadata block. Totals and pivots (`tokens per model`, `tokens per step`) are derived by Hatua from the per-step values below, using the `measure` / `dimension` roles the component manifests declare. That keeps runners from each inventing their own summary shape.
+ * How the run ended is recorded on the run itself: `outcome` when a `core.end` finished it, and `error` when it failed by any cause. Nothing else is run-level. Totals and pivots (`tokens per model`, `tokens per step`) are derived by Hatua from the per-step values below, using the `measure` / `dimension` roles the component manifests declare. That keeps runners from each inventing their own summary shape.
  */
 export const workflowExecution = z.strictObject({
   run_id: z.string().min(1),
@@ -102,6 +106,16 @@ export const workflowExecution = z.strictObject({
   },
   get log() {
     return z.array(logEntry).optional()
+  },
+  /**
+   * The `outcome` entries of the `core.end` that finished the run, as an object. Absent when the run finished any other way.
+   */
+  outcome: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * Why the run failed, whatever failed it. A `core.fail` or `core.stop` sets `code` to `fail` or `stop` and `payload` to its `outcome` entries. Absent unless `status` is `failed`.
+   */
+  get error() {
+    return error.optional()
   },
 })
 export type WorkflowExecution = z.infer<typeof workflowExecution>
