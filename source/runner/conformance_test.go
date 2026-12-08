@@ -459,7 +459,7 @@ func checkExpectedError(t *testing.T, want *expectedError, result Result, err er
 		t.Errorf("error %q does not contain %q", err.Error(), want.Message)
 	}
 	if want.Type != "" {
-		if got := errorType(err); got != want.Type {
+		if got := errorType(err, raiserOf(err)); got != want.Type {
 			t.Errorf("error type = %q, want %q (err: %v)", got, want.Type, err)
 		}
 	}

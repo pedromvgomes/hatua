@@ -323,7 +323,7 @@ func TestAPersisterForgetsWhenAStepStartedOnceItEnds(t *testing.T) {
 		session: startSession(t, store, "run_1"),
 		clock:   time.Now,
 		started: map[Path]time.Time{},
-		owner:   &lossOwner{runID: "run_1"},
+		owner:   &runOwner{runID: "run_1"},
 	}
 	step := hatua.Step{ID: "lookup", Use: "crm.lookup"}
 	p.start("lookup")

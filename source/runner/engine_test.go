@@ -1273,7 +1273,7 @@ steps:
 	if !errors.As(err, &conditionErr) || conditionErr.Actual != expressions.TypeNull {
 		t.Fatalf("err = %v, want a *ConditionError for null", err)
 	}
-	if got := errorType(err); got != ErrorTypeExpression {
+	if got := errorType(err, nil); got != ErrorTypeExpression {
 		t.Fatalf("errorType = %q, want %q", got, ErrorTypeExpression)
 	}
 	if !isCatchable(err) {
@@ -1555,8 +1555,8 @@ func TestErrorTypeReadsTheFirstTypeInTheChain(t *testing.T) {
 		{"list", &StepError{Err: &ListError{Actual: expressions.TypeText}}, ErrorTypeList},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := errorType(tc.err); got != tc.want {
-				t.Fatalf("errorType(%v) = %q, want %q", tc.err, got, tc.want)
+			if got := errorType(tc.err, nil); got != tc.want {
+				t.Fatalf("errorType(%v, nil) = %q, want %q", tc.err, got, tc.want)
 			}
 		})
 	}
@@ -1685,7 +1685,7 @@ func TestEngineRepeatFailsAnUntilThatIsNotABoolean(t *testing.T) {
 	if !errors.As(err, &templateErr) || templateErr.Field != "until" {
 		t.Fatalf("err = %v, want a *TemplateError naming until", err)
 	}
-	if !isCatchable(err) || errorType(err) != ErrorTypeExpression {
+	if !isCatchable(err) || errorType(err, nil) != ErrorTypeExpression {
 		t.Fatalf("err = %v, want a catchable expression error", err)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "loop" {
@@ -1901,7 +1901,7 @@ func TestEngineForEachFailsAListThatIsNotAList(t *testing.T) {
 			if !errors.As(err, &listErr) || listErr.Actual != tc.want {
 				t.Fatalf("err = %v, want a *ListError for %s", err, tc.want)
 			}
-			if got := errorType(err); got != ErrorTypeList {
+			if got := errorType(err, nil); got != ErrorTypeList {
 				t.Fatalf("errorType = %q, want %q", got, ErrorTypeList)
 			}
 			if !isCatchable(err) {
@@ -2974,7 +2974,7 @@ func TestFailureOfReadsTheInnermostStepError(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := failureOf(tc.err); !reflect.DeepEqual(got, tc.want) {
+			if got := failureOf(tc.err, nil); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("failureOf = %#v, want %#v", got, tc.want)
 			}
 		})
@@ -3282,7 +3282,7 @@ func TestEngineForEachFailsAListThatDoesNotResolve(t *testing.T) {
 		t.Fatalf("err = %v, want a *StepError at each", err)
 	}
 	var templateErr *TemplateError
-	if !errors.As(err, &templateErr) || errorType(err) != ErrorTypeExpression {
+	if !errors.As(err, &templateErr) || errorType(err, nil) != ErrorTypeExpression {
 		t.Fatalf("err = %v, want an expression *TemplateError", err)
 	}
 	if len(run.trace) != 0 || len(sentTo(rec)) != 0 {
@@ -3362,8 +3362,8 @@ func TestEngineCoreFailFailsTheRunWithItsMessageAndPayload(t *testing.T) {
 	if failed.message != "no account for cust-Ada" || !reflect.DeepEqual(failed.payload, failPayload) {
 		t.Fatalf("fail = %q with %#v, want its resolved message and payload %#v", failed.message, failed.payload, failPayload)
 	}
-	if errorType(err) != ErrorTypeFail {
-		t.Fatalf("errorType = %q, want %q", errorType(err), ErrorTypeFail)
+	if errorType(err, raiserOf(err)) != ErrorTypeFail {
+		t.Fatalf("errorType = %q, want %q", errorType(err, raiserOf(err)), ErrorTypeFail)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "halt" || result.Err != err || result.Ended || result.Outcome != nil {
 		t.Fatalf("result = %s at %q, ended %t, outcome %#v; want failed at halt with no outcome", result.Status, result.FailedStep, result.Ended, result.Outcome)
@@ -3519,6 +3519,91 @@ func TestEngineCoreTryCatchesAHostErrorThatNamesItsTypeStop(t *testing.T) {
 	}
 }
 
+// nestedRunLookup is a crm.lookup Handler that runs failDefinition(verb) on
+// an Engine of its own and returns that run's error, as a Host Step that
+// starts a run of its own does. runs counts the nested runs.
+func nestedRunLookup(t *testing.T, verb string, runs *int) Handler {
+	inner := newEngine(t, standardHandlers(&recorder{}))
+	def := loadDefinition(t, failDefinition(verb))
+	return func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		*runs++
+		_, err := inner.Run(ctx, def, startInput())
+		return nil, err
+	}
+}
+
+func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(t *testing.T) {
+	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
+		t.Run(verb, func(t *testing.T) {
+			rec := &recorder{}
+			runs := 0
+			var caught map[string]any
+			handlers := standardHandlers(rec)
+			handlers["crm.lookup"] = nestedRunLookup(t, verb, &runs)
+			handlers["data.shape"] = func(_ context.Context, f map[string]any) (map[string]any, error) {
+				caught = f
+				return map[string]any{}, nil
+			}
+			engine := newEngine(t, handlers)
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    with: { attempts: 3 }
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: why
+        use: data.shape
+        with: { entries: "{{steps.guard.error.payload}}" }
+      - id: what
+        use: mail.send
+        with: { to: "{{steps.guard.error.type}}" }
+  - { id: after, use: mail.send, with: { to: done } }`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Run = %s, %v; want the try to handle the nested run's %s", result.Status, err, verb)
+			}
+			if runs != 3 {
+				t.Fatalf("nested runs = %d, want every attempt to run one", runs)
+			}
+			if got := caught["entries"]; !reflect.DeepEqual(got, map[string]any{}) {
+				t.Fatalf("error.payload = %#v, want an empty object, not the nested run's outcome", got)
+			}
+			if got := sentTo(rec); !slices.Equal(got, []string{ErrorTypeError, "done"}) {
+				t.Fatalf("sent to %v, want the handler to read type error, then the Step after the try", got)
+			}
+		})
+	}
+}
+
+func TestEngineRecordsAnotherRunsUncaughtFailOrStopAsAnOrdinaryFailure(t *testing.T) {
+	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
+		t.Run(verb, func(t *testing.T) {
+			runs := 0
+			handlers := standardHandlers(&recorder{})
+			handlers["crm.lookup"] = nestedRunLookup(t, verb, &runs)
+			engine := newEngine(t, handlers)
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - { id: after, use: mail.send, with: { to: never } }`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			if err == nil || result.Status != StatusFailed || result.FailedStep != "lookup" {
+				t.Fatalf("Run = %s at %q, %v; want failed at lookup", result.Status, result.FailedStep, err)
+			}
+			want := hatua.RunError{Message: err.Error(), Code: ErrorTypeError}
+			if got := result.Execution.Error; got == nil || !reflect.DeepEqual(*got, want) {
+				t.Fatalf("record error = %+v, want %+v", got, want)
+			}
+		})
+	}
+}
+
 func TestEngineOutcomeErrorWhoseMessageDoesNotResolveFailsTheRun(t *testing.T) {
 	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
 		t.Run(verb, func(t *testing.T) {
@@ -3533,7 +3618,7 @@ func TestEngineOutcomeErrorWhoseMessageDoesNotResolveFailsTheRun(t *testing.T) {
 			if !errors.As(err, &templateErr) || templateErr.Field != "message" {
 				t.Fatalf("err = %v, want a *TemplateError naming message", err)
 			}
-			if _, _, raised := outcomeError(err); raised {
+			if _, _, raised := outcomeError(err, nil); raised {
 				t.Fatalf("err = %v, want no fail or stop raised", err)
 			}
 			if result.Status != StatusFailed || result.FailedStep != "halt" {
@@ -3559,7 +3644,7 @@ func TestEngineRunsTheOutcomeErrorVerbs(t *testing.T) {
 
 func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.T) {
 	payload := map[string]any{"reason": "closed"}
-	caught := failureOf(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}})
+	caught := failureOf(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}}, nil)
 	want := map[string]any{"message": "refused", "type": ErrorTypeFail, "step": "refuse", "payload": payload}
 	if !reflect.DeepEqual(caught, want) {
 		t.Fatalf("failureOf(fail) = %#v, want %#v", caught, want)
@@ -3573,7 +3658,7 @@ func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.
 		"a Host error":            &StepError{StepID: "lookup", Use: "crm.lookup", Err: errors.New("crm is down")},
 		"a Host error typed fail": &StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}},
 	} {
-		if got := failureOf(err)["payload"]; !reflect.DeepEqual(got, map[string]any{}) {
+		if got := failureOf(err, nil)["payload"]; !reflect.DeepEqual(got, map[string]any{}) {
 			t.Errorf("%s: payload = %#v, want an empty object", name, got)
 		}
 	}

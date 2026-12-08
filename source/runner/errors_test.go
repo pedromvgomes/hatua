@@ -53,23 +53,85 @@ func TestUnsafeIDErrorNamesTheIDItsKindAndItsBlock(t *testing.T) {
 	}
 }
 
+// raiserOf is the run that raised the first `core.fail` or `core.stop` in
+// err's chain, so a test reads a run's returned error as that run reads it.
+func raiserOf(err error) *runOwner {
+	var owner *runOwner
+	inChain(err, func(e error) bool {
+		switch raised := e.(type) {
+		case *stopError:
+			owner = raised.owner
+			return true
+		case *failError:
+			owner = raised.owner
+			return true
+		}
+		return false
+	})
+	return owner
+}
+
 func TestIsCatchableReadsTheGoTypeAndNeverTheNamedType(t *testing.T) {
-	stop := &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted"}
 	fail := &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}
 	for name, c := range map[string]struct {
 		err  error
 		want bool
 	}{
-		"a core.fail":                     {fail, true},
-		"a core.stop":                     {stop, false},
-		"a core.stop wrapped":             {fmt.Errorf("outer: %w", stop), false},
-		"a core.stop inside a Step error": {&StepError{StepID: "call", Use: "block.halting", Err: stop}, false},
-		"a Host error typed stop":         {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, true},
-		"a Host error typed fail":         {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, true},
-		"a repeat ceiling":                {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
+		"a core.fail":             {fail, true},
+		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, true},
+		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, true},
+		"a repeat ceiling":        {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
 	} {
 		if got := isCatchable(c.err); got != c.want {
 			t.Errorf("%s: isCatchable(%v) = %t, want %t", name, c.err, got, c.want)
+		}
+	}
+}
+
+func TestOwnsStopIsTrueOnlyForTheRunsOwnStopAtAnyDepth(t *testing.T) {
+	own := &runOwner{runID: "run_1"}
+	p := &persister{owner: own}
+	stop := &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", owner: own}
+	foreign := &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", owner: &runOwner{runID: "run_1"}}
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"its own core.stop":                     {stop, true},
+		"its own core.stop wrapped":             {fmt.Errorf("outer: %w", stop), true},
+		"its own core.stop inside a Step error": {&StepError{StepID: "call", Use: "block.halting", Err: stop}, true},
+		"its own core.stop joined":              {errors.Join(errors.New("commit"), stop), true},
+		"another run's core.stop":               {&StepError{StepID: "nested", Use: "crm.run", Err: foreign}, false},
+		"a Host error typed stop":               {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, false},
+	} {
+		if got := p.ownsStop(c.err); got != c.want {
+			t.Errorf("%s: ownsStop(%v) = %t, want %t", name, c.err, got, c.want)
+		}
+	}
+}
+
+func TestAnotherRunsFailOrStopIsAnOrdinaryFailure(t *testing.T) {
+	own := &runOwner{runID: "run_1"}
+	other := &runOwner{runID: "run_1"}
+	payload := map[string]any{"secret": "inner"}
+	for name, err := range map[string]error{
+		"a core.fail": &StepError{StepID: "nested", Use: "crm.run", Err: &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload, owner: other}}},
+		"a core.stop": &StepError{StepID: "nested", Use: "crm.run", Err: &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", payload: payload, owner: other}},
+	} {
+		if code := recordedCode(err, false, own); code != ErrorTypeError {
+			t.Errorf("%s: recordedCode = %q, want %q", name, code, ErrorTypeError)
+		}
+		if _, _, raised := outcomeError(err, own); raised {
+			t.Errorf("%s: outcomeError found a fail or stop this run did not raise", name)
+		}
+		_, runErr := outcome(err, false, own)
+		want := hatua.RunError{Message: err.Error(), Code: ErrorTypeError}
+		if runErr == nil || !reflect.DeepEqual(*runErr, want) {
+			t.Errorf("%s: outcome = %+v, want %+v", name, runErr, want)
+		}
+		caught := failureOf(err, own)
+		if caught["type"] != ErrorTypeError || !reflect.DeepEqual(caught["payload"], map[string]any{}) {
+			t.Errorf("%s: failureOf = %#v, want type %q and an empty payload", name, caught, ErrorTypeError)
 		}
 	}
 }
@@ -87,11 +149,11 @@ func TestRecordedCodeNamesAFailAndAStopAndAHostsOwnTypeAlike(t *testing.T) {
 		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
 		"a cancelled core.stop":   {&cancelError{err: stop}, ErrorCodeCancelled},
 	} {
-		if got := recordedCode(c.err, false); got != c.want {
+		if got := recordedCode(c.err, false, nil); got != c.want {
 			t.Errorf("%s: recordedCode = %q, want %q", name, got, c.want)
 		}
 	}
-	if got := recordedCode(stop, true); got != ErrorCodeSessionLost {
+	if got := recordedCode(stop, true, nil); got != ErrorCodeSessionLost {
 		t.Errorf("recordedCode of the run's own loss = %q, want %q", got, ErrorCodeSessionLost)
 	}
 }
@@ -115,12 +177,12 @@ func TestOutcomeRecordsAFailAndAStopByTheirOwnMessageAndPayload(t *testing.T) {
 			hatua.RunError{Message: "refused", Code: ErrorTypeFail},
 		},
 	} {
-		status, runErr := outcome(c.err, false)
+		status, runErr := outcome(c.err, false, nil)
 		if status != hatua.StepFailed || runErr == nil || !reflect.DeepEqual(*runErr, c.want) {
 			t.Errorf("%s: outcome = %s, %+v; want failed with %+v", name, status, runErr, c.want)
 		}
 	}
-	_, runErr := outcome(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}}, false)
+	_, runErr := outcome(&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload}}, false, nil)
 	runErr.Payload["code"] = 0.0
 	if payload["code"] != 42.0 {
 		t.Fatal("the recorded payload shares its map with the fail's")

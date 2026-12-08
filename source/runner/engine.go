@@ -439,7 +439,8 @@ type RunInput struct {
 // `error`, the error recorded on the Step that stopped it: for a `core.fail` or
 // `core.stop` its `message`, the code `fail` or `stop`, and its entries as the
 // `payload`; for any other Step failure the error's text and its type as
-// errorType reads it. A cancelled run names the code
+// errorType reads it — another run's `core.fail` or `core.stop`, which a
+// Handler returned, included. A cancelled run names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
 // it, with a message naming that Step and whether the run was cancelled or its
 // deadline passed, never the context's cause, which the returned error still
@@ -535,7 +536,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // and Resume both end here, so a resumed run finishes exactly as a fresh one
 // does.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
-	rec := newRecord(e, def, in, persist.ownsLoss)
+	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
 	// failure is what the record names the run's failure by: the error of the
@@ -548,7 +549,6 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	var cancelled *cancelError
 	var stepErr *StepError
 	var ceiling *RepeatCeilingError
-	var stopped *stopError
 	switch {
 	case err == nil:
 		result.Status = StatusSucceeded
@@ -580,13 +580,14 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		// the finished record WithRecorder hands it finds the run free.
 		release()
 	}
+	stopped := ownedStop(err, persist.runOwner())
 	switch {
 	case err == nil:
 	case errors.As(err, &stepErr):
 		result.FailedStep = stepErr.StepID
 	case errors.As(err, &ceiling):
 		result.FailedStep = ceiling.StepID
-	case errors.As(err, &stopped):
+	case stopped != nil:
 		result.FailedStep = stopped.stepID
 	}
 	result.Err = err

@@ -298,9 +298,10 @@ type persister struct {
 	// cancel ends the run's context, with a runLoss as its cause when the
 	// Session is lost.
 	cancel context.CancelCauseFunc
-	// owner marks every runLoss this run raises, telling its own lost
-	// Session from another run's.
-	owner *lossOwner
+	// owner marks every runLoss, failError and stopError this run raises,
+	// telling its own lost Session, `core.fail` and `core.stop` from another
+	// run's.
+	owner *runOwner
 
 	state RunState
 	// pending is the journal entries the next commit appends, in order.
@@ -339,7 +340,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
-		owner:     &lossOwner{runID: in.RunID},
+		owner:     &runOwner{runID: in.RunID},
 		state: RunState{
 			Version:         NoRunStateVersion,
 			RunID:           in.RunID,
@@ -369,7 +370,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
-		owner:     &lossOwner{runID: state.RunID},
+		owner:     &runOwner{runID: state.RunID},
 		state:     state,
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
@@ -516,6 +517,22 @@ func (p *persister) lose(err error) error {
 // not, is not this run's.
 func (p *persister) ownsLoss(err error) bool {
 	return p != nil && err != nil && errors.Is(err, &runLoss{owner: p.owner})
+}
+
+// ownsStop reports whether err carries this run's own `core.stop`: a
+// *stopError the run raised. One a Handler returns, from a run it started
+// itself, is not this run's.
+func (p *persister) ownsStop(err error) bool {
+	return ownedStop(err, p.runOwner()) != nil
+}
+
+// runOwner is the identity this run marks its `core.fail`s and `core.stop`s
+// with, nil for a nil *persister.
+func (p *persister) runOwner() *runOwner {
+	if p == nil {
+		return nil
+	}
+	return p.owner
 }
 
 // refreshVars reads the live variables into the Run State, copying only those

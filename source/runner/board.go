@@ -308,9 +308,10 @@ func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
 // `outcome` entries against scope, each typed by the type it declares, and
 // fails the run with them. A `core.fail` returns a *StepError whose Err is a
 // *failError, which a `core.try` around it catches; a `core.stop` returns a
-// *stopError, which nothing catches. Either is journaled as the Step's failure
-// and enters nothing in the Run State, so a re-walk that reaches it resolves
-// both again and fails the run again.
+// *stopError, which nothing in this run catches. Either is marked with the
+// run's owner, so a run a Handler returns it to tells it from its own. Either
+// is journaled as the Step's failure and enters nothing in the Run State, so a
+// re-walk that reaches it resolves both again and fails the run again.
 //
 // A field that does not resolve fails the Step with a *StepError whose Err is
 // a *TemplateError naming it, as for any other Step.
@@ -326,9 +327,9 @@ func (b *boardRun) raise(scope *Scope, step hatua.Step) error {
 		payload = copyMap(normalizeMap(entries))
 	}
 	if step.Use == hatua.StopVerb {
-		return &stopError{stepID: step.ID, board: b.board, message: message, payload: payload}
+		return &stopError{stepID: step.ID, board: b.board, message: message, payload: payload, owner: b.persist.runOwner()}
 	}
-	return b.fail(step, &failError{message: message, payload: payload})
+	return b.fail(step, &failError{message: message, payload: payload, owner: b.persist.runOwner()})
 }
 
 // ret runs a `core.return`: it binds the Block's declared outputs from its
@@ -621,13 +622,14 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling, a
-// `core.stop` at any depth of the body or of a Block it calls, the run's own
-// lost Session — is never retried and never handled: it leaves the try at
-// once, as does anything the body or the handler hands back that is not a
-// failure — a `core.end`, or a `core.return` ending the Block call the try
-// sits in. A run cancelled
-// during a wait between attempts stops with a *cancelError naming the try.
+// An uncatchable error — a cancelled run, a breached repeat ceiling, the
+// run's own `core.stop` at any depth of the body or of a Block it calls, the
+// run's own lost Session — is never retried and never handled: it leaves the
+// try at once, as does anything the body or the handler hands back that is
+// not a failure — a `core.end`, or a `core.return` ending the Block call the
+// try sits in. A `core.stop` or a lost Session a Handler returns from a run
+// it started itself is a failure like any other. A run cancelled during a
+// wait between attempts stops with a *cancelError naming the try.
 //
 // `attempts` or `backoff_ms` that do not resolve fail the try before its body
 // runs, with a *StepError naming the try, which this try does not catch.
@@ -671,7 +673,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 			b.persist.leaveBody(path)
 			return flowNext, b.complete(ctx, step, path, nil)
 		}
-		if !isCatchable(err) || b.persist.ownsLoss(err) {
+		if !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) {
 			return next, err
 		}
 		failure = err
@@ -690,7 +692,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		return flowNext, failure
 	}
 	b.persist.leaveBody(path)
-	caught := failureOf(failure)
+	caught := failureOf(failure, b.persist.runOwner())
 	b.persist.handling(path, caught)
 	return b.handle(ctx, scope, step, path, caught)
 }
@@ -736,16 +738,17 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 // error carrying no *StepError names no Step, and its message is its whole
 // text.
 //
-// The payload is the `outcome` entries of the `core.fail` that raised err, and
-// an empty object for any other failure: `payload` is declared an object, so
-// it is one whatever was caught, and `error.payload.<key>` naming no entry is
-// a missing path like any other.
-func failureOf(err error) map[string]any {
+// The payload is the `outcome` entries of the `core.fail` that owner, the
+// run the try is in, raised as err, and an empty object for any other failure
+// — another run's `core.fail` a Handler returned included: `payload` is
+// declared an object, so it is one whatever was caught, and
+// `error.payload.<key>` naming no entry is a missing path like any other.
+func failureOf(err error, owner *runOwner) map[string]any {
 	payload := map[string]any{}
-	if _, entries, ok := outcomeError(err); ok && entries != nil {
+	if _, entries, ok := outcomeError(err, owner); ok && entries != nil {
 		payload = copyMap(entries)
 	}
-	failure := map[string]any{"message": err.Error(), "type": errorType(err), "step": "", "payload": payload}
+	failure := map[string]any{"message": err.Error(), "type": errorType(err, owner), "step": "", "payload": payload}
 	if stepErr := innermostStepError(err); stepErr != nil {
 		failure["step"] = stepErr.StepID
 		if stepErr.Err != nil {

@@ -1251,7 +1251,7 @@ func TestResumeOfARunACoreFailOrStopEndedRaisesTheSameErrorAgain(t *testing.T) {
 			if err == nil || resumed.Status != StatusFailed || resumed.FailedStep != "halt" {
 				t.Fatalf("Resume = %s at %q, %v; want failed at halt again", resumed.Status, resumed.FailedStep, err)
 			}
-			if err.Error() != first.Err.Error() || recordedCode(err, false) != code {
+			if err.Error() != first.Err.Error() || recordedCode(err, false, raiserOf(err)) != code {
 				t.Fatalf("Resume err = %v, want %v again", err, first.Err)
 			}
 			if resumed.Execution.Error == nil || !reflect.DeepEqual(*resumed.Execution.Error, want) {
