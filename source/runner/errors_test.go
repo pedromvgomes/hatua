@@ -71,6 +71,42 @@ func raiserOf(err error) *runOwner {
 	return owner
 }
 
+func TestInChainFindsAMatchAtAnyDepthOfAWrappedOrJoinedChain(t *testing.T) {
+	target := errors.New("target")
+	isTarget := func(e error) bool { return e == target }
+	for name, c := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"no error":                       {nil, false},
+		"the error itself":               {target, true},
+		"wrapped":                        {fmt.Errorf("outer: %w", target), true},
+		"first of a join":                {errors.Join(target, errors.New("other")), true},
+		"last of a join":                 {errors.Join(errors.New("other"), target), true},
+		"wrapped inside a join":          {errors.Join(errors.New("other"), fmt.Errorf("outer: %w", target)), true},
+		"a join inside a wrap":           {fmt.Errorf("outer: %w", errors.Join(errors.New("other"), target)), true},
+		"a join nested in a join":        {errors.Join(errors.New("a"), errors.Join(errors.New("b"), target)), true},
+		"absent from a wrap":             {fmt.Errorf("outer: %w", errors.New("other")), false},
+		"absent from a join":             {errors.Join(errors.New("a"), errors.New("b")), false},
+		"absent from a join in a wrap":   {fmt.Errorf("outer: %w", errors.Join(errors.New("a"), errors.New("b"))), false},
+		"a chain ending without a match": {&StepError{StepID: "call", Use: "crm.run"}, false},
+	} {
+		if got := inChain(c.err, isTarget); got != c.want {
+			t.Errorf("%s: inChain = %t, want %t", name, got, c.want)
+		}
+	}
+}
+
+func TestOutcomeErrorReadsTheRunsOwnFailFromAJoinedChain(t *testing.T) {
+	own := &runOwner{runID: "run_1"}
+	payload := map[string]any{"code": 42.0}
+	fail := &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload, owner: own}}
+	message, entries, raised := outcomeError(errors.Join(errors.New("commit"), fail), own)
+	if !raised || message != "refused" || !reflect.DeepEqual(entries, payload) {
+		t.Errorf("outcomeError = %q, %#v, %t; want %q, %#v and raised", message, entries, raised, "refused", payload)
+	}
+}
+
 func TestIsCatchableReadsTheGoTypeAndNeverTheNamedType(t *testing.T) {
 	fail := &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}
 	for name, c := range map[string]struct {
