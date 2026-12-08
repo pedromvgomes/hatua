@@ -860,6 +860,32 @@ func TestNewEngineRefusesAHostFunctionShadowingACoreOne(t *testing.T) {
 	}
 }
 
+func TestNewEngineRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespaceAndName(t *testing.T) {
+	host, err := expressions.HostFunctions(
+		[]expressions.FunctionSpec{{
+			Namespace: "crm",
+			Name:      "greet",
+			Qualified: "crm.hello",
+			Params:    []expressions.ParamSpec{{Name: "name", Type: expressions.TypeText}},
+			Returns:   expressions.TypeText,
+		}},
+		map[string]expressions.FunctionImpl{
+			"crm.hello": func(args []expressions.Value, _ expressions.Context) expressions.Value {
+				return "Hello, " + args[0].(string)
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("HostFunctions: %v", err)
+	}
+	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(host)); err == nil {
+		t.Fatal("NewEngine accepted crm.greet qualified as crm.hello")
+	}
+	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(greetFunctions(t))); err != nil {
+		t.Fatalf("NewEngine refused a consistent Host function: %v", err)
+	}
+}
+
 func TestNewEngineRejectsANilRegistry(t *testing.T) {
 	if _, err := NewEngine(nil, nil); !errors.Is(err, ErrNilRegistry) {
 		t.Fatalf("err = %v, want ErrNilRegistry", err)

@@ -339,7 +339,16 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	e.functions = functions
 	for _, name := range slices.Sorted(maps.Keys(e.host)) {
-		e.hostSpecs = append(e.hostSpecs, e.host[name].Spec)
+		spec := e.host[name].Spec
+		// The validator addresses a Host function as Namespace.Name while the
+		// registry and the evaluator address it by Qualified. When they differ, a
+		// call passes the check under one name and fails at run time under the
+		// other, after earlier Steps have already run.
+		if want := spec.Namespace + "." + spec.Name; name != spec.Qualified || spec.Qualified != want {
+			return nil, fmt.Errorf("runner: host function %q is registered as %q but declares namespace and name %q",
+				name, spec.Qualified, want)
+		}
+		e.hostSpecs = append(e.hostSpecs, spec)
 	}
 	return e, nil
 }
