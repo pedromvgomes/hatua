@@ -418,6 +418,8 @@ describe('the core verbs’ manifests', () => {
     'core.for_each',
     'core.try',
     'core.end',
+    'core.fail',
+    'core.stop',
     'core.map',
     'core.set_var',
     'core.return',
@@ -425,9 +427,9 @@ describe('the core verbs’ manifests', () => {
     'core.schedule',
   ]
 
-  it('declare exactly the ten core verbs, each once', () => {
+  it('declare exactly the twelve core verbs, each once', () => {
     const uses = coreManifests.map((m) => m.use)
-    expect(uses).toHaveLength(10)
+    expect(uses).toHaveLength(12)
     expect(new Set(uses).size).toBe(uses.length)
     expect([...uses].sort()).toEqual([...CORE_VERBS].sort())
   })
@@ -502,6 +504,25 @@ describe('the core verbs’ manifests', () => {
         use: 'core.fork',
         branches: [
           { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
+          {
+            label: 'Broken',
+            when: '{{ var.count < 0 }}',
+            steps: [
+              {
+                id: 'broken',
+                use: 'core.fail',
+                with: {
+                  message: 'The count went negative',
+                  outcome: [{ key: 'count', value: '{{ var.count }}', type: 'number' }],
+                },
+              },
+            ],
+          },
+          {
+            label: 'Runaway',
+            when: '{{ var.count > 100 }}',
+            steps: [{ id: 'runaway', use: 'core.stop', with: { message: 'The count ran away' } }],
+          },
           { label: 'Otherwise', steps: [] },
         ],
       },
@@ -586,6 +607,18 @@ describe('the core verbs’ manifests', () => {
     const host = indexManifests([manifest({ use: 'component.email.send' })])
     validateDefinition(everyCoreVerb(), host)
     expect([...host.keys()]).toEqual(['component.email.send'])
+  })
+
+  // Each verb that ends the run ends the path it sits on, so a Step after one
+  // in the same list is unreachable and refuses publish.
+  it.each(['core.end', 'core.fail', 'core.stop'])('end the path at %s', (verb) => {
+    const doc = workflow([
+      { id: 'last', use: verb, with: { message: 'Done' } },
+      { id: 'later', use: 'core.set_var' },
+    ])
+    const after = validateDefinition(doc, new Map()).all.filter((d) => d.code === 'STEP_AFTER_END')
+    expect(after).toHaveLength(1)
+    expect(after[0]).toMatchObject({ stepId: 'later', blocks: 'publish' })
   })
 })
 

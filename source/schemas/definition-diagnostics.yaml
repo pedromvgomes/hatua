@@ -198,6 +198,15 @@ codes:
       The same failure as an unconditional branch that swallows the ones behind
       it, and reported the same way.
 
+  - code: STEP_AFTER_END
+    blocks: publish
+    message: "Nothing after this step can run, because it finishes the workflow."
+    summary: >-
+      A Step after a `core.end`, `core.fail` or `core.stop` in the same list.
+      STEP_AFTER_RETURN's failure for the verbs that end the run rather than a
+      block, and its own code because the sentence differs: `core.return` hands
+      back a block's outputs, and these finish the workflow.
+
   - code: BLOCK_ID_DUPLICATE
     blocks: publish
     message: 'More than one block is called "{name}".'

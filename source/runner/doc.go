@@ -11,7 +11,10 @@
 // only and resolves the core verbs through hatua.CoreManifests, so a Host
 // registers handlers for its own Components and nothing else. core.fork,
 // core.set_var, core.map, core.repeat, core.for_each, core.try, block calls and
-// core.return execute by walking Boards recursively. A core.repeat stops with
+// core.return execute by walking Boards recursively. Three terminators end a
+// run wherever they sit and carry its outcome: core.end ends it succeeded,
+// core.fail ends it failed with an error a core.try catches, and core.stop
+// ends it failed with an error nothing catches. A core.repeat stops with
 // an uncatchable error once a single entry into the loop runs its body past the
 // engine's repeat ceiling (DefaultRepeatCeiling unless WithRepeatCeiling says
 // otherwise).

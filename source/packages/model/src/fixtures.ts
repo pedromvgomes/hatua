@@ -93,6 +93,33 @@ export const MANIFESTS: Manifest[] = [
   },
   {
     kind: 'component',
+    use: 'core.end',
+    name: 'End',
+    fields: [{ k: 'outcome', label: 'Outcome', kind: 'map' }],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.fail',
+    name: 'Fail',
+    fields: [
+      { k: 'message', label: 'Message', kind: 'text', req: true },
+      { k: 'outcome', label: 'Details', kind: 'map' },
+    ],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.stop',
+    name: 'Stop',
+    fields: [
+      { k: 'message', label: 'Message', kind: 'text', req: true },
+      { k: 'outcome', label: 'Details', kind: 'map' },
+    ],
+    outputs: [],
+  },
+  {
+    kind: 'component',
     use: 'component.agent.act',
     name: 'Run agent',
     fields: [{ k: 'connection', label: 'Model', kind: 'conn', conn_type: 'llm', req: true }],

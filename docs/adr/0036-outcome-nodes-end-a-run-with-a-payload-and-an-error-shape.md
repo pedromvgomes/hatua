@@ -65,3 +65,10 @@ Block path that ends in one discharges its `core.return` obligation. A `core.try
 the path only when its body and its handler each end in a terminator, so a body ending in
 `core.fail` does not terminate the path when the handler does not. A call to a Block never
 terminates the caller's path: validation does not cross Boards.
+
+`STEP_AFTER_END` blocks publish, like `STEP_AFTER_RETURN`, and the runner refuses any definition the
+validator rejects. A Published Version holding a Step after a `core.end`, `core.fail` or `core.stop`
+in the same list (the root Board included) is therefore refused by the engine's Run and Resume with
+an `InvalidDefinitionError` naming the Step; the Host republishes it without the unreachable Step.
+Treating the code as advisory in the runner was rejected: the engine starts only definitions the
+validator accepts.

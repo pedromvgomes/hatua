@@ -104,6 +104,52 @@ components:
     fields: []
     outputs: []
   - kind: component
+    use: core.end
+    name: End
+    group: Built-in
+    icon: /icons/end.svg
+    blurb: Finish the workflow here, as a success.
+    fields:
+      - k: outcome
+        label: Outcome
+        kind: map
+        hint: Values the run finishes with, under the names you give them.
+    outputs: []
+  - kind: component
+    use: core.fail
+    name: Fail
+    group: Built-in
+    icon: /icons/fail.svg
+    blurb: Finish the workflow here as failed. An Attempt around it can catch the failure.
+    fields:
+      - k: message
+        label: Message
+        kind: text
+        req: true
+        hint: What went wrong, as it reads in the run's history.
+      - k: outcome
+        label: Details
+        kind: map
+        hint: Values the failure carries, under the names you give them.
+    outputs: []
+  - kind: component
+    use: core.stop
+    name: Stop
+    group: Built-in
+    icon: /icons/stop.svg
+    blurb: Finish the workflow here as failed, with nothing able to catch it.
+    fields:
+      - k: message
+        label: Message
+        kind: text
+        req: true
+        hint: What went wrong, as it reads in the run's history.
+      - k: outcome
+        label: Details
+        kind: map
+        hint: Values the failure carries, under the names you give them.
+    outputs: []
+  - kind: component
     use: core.for_each
     name: For each
     group: Built-in
@@ -170,3 +216,4 @@ components:
           - { k: message, label: Message, t: text }
           - { k: type, label: Type, t: text }
           - { k: step, label: Failed step, t: text }
+          - { k: payload, label: Details, t: object }

@@ -1,0 +1,49 @@
+# A core.end resolves its outcome entries, each typed by the type it declares,
+# and the run ends succeeded with them as the record's run-level outcome. The
+# Step carries no output of its own, and a succeeded run records no error.
+description: a core.end carries its outcome into the record
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_end_outcome
+  name: End outcome
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - { id: lookup, use: crm.lookup, with: { name: "{{triggers.start.name}}" } }
+    - id: done
+      use: core.end
+      with:
+        outcome:
+          - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+          - { key: total, value: "{{1 + 2}}", type: number }
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+
+expect:
+  status: succeeded
+  trace: [lookup, done]
+  execution:
+    status: succeeded
+    outcome: { customer: cust-Ada, total: 3 }
+    steps:
+      lookup: succeeded
+      done:
+        status: succeeded
+        resolved_input:
+          outcome: { customer: cust-Ada, total: 3 }

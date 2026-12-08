@@ -55,14 +55,14 @@ and behave differently, and telling them apart means already knowing which one H
 
 ## The SDKs ship the `core.*` manifests
 
-The SDK, in Go and in TypeScript, carries the **Component Manifest** for every `core.*` verb: eight
-step verbs (`fork`, `repeat`, `for_each`, `try`, `end`, `map`, `set_var`, `return`) and two triggers
+The SDK, in Go and in TypeScript, carries the **Component Manifest** for every `core.*` verb: ten
+step verbs (`fork`, `repeat`, `for_each`, `try`, `end`, `fail`, `stop`, `map`, `set_var`, `return`) and two triggers
 (`manual`, `schedule`). They are written once, in `source/schemas/core-manifests.yaml`, and generated
 into both languages. A Host declares none of them. The validators add the SDK's entry for each core
 verb the Host's manifest set does not declare, and the set is exported as `CoreManifests()` in Go and
 `coreManifests` from `@hatua/schema`.
 
-The alternative is every Host copying ten manifests it did not write and cannot usefully change, and
+The alternative is every Host copying twelve manifests it did not write and cannot usefully change, and
 the two SDKs each holding a second opinion about what `core.for_each` takes. A root Hatua owns is a
 root whose contract Hatua owns.
 

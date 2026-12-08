@@ -8,7 +8,8 @@ same kind of thing, and a card carries its icon, its name and its verb — so a
 row of cards all wearing one glyph makes the icon the only part of the card that
 is not telling the reader anything. The catalogue's verbs each get their own:
 a split for `core.fork`, a loop for `core.for_each`, a shield for `core.try`,
-an exit for `core.return`.
+an exit for `core.return`, a tick for `core.end`, a cross for `core.fail` and a
+square for `core.stop`.
 
 These belong to the Host, not to Hatua. `@hatua/react` ships no icon set and
 never will: a name is only meaningful against a set, and a Host adding a

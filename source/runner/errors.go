@@ -25,6 +25,8 @@ const (
 	// ErrorTypeList is the type of a `core.for_each` list that is not a list:
 	// a *ListError.
 	ErrorTypeList = "list"
+	// ErrorTypeFail is the type of the failure a `core.fail` raises.
+	ErrorTypeFail = "fail"
 )
 
 // The codes a run's record gives the failures no `core.try` catches, in place
@@ -39,6 +41,8 @@ const (
 	// ErrorCodeSessionLost is the code of a run stopped because its own
 	// Execution Session was lost.
 	ErrorCodeSessionLost = "session_lost"
+	// ErrorCodeStop is the code of a run a `core.stop` ended.
+	ErrorCodeStop = "stop"
 )
 
 // Errors a Store and its Sessions report, and the engine reports when it
@@ -114,12 +118,13 @@ const sessionLostMessage = "the execution session was lost"
 // errors.Is(err, ErrSessionLost) or errors.As into a *SessionLostError.
 type runLoss struct {
 	lost  *SessionLostError
-	owner *lossOwner
+	owner *runOwner
 }
 
-// lossOwner is the identity a run marks its own losses with. It is never
-// zero-sized, so two runs' owners are never the same pointer.
-type lossOwner struct {
+// runOwner is the identity a run marks its own losses, `core.fail`s and
+// `core.stop`s with. It is never zero-sized, so two runs' owners are never
+// the same pointer.
+type runOwner struct {
 	runID string
 }
 
@@ -203,11 +208,27 @@ type TypedError interface {
 }
 
 // errorType is the type err names: the ErrorType of the first TypedError in
-// its chain, "decode" for a *FieldError, and "error" otherwise.
-func errorType(err error) string {
+// its chain, "decode" for a *FieldError, and "error" otherwise. A *failError
+// that owner did not raise names no type: it is another run's `core.fail`,
+// which a Handler returned, and an ordinary failure of this one.
+func errorType(err error, owner *runOwner) string {
 	var typed TypedError
 	if errors.As(err, &typed) {
-		return typed.ErrorType()
+		if failed, ok := typed.(*failError); !ok || failed.owner == owner {
+			return typed.ErrorType()
+		}
+		// The first TypedError is another run's `core.fail`; the type is the
+		// next one's, past every failError owner did not raise.
+		if inChain(err, func(e error) bool {
+			if failed, ok := e.(*failError); ok && failed.owner != owner {
+				return false
+			}
+			t, ok := e.(TypedError)
+			typed = t
+			return ok
+		}) {
+			return typed.ErrorType()
+		}
 	}
 	var field *FieldError
 	if errors.As(err, &field) {
@@ -220,17 +241,131 @@ func errorType(err error) string {
 // says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
 // anywhere in its chain. Those end the run wherever they are raised: no
 // `core.try` catches one, and none retries the region it came from, because a
-// handler that caught one would keep running a run that has been told to
-// stop.
+// handler that caught one would keep running a run that has been told to stop.
 //
-// The run's own lost Session is uncatchable too, but only the run can tell its
-// own loss from another's, so a try asks its persister as well (see
-// persister.ownsLoss). A *SessionLostError that is not the run's own is caught
-// like any other failure.
+// The run's own lost Session and the run's own `core.stop` are uncatchable
+// too, but only the run can tell its own from another's, so a try asks its
+// persister as well (see persister.ownsLoss and persister.ownsStop). A
+// *SessionLostError or a *stopError that is not the run's own — one a Handler
+// returns from a run it started itself — is caught like any other failure.
+//
+// Catchability is read from the Go type alone, never from the type an error
+// names: a Host error naming its type "stop" is caught like any other, and
+// only the runner raises a *stopError.
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
 	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
+}
+
+// failError is the failure a `core.fail` raises, reaching a caller as the Err
+// of the Step's *StepError: the Step's resolved `message` and its `outcome`
+// entries as the payload, nil when it declares none. Its type is
+// ErrorTypeFail, so a `core.try` catches it and its handler reads the payload
+// as `error.payload`.
+//
+// owner is the run that raised it. Only the run's own failError is a
+// `core.fail` to it: one a Handler returns, from a run it started itself, is
+// an ordinary Step failure of type "error", recorded under its own text and
+// handed to a `core.try`'s handler with no payload, so another run's outcome
+// entries never reach this run's `error.payload` or its record.
+//
+// The type is unexported so that a Handler cannot raise one: a Host error that
+// names its type "fail" is recorded with that code and carries no payload.
+type failError struct {
+	message string
+	payload map[string]any
+	owner   *runOwner
+}
+
+func (e *failError) Error() string { return e.message }
+
+// ErrorType is ErrorTypeFail.
+func (e *failError) ErrorType() string { return ErrorTypeFail }
+
+// stopError is the failure a `core.stop` raises: the Step's resolved `message`
+// and its `outcome` entries as the payload, nil when it declares none. It
+// fails the run that raised it, owner, and is uncatchable there (see
+// isCatchable), and that run's record names it with ErrorCodeStop.
+//
+// Only the run's own stopError stops it. One a Handler returns, from a run it
+// started itself, is an ordinary Step failure of the run that called the
+// Handler: a `core.try` retries and handles it like any other, and the record
+// gives it type "error", its own text and no payload.
+//
+// StepID is the Step's id on its Board, and Board the Block it sits on, or
+// hatua.RootBoard. The type is unexported so that only a `core.stop` raises
+// one: a Handler returning an error that the runner treats as uncatchable
+// would turn any Host failure into one no `core.try` can handle.
+type stopError struct {
+	stepID  string
+	board   hatua.BoardID
+	message string
+	payload map[string]any
+	owner   *runOwner
+}
+
+// Error names the Step, as hatua.StepKey names it, and its message.
+func (e *stopError) Error() string {
+	return fmt.Sprintf("runner: step %q (%s): %s", hatua.StepKey(e.board, e.stepID), hatua.StopVerb, e.message)
+}
+
+// ownedStop is the *stopError owner raised, anywhere in err's chain, or nil
+// when owner raised none.
+func ownedStop(err error, owner *runOwner) *stopError {
+	var stopped *stopError
+	inChain(err, func(e error) bool {
+		s, ok := e.(*stopError)
+		if ok && s.owner == owner {
+			stopped = s
+		}
+		return stopped != nil
+	})
+	return stopped
+}
+
+// outcomeError is the message and payload of the `core.fail` or `core.stop`
+// that owner raised, anywhere in err's chain, and whether one did. Another
+// run's is none of them.
+func outcomeError(err error, owner *runOwner) (message string, payload map[string]any, ok bool) {
+	if stopped := ownedStop(err, owner); stopped != nil {
+		return stopped.message, stopped.payload, true
+	}
+	var failed *failError
+	if inChain(err, func(e error) bool {
+		f, ok := e.(*failError)
+		if ok && f.owner == owner {
+			failed = f
+		}
+		return failed != nil
+	}) {
+		return failed.message, failed.payload, true
+	}
+	return "", nil, false
+}
+
+// inChain reports whether match holds for err or any error it wraps, visited
+// depth first in the order errors.As visits them.
+func inChain(err error, match func(error) bool) bool {
+	for err != nil {
+		if match(err) {
+			return true
+		}
+		switch wrapped := err.(type) {
+		case interface{ Unwrap() error }:
+			err = wrapped.Unwrap()
+		case interface{ Unwrap() []error }:
+			for _, e := range wrapped.Unwrap() {
+				if inChain(e, match) {
+					return true
+				}
+			}
+			return false
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // cancelError is a run stopped because its context was cancelled or its

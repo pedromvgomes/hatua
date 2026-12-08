@@ -250,11 +250,11 @@ func WithResources(r *Resources) Option {
 // container it reaches and running each Block a Step calls. Every Step on the
 // root Board and on every Block it reaches, however deeply nested, must be one
 // the engine interprets — a condition `core.fork`, `core.repeat`,
-// `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`, a Block
-// call or, inside a Block, `core.return` — or a Host Step whose verb has a
-// Handler; a definition holding any other Step there is refused before
-// anything runs, so a run never stops halfway because it reached something it
-// cannot execute.
+// `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`,
+// `core.fail`, `core.stop`, a Block call or, inside a Block, `core.return` — or
+// a Host Step whose verb has a Handler; a definition holding any other Step
+// there is refused before anything runs, so a run never stops halfway because
+// it reached something it cannot execute.
 //
 // An Engine is safe for concurrent use: each Run builds its own Scope, and
 // every Scope shares the Engine's function registry, which nothing writes to
@@ -393,7 +393,13 @@ type RunInput struct {
 // `attempts`, waiting `backoff_ms` between them, and when the last attempt
 // fails runs its handler with the failure bound as `steps.<id>.error`; a
 // `core.set_var` writes a Board variable; a `core.map` records its entries as
-// its output; a `core.end`, at any depth and on any Board, stops the run.
+// its output; a `core.end`, at any depth and on any Board, resolves its
+// `outcome` entries, each typed by the type it declares, and stops the run as
+// succeeded with them as Result.Outcome. A `core.fail` or `core.stop`, at any
+// depth and on any Board, resolves its `message` and its `outcome` entries and
+// fails the run with them: a `core.try` around a `core.fail` catches it, its
+// handler reading the entries as `error.payload`, and nothing catches a
+// `core.stop`.
 //
 // A Block call runs the Block's Steps in a Scope of their own: the call's
 // `with:` map resolved against the caller's Scope and typed by the Block's
@@ -415,12 +421,12 @@ type RunInput struct {
 //
 // Once Steps have started, Run always returns a Result, and returns its Err
 // as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
-// or an error matching ErrSessionLost, for StatusFailed — a lost Execution
-// Session fails the run even when it stopped the run by cancelling its
-// context; and for StatusCancelled an error that wraps context.Cause(ctx),
-// which is ctx.Err() unless the caller cancelled with a cause, checked before
-// each Step, after a Handler fails and throughout a `core.try`'s wait between
-// attempts.
+// the error of a `core.stop`, or an error matching ErrSessionLost, for
+// StatusFailed — a lost Execution Session fails the run even when it stopped
+// the run by cancelling its context; and for StatusCancelled an error that
+// wraps context.Cause(ctx), which is ctx.Err() unless the caller cancelled with
+// a cause, checked before each Step, after a Handler fails and throughout a
+// `core.try`'s wait between attempts.
 //
 // Once Steps have started, the run also builds its Workflow Execution, the
 // record of the run, and returns it as Result.Execution. Its `run_id` is
@@ -428,7 +434,13 @@ type RunInput struct {
 // with in.Payload. Its `started_at`, `finished_at` and every `duration_ms`
 // read the clock WithClock gives, time.Now otherwise — never in.Now. Its
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
-// run that failed or was cancelled; a cancelled one names the code
+// run that failed or was cancelled. A run a `core.end` stopped carries that
+// Step's entries as its `outcome`. A run that did not succeed carries an
+// `error`, the error recorded on the Step that stopped it: for a `core.fail` or
+// `core.stop` its `message`, the code `fail` or `stop`, and its entries as the
+// `payload`; for any other Step failure the error's text and its type as
+// errorType reads it — another run's `core.fail` or `core.stop`, which a
+// Handler returned, included. A cancelled run names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
 // it, with a message naming that Step and whether the run was cancelled or its
 // deadline passed, never the context's cause, which the returned error still
@@ -448,7 +460,8 @@ type RunInput struct {
 // loop's pass boundary, and the start of each attempt of a Host Step. Each
 // commit appends the journal entries of the Steps that ended since the last,
 // failures included, and deletes the Checkpoint of each Step it records
-// succeeding. The run's final commit marks a run that succeeded as finished.
+// succeeding. The run's final commit marks a run that succeeded as finished,
+// with the outcome of the `core.end` that stopped it, if one did.
 // A final commit that fails fails the run, whether it had succeeded, failed or
 // been cancelled, with an error matching ErrSessionLost that also wraps the
 // run's own error, if any: its end was never durably recorded.
@@ -523,9 +536,14 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // and Resume both end here, so a resumed run finishes exactly as a fresh one
 // does.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
-	rec := newRecord(e, def, in, persist.ownsLoss)
+	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
+	// failure is what the record names the run's failure by: the error of the
+	// Step that stopped it, before the cancellation is unwrapped from it or a
+	// failed final commit joined to it, so the record redacts it as it redacted
+	// that Step's.
+	failure := err
 
 	result := Result{Steps: run.trace, Vars: scope.currentVars(), Ended: next == flowEnd}
 	var cancelled *cancelError
@@ -553,21 +571,30 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		if !persist.ownsLoss(err) {
 			if commitErr := persist.finish(ctx, result.Status); commitErr != nil {
 				result.Status, err = StatusFailed, errors.Join(commitErr, err)
+				if failure == nil {
+					failure = commitErr
+				}
 			}
 		}
 		// The Session is let go before the record ends, so a Host acting on
 		// the finished record WithRecorder hands it finds the run free.
 		release()
 	}
+	stopped := ownedStop(err, persist.runOwner())
 	switch {
 	case err == nil:
 	case errors.As(err, &stepErr):
 		result.FailedStep = stepErr.StepID
 	case errors.As(err, &ceiling):
 		result.FailedStep = ceiling.StepID
+	case stopped != nil:
+		result.FailedStep = stopped.stepID
 	}
 	result.Err = err
-	rec.end(result.Status)
+	if result.Status == StatusSucceeded && result.Ended {
+		result.Outcome = persist.endedWith()
+	}
+	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
 	return result, err
 }
@@ -801,8 +828,8 @@ func reachableBoards(def hatua.Definition) []hatua.Board {
 // executable reports whether the engine can run step on board: a condition
 // `core.fork` holding only Branches, a `core.repeat` or `core.for_each`
 // holding only a body, a `core.try` holding only a body and a handler, or a
-// leaf that is a `core.end`, `core.set_var`, `core.map`, a Block call, a
-// `core.return` on a Block's Board, or a Host verb.
+// leaf that is a `core.end`, `core.fail`, `core.stop`, `core.set_var`,
+// `core.map`, a Block call, a `core.return` on a Block's Board, or a Host verb.
 //
 // A fork is a condition fork when any Branch carries a `when`; one where
 // none does is a parallel fork, which the engine does not run. A
@@ -822,7 +849,7 @@ func executable(board hatua.BoardID, step hatua.Step) bool {
 		return false
 	}
 	switch step.Use {
-	case EndVerb, hatua.SetVarVerb, hatua.MappingVerb:
+	case EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.SetVarVerb, hatua.MappingVerb:
 		return true
 	case hatua.ReturnVerb:
 		return board != hatua.RootBoard

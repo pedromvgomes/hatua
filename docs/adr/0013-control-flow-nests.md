@@ -56,7 +56,7 @@ the Host supplies it to every execution, so it is available on every path of eve
 intersection to compute. Anything else a Block needs, it takes as a parameter.
 
 The same reasoning admits a further consequence: **early exit is safe.** A jump that only ever goes to
-the *end* — a future `core.stop` or `core.fail` — adds no inbound path to any Step, so scope is
+the *end* — `core.stop` or `core.fail` (ADR-0036) — adds no inbound path to any Step, so scope is
 untouched. It is **joins** that break static scope, not jumps.
 
 ## Blocks are also the flattening tool
@@ -197,7 +197,7 @@ condition fork is first-match-wins, so one whose every branch is conditional can
 and fall straight through. A return inside a `core.for_each` body exits the Block early and is perfectly
 legal, but it never discharges the obligation, because the list may be empty and the body may never
 run. A `core.repeat`'s body does discharge it, for the mirror-image reason, and the section below
-settles why. A `core.try` discharges it only when both its regions do, which is this same
+settles why. A `core.try` discharges it only when both its regions end in a terminator, whichever one, which is this same
 all-branches reasoning asked of a region that may or may not execute. That is the same reasoning that keeps sibling branches out of scope, applied to time
 instead of to paths. Steps sitting after a return on the same path can never run, and are reported the way an
 unconditional Branch that swallows the ones behind it already is.
@@ -215,7 +215,7 @@ unconditional Branch that swallows the ones behind it already is.
 
 **The body runs, then `until` is evaluated; false runs it again.** A pre-tested loop was the
 alternative and is refused, because the two are not symmetric. A pre-tested loop is expressible as a
-post-tested one whose body opens with a `core.fork` — a `core.return`, a future `core.stop`, or
+post-tested one whose body opens with a `core.fork` — a terminator (`core.return`, `core.stop`), or
 simply nothing on the other branch. A post-tested loop is expressible as a pre-tested one only by
 **duplicating the body** above the loop, which is the deduplication cost `blocks:` exists to pay
 back, reintroduced by a control-flow choice. The motivating cases decide the same way: "send it back
@@ -335,7 +335,7 @@ are **numbers**, and `number` is a mappable field kind, so that argument is simp
 Putting them in a structural key by analogy would be copying a conclusion without its reason, and
 would cost a schema key, a diagnostic and a form control that a manifest field gives for nothing.
 
-**A `core.try` discharges a Block's return obligation only when BOTH regions return.** The body always
+**A `core.try` ends the path only when BOTH regions end in a terminator, whichever one.** The body always
 runs, which on its own looks like the `core.repeat` argument — but a failure part-way through the body
 is precisely what a try exists to admit, and that path leaves the body unfinished and enters the
 handler instead. So every path out of a try goes through the body *or* through the handler, and a
@@ -478,8 +478,8 @@ re-runs the whole body. When the attempts run out the handler runs, with `steps.
 - A handler that completes has handled the failure, and the run continues after the try. A handler
   that fails fails the try with its own error.
 
-A breached repeat ceiling and a cancelled run are uncatchable: a `core.try` neither retries nor
-handles them, because a handler that caught either would keep running a run that has been told to
+A breached repeat ceiling, a cancelled run and a `core.stop` are uncatchable: a `core.try` neither
+retries nor handles them (ADR-0036), because a handler that caught either would keep running a run that has been told to
 stop.
 
 **Variables are the Board's, and nothing resets them.** A write made inside a failed attempt of a

@@ -104,8 +104,16 @@ steps:
     use: crm.lookup
     with:
       name: "{{triggers.start.name}}"
-  - id: stop
-    use: core.end
+  - id: decide
+    use: core.fork
+    branches:
+      - label: Found
+        when: "{{steps.lookup.customer == 'cust-Ada'}}"
+        steps:
+          - id: stop
+            use: core.end
+      - label: Otherwise
+        steps: []
   - id: notify
     use: mail.send
     with:
@@ -121,12 +129,14 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	want := []string{
-		"running: lookup=pending stop=pending notify=pending",
-		"running: lookup=running stop=pending notify=pending",
-		"running: lookup=succeeded stop=pending notify=pending",
-		"running: lookup=succeeded stop=running notify=pending",
-		"running: lookup=succeeded stop=succeeded notify=pending",
-		"succeeded: lookup=succeeded stop=succeeded notify=skipped",
+		"running: lookup=pending decide=pending stop=pending notify=pending",
+		"running: lookup=running decide=pending stop=pending notify=pending",
+		"running: lookup=succeeded decide=pending stop=pending notify=pending",
+		"running: lookup=succeeded decide=running stop=pending notify=pending",
+		"running: lookup=succeeded decide=running stop=running notify=pending",
+		"running: lookup=succeeded decide=running stop=succeeded notify=pending",
+		"running: lookup=succeeded decide=succeeded stop=succeeded notify=pending",
+		"succeeded: lookup=succeeded decide=succeeded stop=succeeded notify=skipped",
 	}
 	if got := seen.outlines(); !slices.Equal(got, want) {
 		t.Fatalf("emissions =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -142,8 +152,8 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 	if want := (hatua.TriggerFired{ID: "start", Payload: map[string]any{"name": "Ada"}}); final.Trigger == nil || !reflect.DeepEqual(*final.Trigger, want) {
 		t.Fatalf("trigger = %+v, want %+v", final.Trigger, want)
 	}
-	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.006Z" || final.DurationMS != 5 {
-		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.006 and 5ms", final.StartedAt, final.FinishedAt, final.DurationMS)
+	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.008Z" || final.DurationMS != 7 {
+		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.008 and 7ms", final.StartedAt, final.FinishedAt, final.DurationMS)
 	}
 	if running := seen.got[0]; running.FinishedAt != "" || running.DurationMS != 0 {
 		t.Fatalf("a running record finished at %q after %vms, want neither", running.FinishedAt, running.DurationMS)
@@ -170,11 +180,80 @@ func TestRecordIsBuiltWithoutARecorder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got, want := outline(result.Execution.Steps), "lookup=succeeded stop=succeeded notify=skipped"; got != want {
+	if got, want := outline(result.Execution.Steps), "lookup=succeeded decide=succeeded stop=succeeded notify=skipped"; got != want {
 		t.Fatalf("steps = %s, want %s", got, want)
 	}
 	if result.Execution.Status != hatua.RunSucceeded || result.Execution.StartedAt == "" || result.Execution.FinishedAt == "" {
 		t.Fatalf("record = %+v, want a finished, succeeded run", result.Execution)
+	}
+}
+
+func TestRecordCarriesTheOutcomeOfTheCoreEndThatStoppedTheRun(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+	def := loadDefinition(t, strings.Replace(endEarlyDefinition, `
+          - id: stop
+            use: core.end`, `
+          - id: stop
+            use: core.end
+            with:
+              outcome:
+                - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+                - { key: found, value: "{{true}}", type: boolean }`, 1))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := map[string]any{"customer": "cust-Ada", "found": true}
+	final := seen.got[len(seen.got)-1]
+	if !reflect.DeepEqual(final.Outcome, want) || !reflect.DeepEqual(result.Execution.Outcome, want) {
+		t.Fatalf("record outcome = %#v, returned %#v; want %#v", final.Outcome, result.Execution.Outcome, want)
+	}
+	if stop := stepRun(t, final.Steps, "stop"); !reflect.DeepEqual(stop.ResolvedInput, map[string]any{"outcome": want}) {
+		t.Fatalf("stop resolved_input = %#v, want its outcome %#v", stop.ResolvedInput, want)
+	}
+	for i, x := range seen.got[:len(seen.got)-1] {
+		if x.Outcome != nil {
+			t.Fatalf("emission %d (%s) carries outcome %#v, want none before the run ends", i, x.Status, x.Outcome)
+		}
+	}
+	result.Execution.Outcome["customer"] = "changed"
+	if final.Outcome["customer"] != "cust-Ada" {
+		t.Fatalf("an emitted outcome changed with the returned one: %#v", final.Outcome)
+	}
+
+	text, err := yaml.Marshal(final)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var read struct {
+		Outcome map[string]any `yaml:"outcome"`
+	}
+	if err := yaml.Unmarshal(text, &read); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(read.Outcome, want) {
+		t.Fatalf("record writes outcome %#v, want %#v", read.Outcome, want)
+	}
+}
+
+func TestRecordCarriesNoOutcomeForACoreEndDeclaringNone(t *testing.T) {
+	engine := recordEngine(t, standardHandlers(&recorder{}))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, endEarlyDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Execution.Outcome != nil {
+		t.Fatalf("record outcome = %#v, want none", result.Execution.Outcome)
+	}
+	text, err := yaml.Marshal(result.Execution)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(text), "\noutcome:") {
+		t.Fatalf("record writes an outcome:\n%s", text)
 	}
 }
 
@@ -209,7 +288,7 @@ func TestRecordMarksAFailedStepWithItsErrorAndCode(t *testing.T) {
 		t.Fatalf("record = %s: %s, want failed: %s", x.Status, got, want)
 	}
 	lookup := stepRun(t, x.Steps, "lookup")
-	if want := (hatua.RunError{Message: err.Error(), Code: "unavailable"}); lookup.Error == nil || *lookup.Error != want {
+	if want := (hatua.RunError{Message: err.Error(), Code: "unavailable"}); lookup.Error == nil || !reflect.DeepEqual(*lookup.Error, want) {
 		t.Fatalf("lookup error = %+v, want %+v", lookup.Error, want)
 	}
 	if lookup.Output != nil {
@@ -308,7 +387,7 @@ func TestRecordGivesEachLoopPassItsOwnIteration(t *testing.T) {
 	if second.Error == nil || !strings.Contains(second.Error.Message, "mailbox b is full") || second.Error.Code != ErrorTypeError {
 		t.Fatalf("pass 1 error = %+v, want the send's failure", second.Error)
 	}
-	if each.Error == nil || *each.Error != *second.Error {
+	if each.Error == nil || !reflect.DeepEqual(each.Error, second.Error) {
 		t.Fatalf("each error = %+v, want the failing pass's %+v", each.Error, second.Error)
 	}
 }
@@ -1157,7 +1236,11 @@ func checkNoCauseRecorded(t *testing.T, records []hatua.Execution, want string) 
 		if strings.Contains(string(data), "db.example.invalid") {
 			t.Fatalf("record %d carries the cancel cause:\n%s", i, data)
 		}
-		for _, runErr := range recordedErrors(x.Steps) {
+		errs := recordedErrors(x.Steps)
+		if x.Error != nil {
+			errs = append(errs, *x.Error)
+		}
+		for _, runErr := range errs {
 			if runErr.Code == ErrorCodeCancelled && !strings.HasPrefix(runErr.Message, "the run") {
 				t.Fatalf("record %d error = %+v, want a fixed cancellation", i, runErr)
 			}
@@ -1241,6 +1324,9 @@ func TestTheRecordOfACancelledRunCarriesNoneOfTheCancelCause(t *testing.T) {
 				t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
 			}
 			checkNoCauseRecorded(t, append(seen.got, result.Execution), tc.want)
+			if runErr := result.Execution.Error; runErr == nil || runErr.Message != tc.want || runErr.Code != ErrorCodeCancelled {
+				t.Errorf("run error = %+v, want %q with code %s", runErr, tc.want, ErrorCodeCancelled)
+			}
 			loop := stepRun(t, result.Execution.Steps, "loop")
 			if len(loop.Iterations) != 1 {
 				t.Fatalf("loop = %s, want one pass", outline(result.Execution.Steps))
@@ -1269,4 +1355,233 @@ func TestTheRecordOfARunPastItsDeadlineCarriesNoneOfTheDeadlineCause(t *testing.
 		t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
 	}
 	checkNoCauseRecorded(t, append(seen.got, result.Execution), `the run's deadline passed before step "lookup"`)
+}
+
+// checkRunError fails the test unless x carries the error want, and the Step
+// id in x.Steps records the same one.
+func checkRunError(t *testing.T, x hatua.Execution, id string, want hatua.RunError) {
+	t.Helper()
+	if x.Error == nil || !reflect.DeepEqual(*x.Error, want) {
+		t.Fatalf("run error = %+v, want %+v", x.Error, want)
+	}
+	if step := stepRun(t, x.Steps, id); step.Error == nil || !reflect.DeepEqual(*step.Error, *x.Error) {
+		t.Fatalf("%s error = %+v, want the run's %+v", id, step.Error, *x.Error)
+	}
+}
+
+func TestRecordCarriesTheErrorOfTheCoreFailOrStopThatFailedTheRun(t *testing.T) {
+	for verb, code := range map[string]string{hatua.FailVerb: ErrorTypeFail, hatua.StopVerb: ErrorCodeStop} {
+		t.Run(verb, func(t *testing.T) {
+			seen := &emissions{}
+			engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+
+			result, err := engine.Run(context.Background(), loadDefinition(t, failDefinition(verb)), startInput())
+			if err == nil {
+				t.Fatal("Run succeeded, want the run failed")
+			}
+			want := hatua.RunError{Message: "no account for cust-Ada", Code: code, Payload: failPayload}
+			final := seen.got[len(seen.got)-1]
+			checkRunError(t, final, "halt", want)
+			checkRunError(t, result.Execution, "halt", want)
+			input := map[string]any{"message": "no account for cust-Ada", "outcome": failPayload}
+			if halt := stepRun(t, final.Steps, "halt"); !reflect.DeepEqual(halt.ResolvedInput, input) {
+				t.Fatalf("halt resolved_input = %#v, want %#v", halt.ResolvedInput, input)
+			}
+			if final.Status != hatua.RunFailed || final.Outcome != nil {
+				t.Fatalf("record = %s with outcome %#v, want failed with none", final.Status, final.Outcome)
+			}
+			for i, x := range seen.got[:len(seen.got)-1] {
+				if x.Error != nil {
+					t.Fatalf("emission %d (%s) carries error %+v, want none before the run ends", i, x.Status, x.Error)
+				}
+			}
+			result.Execution.Error.Payload["customer"] = "changed"
+			if final.Error.Payload["customer"] != "cust-Ada" {
+				t.Fatalf("an emitted payload changed with the returned one: %#v", final.Error.Payload)
+			}
+
+			text, err := yaml.Marshal(final)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var read struct {
+				Error hatua.RunError `yaml:"error"`
+			}
+			if err := yaml.Unmarshal(text, &read); err != nil {
+				t.Fatalf("Unmarshal: %v", err)
+			}
+			// YAML reads a whole number back as an int.
+			written := hatua.RunError{Message: want.Message, Code: code, Payload: map[string]any{"customer": "cust-Ada", "retries": 3, "from": "workflow"}}
+			if !reflect.DeepEqual(read.Error, written) {
+				t.Fatalf("record writes error %+v, want %+v", read.Error, written)
+			}
+		})
+	}
+}
+
+func TestRecordCarriesNoPayloadForACoreFailOrStopWithAnEmptyOutcome(t *testing.T) {
+	for verb, code := range map[string]string{hatua.FailVerb: ErrorTypeFail, hatua.StopVerb: ErrorCodeStop} {
+		t.Run(verb, func(t *testing.T) {
+			engine := recordEngine(t, standardHandlers(&recorder{}))
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: halt
+    use: `+verb+`
+    with:
+      message: halted
+      outcome: []`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			if err == nil {
+				t.Fatal("Run succeeded, want the run failed")
+			}
+			checkRunError(t, result.Execution, "halt", hatua.RunError{Message: "halted", Code: code})
+		})
+	}
+}
+
+func TestRecordCarriesTheErrorOfAHostStepThatFailedTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  error
+		code string
+	}{
+		"untyped":         {errors.New("crm is down"), ErrorTypeError},
+		"typed":           {&typedTestError{kind: "unavailable"}, "unavailable"},
+		"named type fail": {&typedTestError{kind: ErrorTypeFail}, ErrorTypeFail},
+		"named type stop": {&typedTestError{kind: ErrorCodeStop}, ErrorCodeStop},
+	} {
+		t.Run(name, func(t *testing.T) {
+			handlers := standardHandlers(&recorder{})
+			handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+				return nil, c.err
+			}
+			engine := recordEngine(t, handlers)
+
+			result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+			if err == nil {
+				t.Fatal("Run succeeded, want lookup to fail it")
+			}
+			checkRunError(t, result.Execution, "lookup", hatua.RunError{Message: err.Error(), Code: c.code})
+		})
+	}
+}
+
+func TestRecordCarriesTheErrorOfARepeatPastItsCeiling(t *testing.T) {
+	engine := loopEngine(t, &recorder{}, WithRepeatCeiling(2))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, repeatDefinition("{{var.count >= 10}}")), startInput())
+	if err == nil {
+		t.Fatal("Run succeeded, want the ceiling to fail it")
+	}
+	checkRunError(t, result.Execution, "loop", hatua.RunError{Message: err.Error(), Code: ErrorCodeRepeatCeiling})
+}
+
+func TestRecordCarriesTheErrorOfACoreFailInsideAContainerAndABlock(t *testing.T) {
+	engine := recordEngine(t, standardHandlers(&recorder{}))
+	def := loadDefinition(t, blockDefinition(`
+  - id: refusing
+    name: Refusing
+    params: []
+    outputs: []
+    steps:
+      - id: refuse
+        use: core.fail
+        with:
+          message: refused
+          outcome:
+            - { key: why, value: closed, type: text }`, `
+  - id: each
+    use: core.repeat
+    until: "{{true}}"
+    steps:
+      - { id: call, use: block.refusing }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err == nil || result.FailedStep != "refuse" {
+		t.Fatalf("Run = %v at %q, want failed at refuse", err, result.FailedStep)
+	}
+	want := hatua.RunError{Message: "refused", Code: ErrorTypeFail, Payload: map[string]any{"why": "closed"}}
+	checkRunError(t, result.Execution, "each", want)
+	pass := stepRun(t, result.Execution.Steps, "each").Iterations[0]
+	if call := stepRun(t, pass.Steps, "call"); call.Error == nil || !reflect.DeepEqual(*call.Error, want) {
+		t.Fatalf("call error = %+v, want %+v", call.Error, want)
+	}
+}
+
+func TestRecordCarriesNoErrorForARunThatSucceeded(t *testing.T) {
+	engine := recordEngine(t, standardHandlers(&recorder{}))
+	for name, def := range map[string]string{"ran out of steps": flowDefinition, "ended": endEarlyDefinition} {
+		result, err := engine.Run(context.Background(), loadDefinition(t, def), startInput())
+		if err != nil || result.Execution.Error != nil {
+			t.Fatalf("%s: Run = %v with record error %+v, want success with none", name, err, result.Execution.Error)
+		}
+		text, err := yaml.Marshal(result.Execution)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "\nerror:") {
+			t.Fatalf("%s: record writes an error:\n%s", name, text)
+		}
+	}
+}
+
+func TestRecordNamesTheRunsOwnLostSessionWithAFixedMessage(t *testing.T) {
+	const detail = "db.internal.test:5432"
+	store, _ := newSpyStore()
+	// The first commit creates the Run State, the second starts lookup's
+	// attempt and the third records its success.
+	store.refuse = func(n int) error {
+		if n == 3 {
+			return fmt.Errorf("dial tcp %s: refused", detail)
+		}
+		return nil
+	}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	checkRunError(t, result.Execution, "lookup", hatua.RunError{Message: sessionLostMessage, Code: ErrorCodeSessionLost})
+}
+
+func TestRecordOfARunWhoseFinalCommitFailsCarriesTheStepsOwnError(t *testing.T) {
+	store, _ := newSpyStore()
+	// The first commit creates the Run State and the second starts lookup's
+	// attempt; the third, recording lookup's success, is the last accepted,
+	// and the final one is refused.
+	refuseLast(store, 3)
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, failDefinition(hatua.FailVerb)), startInput())
+	var failed *failError
+	if !errors.Is(err, ErrSessionLost) || !errors.As(err, &failed) {
+		t.Fatalf("err = %v, want the lost Session joined with the fail", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "halt" {
+		t.Fatalf("result = %s at %q, want failed at halt", result.Status, result.FailedStep)
+	}
+	want := hatua.RunError{Message: "no account for cust-Ada", Code: ErrorTypeFail, Payload: failPayload}
+	checkRunError(t, result.Execution, "halt", want)
+}
+
+func TestRecordOfARunThatSucceededButWhoseFinalCommitFailsNamesTheLostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, endEarlyDefinition)
+	// Every commit but the final one is accepted: a run of the same definition
+	// counts them.
+	reference, _ := newSpyStore()
+	counted, _ := storeEngine(t, standardHandlers(&recorder{}), reference)
+	if _, err := counted.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("counting run: %v", err)
+	}
+	refuseLast(store, len(reference.accepted())-1)
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed {
+		t.Fatalf("Run = %s, %v; want failed as a lost Session", result.Status, err)
+	}
+	if want := (hatua.RunError{Message: sessionLostMessage, Code: ErrorCodeSessionLost}); result.Execution.Error == nil || !reflect.DeepEqual(*result.Execution.Error, want) {
+		t.Fatalf("run error = %+v, want %+v", result.Execution.Error, want)
+	}
 }

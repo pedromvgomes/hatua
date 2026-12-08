@@ -100,9 +100,26 @@ type conformanceExpect struct {
 // expectedExecution is the Workflow Execution a run must end with. Steps lists
 // every entry of the record's `steps`, in order; a case that leaves out a Step
 // the record holds, or lists one it does not, fails.
+//
+// Outcome is the record's whole run-level `outcome`, numbers compared as
+// float64; a case that leaves it out asserts the record has none. Error is the
+// run-level `error`; a case that leaves it out leaves the record's error
+// unchecked.
 type expectedExecution struct {
-	Status string      `yaml:"status"`
-	Steps  expectSteps `yaml:"steps"`
+	Status  string            `yaml:"status"`
+	Outcome map[string]any    `yaml:"outcome"`
+	Error   *expectedRunError `yaml:"error"`
+	Steps   expectSteps       `yaml:"steps"`
+}
+
+// expectedRunError is the `error` a record holds at the run level. Code must
+// match and Message is a substring of the recorded message. Payload, when set,
+// is the error's whole `payload`, numbers compared as float64; a case that
+// leaves it out asserts the error has none.
+type expectedRunError struct {
+	Code    string         `yaml:"code"`
+	Message string         `yaml:"message"`
+	Payload map[string]any `yaml:"payload"`
 }
 
 // expectSteps is a list of Step entries written as a mapping from Step id to
@@ -270,6 +287,7 @@ func checkExecution(t *testing.T, want *expectedExecution, got hatua.Execution, 
 		if string(got.Status) != want.Status {
 			t.Errorf("execution status = %q, want %q", got.Status, want.Status)
 		}
+		compareRunEnding(t, want, got)
 		compareSteps(t, "execution", want.Steps, got.Steps)
 	}
 	assertLoads(t, "Result.Execution", got)
@@ -295,6 +313,38 @@ func checkExecution(t *testing.T, want *expectedExecution, got hatua.Execution, 
 	}
 	if left := unsettled(got.Steps); left != "" {
 		t.Errorf("final record leaves %s pending or running", left)
+	}
+}
+
+// compareRunEnding holds the run-level `outcome` and `error` of a record to the
+// case's expectation.
+func compareRunEnding(t *testing.T, want *expectedExecution, got hatua.Execution) {
+	t.Helper()
+	if want.Outcome == nil {
+		if got.Outcome != nil {
+			t.Errorf("execution outcome = %#v, want none", got.Outcome)
+		}
+	} else if wantOutcome := expressions.Normalize(want.Outcome); !reflect.DeepEqual(got.Outcome, wantOutcome) {
+		t.Errorf("execution outcome = %#v, want %#v", got.Outcome, wantOutcome)
+	}
+	switch {
+	case want.Error == nil:
+	case got.Error == nil:
+		t.Errorf("execution has no error, want code %q", want.Error.Code)
+	default:
+		if got.Error.Code != want.Error.Code {
+			t.Errorf("execution error code = %q, want %q", got.Error.Code, want.Error.Code)
+		}
+		if !strings.Contains(got.Error.Message, want.Error.Message) {
+			t.Errorf("execution error message %q does not contain %q", got.Error.Message, want.Error.Message)
+		}
+		if want.Error.Payload == nil {
+			if got.Error.Payload != nil {
+				t.Errorf("execution error payload = %#v, want none", got.Error.Payload)
+			}
+		} else if wantPayload := expressions.Normalize(want.Error.Payload); !reflect.DeepEqual(got.Error.Payload, wantPayload) {
+			t.Errorf("execution error payload = %#v, want %#v", got.Error.Payload, wantPayload)
+		}
 	}
 }
 
@@ -409,7 +459,7 @@ func checkExpectedError(t *testing.T, want *expectedError, result Result, err er
 		t.Errorf("error %q does not contain %q", err.Error(), want.Message)
 	}
 	if want.Type != "" {
-		if got := errorType(err); got != want.Type {
+		if got := errorType(err, raiserOf(err)); got != want.Type {
 			t.Errorf("error type = %q, want %q (err: %v)", got, want.Type, err)
 		}
 	}

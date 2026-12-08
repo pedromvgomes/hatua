@@ -697,7 +697,7 @@ func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
 	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want a *SessionLostError", err)
 	}
-	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
+	if code := recordedCode(err, ownLoss(err, "run_1"), nil); code != ErrorCodeSessionLost {
 		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
 	}
 	var stepErr *StepError
@@ -728,7 +728,7 @@ func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T)
 	if !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want one matching ErrSessionLost", err)
 	}
-	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
+	if code := recordedCode(err, ownLoss(err, "run_1"), nil); code != ErrorCodeSessionLost {
 		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
 	}
 	if !errors.Is(err, context.Canceled) {
@@ -807,7 +807,7 @@ func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T)
 		"unmarked": &SessionLostError{RunID: "other", Err: errors.New("the child's backend")},
 		"marked by its own run": &runLoss{
 			lost:  &SessionLostError{RunID: "other"},
-			owner: &lossOwner{runID: "other"},
+			owner: &runOwner{runID: "other"},
 		},
 	}
 	for name, foreign := range cases {

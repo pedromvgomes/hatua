@@ -18,7 +18,8 @@ type flow int
 const (
 	// flowNext continues with the next Step.
 	flowNext flow = iota
-	// flowEnd stops the run: a `core.end` was reached, however deeply nested.
+	// flowEnd stops the run as succeeded: a `core.end` was reached, however
+	// deeply nested, and its outcome entered in the Run State.
 	flowEnd
 	// flowReturn ends the Block call it was reached in: a `core.return` was
 	// reached, however deeply nested on the Block's Board. It is not an error,
@@ -102,11 +103,9 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // its error. The journal is told the same, at path.
 //
 // A Step whose success the Run State holds at path does not run: it is
-// replayed instead. A `core.end` and a `core.return` always run: neither
-// reaches outside the run, and a replay would hand back flowNext where one
-// stops the run or the call.
+// replayed instead, unless alwaysRuns holds for it.
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	if output, done := b.persist.committedOutput(path); done && step.Use != EndVerb && step.Use != hatua.ReturnVerb {
+	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
@@ -118,6 +117,22 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	return next, err
 }
 
+// outcomeField is the `map` field of `core.end`, `core.fail` and `core.stop`
+// holding the entries the run ends with.
+const outcomeField = "outcome"
+
+// alwaysRuns is the verbs a re-walk runs again even where the Run State holds
+// their success: `core.end`, `core.fail`, `core.stop` and `core.return`. None
+// reaches outside the run, each evaluates what it carries from the variables
+// as restored, and a replay would hand back flowNext where each stops the run
+// or the call.
+var alwaysRuns = map[string]bool{
+	EndVerb:          true,
+	hatua.FailVerb:   true,
+	hatua.StopVerb:   true,
+	hatua.ReturnVerb: true,
+}
+
 // execute runs step, at path, by its verb.
 func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	if blockID, ok := hatua.BlockIDOf(step.Use); ok {
@@ -125,11 +140,9 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 	}
 	switch step.Use {
 	case EndVerb:
-		// The run's final commit carries the end; a re-walk that reaches it
-		// uncommitted only ends the run again.
-		b.persist.succeeded(step, path, nil)
-		b.traced(step, nil)
-		return flowEnd, nil
+		return b.end(scope, step, path)
+	case hatua.FailVerb, hatua.StopVerb:
+		return flowNext, b.raise(scope, step)
 	case hatua.ReturnVerb:
 		return b.ret(scope, step, path)
 	case hatua.ForkVerb:
@@ -268,6 +281,55 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	}
 	scope.RecordOutput(step.ID, output)
 	return flowNext, b.complete(ctx, step, path, output)
+}
+
+// end runs a `core.end`: it resolves its `outcome` entries against scope, each
+// typed by the type it declares, enters them in the Run State as the run's
+// outcome, and stops the run. It is traced with no output: nothing after it
+// runs to read one. The run's final commit carries the end; a re-walk that
+// reaches it uncommitted resolves the outcome again and ends the run again.
+//
+// An entry that does not resolve fails the end with a *StepError whose Err is
+// a *TemplateError naming `outcome.<key>`, and the run fails.
+func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return flowNext, b.fail(step, err)
+	}
+	b.record.input(step, fields)
+	outcome, _ := fields[outcomeField].(map[string]any)
+	b.persist.outcome(outcome)
+	b.persist.succeeded(step, path, nil)
+	b.traced(step, nil)
+	return flowEnd, nil
+}
+
+// raise runs a `core.fail` or a `core.stop`: it resolves its `message` and its
+// `outcome` entries against scope, each typed by the type it declares, and
+// fails the run with them. A `core.fail` returns a *StepError whose Err is a
+// *failError, which a `core.try` around it catches; a `core.stop` returns a
+// *stopError, which nothing in this run catches. Either is marked with the
+// run's owner, so a run a Handler returns it to tells it from its own. Either
+// is journaled as the Step's failure and enters nothing in the Run State, so a
+// re-walk that reaches it resolves both again and fails the run again.
+//
+// A field that does not resolve fails the Step with a *StepError whose Err is
+// a *TemplateError naming it, as for any other Step.
+func (b *boardRun) raise(scope *Scope, step hatua.Step) error {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return b.fail(step, err)
+	}
+	b.record.input(step, fields)
+	message, _ := fields["message"].(string)
+	var payload map[string]any
+	if entries, _ := fields[outcomeField].(map[string]any); len(entries) > 0 {
+		payload = copyMap(normalizeMap(entries))
+	}
+	if step.Use == hatua.StopVerb {
+		return &stopError{stepID: step.ID, board: b.board, message: message, payload: payload, owner: b.persist.runOwner()}
+	}
+	return b.fail(step, &failError{message: message, payload: payload, owner: b.persist.runOwner()})
 }
 
 // ret runs a `core.return`: it binds the Block's declared outputs from its
@@ -555,15 +617,19 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 //
 // The handler runs in its own Scope nested in scope, the only one in which
 // `steps.<id>.error` is bound: the failure's `message`, its `type` as
-// errorType reads it, and the id of the innermost Step that failed. A handler
+// errorType reads it, the id of the innermost Step that failed, and the
+// `payload` failureOf gives it. A handler
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling, the run's
-// own lost Session — is never retried and never handled: it leaves the try at once, as does anything the
-// body or the handler hands back that is not a failure — a `core.end`, or a
-// `core.return` ending the Block call the try sits in. A run cancelled
-// during a wait between attempts stops with a *cancelError naming the try.
+// An uncatchable error — a cancelled run, a breached repeat ceiling, the
+// run's own `core.stop` at any depth of the body or of a Block it calls, the
+// run's own lost Session — is never retried and never handled: it leaves the
+// try at once, as does anything the body or the handler hands back that is
+// not a failure — a `core.end`, or a `core.return` ending the Block call the
+// try sits in. A `core.stop` or a lost Session a Handler returns from a run
+// it started itself is a failure like any other. A run cancelled during a
+// wait between attempts stops with a *cancelError naming the try.
 //
 // `attempts` or `backoff_ms` that do not resolve fail the try before its body
 // runs, with a *StepError naming the try, which this try does not catch.
@@ -607,7 +673,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 			b.persist.leaveBody(path)
 			return flowNext, b.complete(ctx, step, path, nil)
 		}
-		if !isCatchable(err) || b.persist.ownsLoss(err) {
+		if !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) {
 			return next, err
 		}
 		failure = err
@@ -626,7 +692,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		return flowNext, failure
 	}
 	b.persist.leaveBody(path)
-	caught := failureOf(failure)
+	caught := failureOf(failure, b.persist.runOwner())
 	b.persist.handling(path, caught)
 	return b.handle(ctx, scope, step, path, caught)
 }
@@ -668,11 +734,25 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 }
 
 // failureOf is the `error` a try's handler reads for err: the cause's text,
-// its type, and the id of the innermost Step that failed. An error carrying no
-// *StepError names no Step, and its message is its whole text.
-func failureOf(err error) map[string]any {
-	failure := map[string]any{"message": err.Error(), "type": errorType(err), "step": ""}
-	if stepErr := innermostStepError(err); stepErr != nil {
+// its type, the id of the innermost Step of this run's own chain that failed,
+// and its payload. An error carrying no *StepError names no Step, and its
+// message is its whole text. Another run's `core.fail` or `core.stop` a
+// Handler returned names the Step that called the Handler and that Step's
+// whole error text, never the other run's Step or message (see
+// innermostStepError).
+//
+// The payload is the `outcome` entries of the `core.fail` that owner, the
+// run the try is in, raised as err, and an empty object for any other failure
+// — another run's `core.fail` a Handler returned included: `payload` is
+// declared an object, so it is one whatever was caught, and
+// `error.payload.<key>` naming no entry is a missing path like any other.
+func failureOf(err error, owner *runOwner) map[string]any {
+	payload := map[string]any{}
+	if _, entries, ok := outcomeError(err, owner); ok && entries != nil {
+		payload = copyMap(entries)
+	}
+	failure := map[string]any{"message": err.Error(), "type": errorType(err, owner), "step": "", "payload": payload}
+	if stepErr := innermostStepError(err, owner); stepErr != nil {
 		failure["step"] = stepErr.StepID
 		if stepErr.Err != nil {
 			failure["message"] = stepErr.Err.Error()
@@ -681,18 +761,41 @@ func failureOf(err error) map[string]any {
 	return failure
 }
 
-// innermostStepError is the deepest *StepError in err's chain, or nil when
-// there is none.
-func innermostStepError(err error) *StepError {
+// innermostStepError is the deepest *StepError in err's chain that owner's
+// run can name, or nil when there is none. It does not descend into a
+// *StepError whose chain holds a `core.fail` or `core.stop` another run
+// raised: that Step and its message belong to the run a Handler started, so
+// the deepest one owner can name is the Step whose Handler returned it.
+// Without the check, a try's handler reads the other run's Step id as
+// `error.step`. Any other failure a nested run returns is descended into, so
+// its innermost Step is named.
+func innermostStepError(err error, owner *runOwner) *StepError {
 	var found *StepError
 	for {
 		var stepErr *StepError
 		if !errors.As(err, &stepErr) {
 			return found
 		}
+		if found != nil && raisedByAnotherRun(stepErr, owner) {
+			return found
+		}
 		found = stepErr
 		err = stepErr.Err
 	}
+}
+
+// raisedByAnotherRun reports whether err's chain holds a `core.fail` or
+// `core.stop` that a run other than owner's raised.
+func raisedByAnotherRun(err error, owner *runOwner) bool {
+	return inChain(err, func(e error) bool {
+		switch outcome := e.(type) {
+		case *failError:
+			return outcome.owner != owner
+		case *stopError:
+			return outcome.owner != owner
+		}
+		return false
+	})
 }
 
 // condition resolves a boolean Slot against scope. A Template that does not

@@ -7,7 +7,7 @@ import (
 )
 
 var coreVerbs = []string{
-	ForkVerb, RepeatVerb, ForEachVerb, TryVerb, EndVerb,
+	ForkVerb, RepeatVerb, ForEachVerb, TryVerb, EndVerb, FailVerb, StopVerb,
 	MappingVerb, SetVarVerb, ReturnVerb, ManualVerb, ScheduleVerb,
 }
 
@@ -16,8 +16,8 @@ func TestCoreManifestsDeclareExactlyTheCoreVerbs(t *testing.T) {
 	for _, manifest := range CoreManifests() {
 		uses = append(uses, manifest.Use)
 	}
-	if len(uses) != 10 {
-		t.Fatalf("expected ten core manifests, got %d: %v", len(uses), uses)
+	if len(uses) != 12 {
+		t.Fatalf("expected twelve core manifests, got %d: %v", len(uses), uses)
 	}
 	want := slices.Clone(coreVerbs)
 	slices.Sort(uses)

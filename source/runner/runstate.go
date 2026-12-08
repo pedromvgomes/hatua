@@ -95,6 +95,10 @@ type RunState struct {
 	// Status is empty while the run is unfinished, and how it finished once
 	// it has. A finished run is never resumed.
 	Status Status `json:"status,omitempty"`
+	// Outcome is the entries of the `core.end` that finished the run, keyed by
+	// their keys. It is empty while the run is unfinished, and for a run that
+	// ended by running out of Steps or at a `core.end` declaring no entries.
+	Outcome map[string]any `json:"outcome,omitempty"`
 
 	// Trigger and Payload are the Trigger that fired and what it delivered.
 	Trigger string         `json:"trigger"`
@@ -194,6 +198,7 @@ type JournalEntry struct {
 // clone is a deep copy of s, sharing no map or slice with it.
 func (s RunState) clone() RunState {
 	out := s
+	out.Outcome = copyMap(s.Outcome)
 	out.Payload = copyMap(s.Payload)
 	out.Run = copyMap(s.Run)
 	out.Vars = copyMap(s.Vars)
@@ -293,9 +298,10 @@ type persister struct {
 	// cancel ends the run's context, with a runLoss as its cause when the
 	// Session is lost.
 	cancel context.CancelCauseFunc
-	// owner marks every runLoss this run raises, telling its own lost
-	// Session from another run's.
-	owner *lossOwner
+	// owner marks every runLoss, failError and stopError this run raises,
+	// telling its own lost Session, `core.fail` and `core.stop` from another
+	// run's.
+	owner *runOwner
 
 	state RunState
 	// pending is the journal entries the next commit appends, in order.
@@ -334,7 +340,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
-		owner:     &lossOwner{runID: in.RunID},
+		owner:     &runOwner{runID: in.RunID},
 		state: RunState{
 			Version:         NoRunStateVersion,
 			RunID:           in.RunID,
@@ -364,7 +370,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		ttl:       e.sessionTTL,
 		resources: e.resources,
 		cancel:    cancel,
-		owner:     &lossOwner{runID: state.RunID},
+		owner:     &runOwner{runID: state.RunID},
 		state:     state,
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
@@ -511,6 +517,22 @@ func (p *persister) lose(err error) error {
 // not, is not this run's.
 func (p *persister) ownsLoss(err error) bool {
 	return p != nil && err != nil && errors.Is(err, &runLoss{owner: p.owner})
+}
+
+// ownsStop reports whether err carries this run's own `core.stop`: a
+// *stopError the run raised. One a Handler returns, from a run it started
+// itself, is not this run's.
+func (p *persister) ownsStop(err error) bool {
+	return ownedStop(err, p.runOwner()) != nil
+}
+
+// runOwner is the identity this run marks its `core.fail`s and `core.stop`s
+// with, nil for a nil *persister.
+func (p *persister) runOwner() *runOwner {
+	if p == nil {
+		return nil
+	}
+	return p.owner
 }
 
 // refreshVars reads the live variables into the Run State, copying only those
@@ -771,6 +793,27 @@ func (p *persister) enterFrame(path Path, block string, params map[string]any, v
 	// The Frame holds no snapshot of vars yet, whatever vars has taken.
 	delete(p.snapped, vars)
 	p.track(path)
+}
+
+// outcome enters entries, what the `core.end` stopping the run resolved, as
+// the run's outcome, for the final commit; none when entries is empty.
+func (p *persister) outcome(entries map[string]any) {
+	if p == nil {
+		return
+	}
+	p.state.Outcome = nil
+	if len(entries) > 0 {
+		p.state.Outcome = copyMap(normalizeMap(entries))
+	}
+}
+
+// endedWith is the outcome the run's `core.end` entered, nil when it entered
+// none.
+func (p *persister) endedWith() map[string]any {
+	if p == nil {
+		return nil
+	}
+	return copyMap(p.state.Outcome)
 }
 
 // finish ends the run's persistence with its final commit, flushing the

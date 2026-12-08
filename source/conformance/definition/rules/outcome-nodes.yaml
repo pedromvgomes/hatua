@@ -1,0 +1,423 @@
+about: >-
+  The path terminators, as both languages must report them.
+
+  `core.return`, `core.end`, `core.fail` and `core.stop` each end the path they
+  sit on: `core.return` ends a block, and the other three end the run. A Step
+  after one in the same list can never run, and is reported STEP_AFTER_RETURN
+  after a return and STEP_AFTER_END after a Step that ends the run on every
+  path. A block path that ends in any of the four needs no `core.return`.
+
+  A `core.try` terminates the path only when its body and its handler each end
+  in a terminator, whichever one: a body ending in `core.fail` hands the path to
+  the handler, so the handler decides whether it stays open. A call to a block
+  never terminates the caller's path, whatever the block ends in, because
+  validation reads one Board at a time.
+
+  This file declares no `core.*` manifest, so every outcome verb is read against
+  the SDK's own.
+
+manifests:
+  - kind: component
+    use: component.note
+    name: Note
+    fields: []
+    outputs: []
+
+scenarios:
+  # ---- a Step after each terminator ------------------------------------------
+
+  - name: a step after a return in the same list can never run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - { id: ret, use: core.return }
+            - { id: later, use: component.note }
+      steps: []
+    expect:
+      - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
+
+  - name: a step after an end in the same list can never run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: done, use: core.end }
+        - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a step after a fail in the same list can never run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: broken, use: core.fail, with: { message: "Broken" } }
+        - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a step after a stop in the same list can never run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: halt, use: core.stop, with: { message: "Halted" } }
+        - { id: later, use: component.note }
+        - { id: later_still, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later_still }
+
+  - name: a step after a fail inside a try body can never run, though the handler can
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: attempt
+          use: core.try
+          steps:
+            - { id: broken, use: core.fail, with: { message: "Broken" } }
+            - { id: later, use: component.note }
+          handler:
+            - { id: recover, use: component.note }
+        - { id: after, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a step after an end inside a handler can never run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: attempt
+          use: core.try
+          steps:
+            - { id: work, use: component.note }
+          handler:
+            - { id: done, use: core.end }
+            - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a step after a fork whose every branch ends the run is STEP_AFTER_END
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: pick
+          use: core.fork
+          branches:
+            - label: Bad
+              when: "{{ true }}"
+              steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+            - label: Otherwise
+              steps: [{ id: done, use: core.end }]
+        - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a step after a fork mixing a return with an end is STEP_AFTER_RETURN
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: pick
+              use: core.fork
+              branches:
+                - label: Done
+                  when: "{{ true }}"
+                  steps: [{ id: done, use: core.end }]
+                - label: Otherwise
+                  steps: [{ id: ret, use: core.return }]
+            - { id: later, use: component.note }
+      steps: []
+    expect:
+      - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
+
+  - name: a step after a condition fork with one ending branch still runs
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: pick
+          use: core.fork
+          branches:
+            - label: Done
+              when: "{{ true }}"
+              steps: [{ id: done, use: core.end }]
+            - label: Otherwise
+              steps: []
+        - { id: later, use: component.note }
+    expect: []
+
+  # ---- a block ending in each terminator ------------------------------------
+
+  - name: a block declaring outputs is discharged by a path ending in any terminator
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: by_return
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: ret, use: core.return, with: { url: "x" } }
+        - id: by_end
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: done, use: core.end }
+        - id: by_fail
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: broken, use: core.fail, with: { message: "Broken" } }
+        - id: by_stop
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: halt, use: core.stop, with: { message: "Halted" } }
+      steps: []
+    expect: []
+
+  - name: a block whose condition fork returns on one path and ends the run on the other is discharged
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: pick
+              use: core.fork
+              branches:
+                - label: Bad
+                  when: "{{ true }}"
+                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+                - label: Otherwise
+                  steps: [{ id: ret, use: core.return, with: { url: "x" } }]
+      steps: []
+    expect: []
+
+  # ---- core.try: both regions must terminate --------------------------------
+
+  - name: a try whose body fails and whose handler returns discharges the block
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              steps:
+                - { id: broken, use: core.fail, with: { message: "Broken" } }
+              handler:
+                - { id: ret, use: core.return, with: { url: "x" } }
+      steps: []
+    expect: []
+
+  - name: a try whose body fails and whose handler does not terminate leaves the path open
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              with: { attempts: 3 }
+              steps:
+                - { id: broken, use: core.fail, with: { message: "Broken" } }
+              handler:
+                - { id: recover, use: component.note }
+      steps:
+        - id: attempt
+          use: core.try
+          steps:
+            - { id: broken, use: core.fail, with: { message: "Broken" } }
+          handler:
+            - { id: recover, use: component.note }
+        - { id: after, use: component.note }
+    expect:
+      - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
+
+  - name: a try whose body ends or stops and whose handler terminates discharges the block
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: by_end
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              steps:
+                - { id: done, use: core.end }
+              handler:
+                - { id: broken, use: core.fail, with: { message: "Broken" } }
+        - id: by_stop
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              steps:
+                - { id: halt, use: core.stop, with: { message: "Halted" } }
+              handler:
+                - { id: ret, use: core.return, with: { url: "x" } }
+      steps:
+        - id: attempt
+          use: core.try
+          steps:
+            - { id: done, use: core.end }
+          handler:
+            - { id: halt, use: core.stop, with: { message: "Halted" } }
+        - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  - name: a try whose body ends or stops and whose handler does not terminate leaves the path open
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: by_end
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              steps:
+                - { id: done, use: core.end }
+              handler:
+                - { id: recover, use: component.note }
+        - id: by_stop
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: attempt
+              use: core.try
+              steps:
+                - { id: halt, use: core.stop, with: { message: "Halted" } }
+              handler:
+                - { id: recover, use: component.note }
+      steps: []
+    expect:
+      - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: by_end }
+      - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: by_stop }
+
+  # ---- a call never terminates the caller's path -----------------------------
+
+  - name: a step after a call to a block that always ends the run is not reported
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: finish
+          steps:
+            - id: pick
+              use: core.fork
+              branches:
+                - label: Bad
+                  when: "{{ true }}"
+                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+                - label: Otherwise
+                  steps: [{ id: done, use: core.end }]
+        - id: wrapper
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: call, use: block.finish }
+      steps:
+        - { id: call, use: block.finish }
+        - { id: later, use: component.note }
+    expect:
+      - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: wrapper }
+
+  # ---- the fields each outcome verb carries ---------------------------------
+
+  - name: a fail or a stop with no message is missing a required field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: pick
+          use: core.fork
+          branches:
+            - label: Bad
+              when: "{{ true }}"
+              steps: [{ id: broken, use: core.fail }]
+            - label: Otherwise
+              steps: [{ id: halt, use: core.stop, with: { message: "" } }]
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, stepId: broken, fieldKey: message }
+      - { code: FIELD_REQUIRED, blocks: publish, stepId: halt, fieldKey: message }
+
+  - name: an outcome entry whose template does not produce its type is a mismatch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      vars:
+        - { key: name, t: text, value: "" }
+        - { key: count, t: number, value: 0 }
+      steps:
+        - id: pick
+          use: core.fork
+          branches:
+            - label: Bad
+              when: "{{ var.count < 0 }}"
+              steps:
+                - id: broken
+                  use: core.fail
+                  with:
+                    message: "Broken"
+                    outcome:
+                      - { key: count, value: "{{ var.count }}", type: number }
+                      - { key: who, value: "{{ var.name }}", type: number }
+            - label: Otherwise
+              steps:
+                - id: done
+                  use: core.end
+                  with:
+                    outcome:
+                      - { key: total, value: "{{ var.name }}", type: boolean }
+                      - { key: name, value: "{{ var.name }}", type: text }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: broken, fieldKey: outcome.who }
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: done, fieldKey: outcome.total }

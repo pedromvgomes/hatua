@@ -2,11 +2,13 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 	"unsafe"
@@ -258,13 +260,70 @@ func TestRunStateCloneSharesNoLoopList(t *testing.T) {
 	}
 }
 
+func TestRunStateCloneSharesNoOutcome(t *testing.T) {
+	state := RunState{Outcome: map[string]any{"customer": "cust-Ada", "lines": []any{map[string]any{"sku": "a"}}}}
+	cloned := state.clone()
+	if !reflect.DeepEqual(cloned.Outcome, state.Outcome) {
+		t.Fatalf("cloned outcome = %#v, want %#v", cloned.Outcome, state.Outcome)
+	}
+	cloned.Outcome["customer"] = "changed"
+	cloned.Outcome["lines"].([]any)[0].(map[string]any)["sku"] = "changed"
+	if want := map[string]any{"customer": "cust-Ada", "lines": []any{map[string]any{"sku": "a"}}}; !reflect.DeepEqual(state.Outcome, want) {
+		t.Errorf("original outcome = %#v after editing the clone, want %#v", state.Outcome, want)
+	}
+}
+
+func TestAPersisterEntersAnOutcomeOnlyWhenItHasEntries(t *testing.T) {
+	p := indexedPersister(nil)
+	p.outcome(map[string]any{"total": 3})
+	if got, want := p.state.Outcome, map[string]any{"total": 3.0}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("outcome = %#v, want %#v with every number a float64", got, want)
+	}
+	got := p.endedWith()
+	got["total"] = 4.0
+	if p.state.Outcome["total"] != 3.0 {
+		t.Fatalf("editing endedWith's copy changed the Run State: %#v", p.state.Outcome)
+	}
+	p.outcome(map[string]any{})
+	if p.state.Outcome != nil {
+		t.Fatalf("outcome = %#v after an end with no entries, want none", p.state.Outcome)
+	}
+	var none *persister
+	none.outcome(map[string]any{"total": 3})
+	if got := none.endedWith(); got != nil {
+		t.Fatalf("a nil persister's outcome = %#v, want none", got)
+	}
+}
+
+func TestARunStateOutcomeRoundTripsThroughJSON(t *testing.T) {
+	state := RunState{RunID: "run_1", Status: StatusSucceeded, Outcome: map[string]any{"total": 3.0, "ok": true}}
+	data, err := json.Marshal(state)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var read RunState
+	if err := json.Unmarshal(data, &read); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(read.Outcome, state.Outcome) {
+		t.Fatalf("outcome read back = %#v, want %#v", read.Outcome, state.Outcome)
+	}
+	empty, err := json.Marshal(RunState{RunID: "run_1"})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(empty), `"outcome"`) {
+		t.Fatalf("a run state with no outcome writes one: %s", empty)
+	}
+}
+
 func TestAPersisterForgetsWhenAStepStartedOnceItEnds(t *testing.T) {
 	store, _ := newTestStore()
 	p := &persister{
 		session: startSession(t, store, "run_1"),
 		clock:   time.Now,
 		started: map[Path]time.Time{},
-		owner:   &lossOwner{runID: "run_1"},
+		owner:   &runOwner{runID: "run_1"},
 	}
 	step := hatua.Step{ID: "lookup", Use: "crm.lookup"}
 	p.start("lookup")

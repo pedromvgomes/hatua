@@ -1,0 +1,61 @@
+# The outcome entries of a core.fail reach the handler of the core.try that
+# catches it as error.payload.<key>, each keeping the type it declared.
+description: a try handler reads the payload of the core.fail it caught
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: { name: Ada }
+
+workflow:
+  id: wf_fail_payload
+  name: Fail payload
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - { id: lookup, use: crm.lookup, with: { name: "{{triggers.start.name}}" } }
+        - id: reject
+          use: core.fail
+          with:
+            message: not eligible
+            outcome:
+              - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+              - { key: score, value: "{{40 + 2}}", type: number }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.payload.customer}}|{{steps.guard.error.payload.score}}"
+
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+
+expect:
+  status: succeeded
+  trace: [lookup, catch, guard]
+  vars: { caught: "cust-Ada|42" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      lookup: succeeded
+      reject:
+        status: failed
+        error: { code: fail, message: not eligible }
+      catch: succeeded
