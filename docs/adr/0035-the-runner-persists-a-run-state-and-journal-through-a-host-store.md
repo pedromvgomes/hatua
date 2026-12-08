@@ -157,8 +157,9 @@ The decisions above left these open.
 - **The resumed record marks replayed steps succeeded with no resolved input.** The Run State holds
   outputs, not the inputs they were computed from. Steps inside a container skipped whole are not in
   the record at all.
-- **`core.end` and `core.return` always re-run.** Neither reaches outside the run, and a replay
-  would return "continue" where one stops the run or the **Block** call.
+- **`core.end`, `core.fail`, `core.stop` and `core.return` always re-run.** None reaches outside the
+  run, and a replay would return "continue" where one stops the run or the **Block** call
+  (ADR-0036).
 - **A resumed `core.repeat` already at or above the ceiling fails immediately** with the ceiling
   error, rather than running one more pass.
 - **A handler's panic releases the session as it unwinds.** The engine recovers nothing: the panic
