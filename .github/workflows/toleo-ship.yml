@@ -16,10 +16,11 @@
 #   build stage received, of entries with `tag`, `module`, `path`, `version`, `level` and `commit`.
 #   Every one of them is tagged by now.
 # - It holds this repository's credentials: toleo.yml passes it `secrets: inherit`, and grants
-#   its token exactly what pipeline.stages.ship in .toleo.yaml adds to `contents: read`. This
-#   file declares no `permissions:` of its own, so that grant is what its jobs get: to publish
-#   with `id-token: write` or upload to a Release with `contents: write`, add the permission to
-#   pipeline.stages.ship and run `toleo repo sync`.
+#   its token exactly what pipeline.stages.ship in .toleo.yaml adds to `contents: read`. That
+#   grant is a ceiling shared by every module's ship, Go and npm alike, so each job below
+#   declares the narrower `permissions:` it needs within it: a job holds nothing it does not
+#   use. A permission no job here can get must first be added to pipeline.stages.ship, followed
+#   by `toleo repo sync`.
 # - A step that exports a Go module for its mirror, `toleo go mirror export`, passes the `commit` of
 #   the module's `pending` or `unfinished` entry as `--commit`, so a run repeated after a later
 #   release merged still exports the release it is for.
@@ -30,6 +31,26 @@
 #   all skip stops the module's release as a failed ship would.
 # - It may attach more files to a draft Release, as `gh release upload <tag> <file> --clobber`,
 #   which needs `contents: write` in pipeline.stages.ship.
+#
+# The modules are of two kinds, told apart as toleo-build.yml tells them, by what is at the
+# module's path: a go.mod or a package.json. Four jobs, and the seams between them are what keeps
+# a credential away from code that could misuse it:
+#
+# - `kind` holds `contents: read` and no secret. It reads the module's manifests and .nvmrc from a
+#   sparse checkout and runs nothing from the repository; what it outputs is a kind and a Node
+#   version, both checked against a fixed shape.
+# - `go` runs only for a Go module, in environment `go-mirror`, holding `contents: read` and the
+#   mirror App's key. It checks out the repository and runs toleo, and pushes with an App token
+#   scoped to the one mirror repository.
+# - `npm` runs only for an npm package, in environment `npm-release`, holding `id-token: write`
+#   and `contents: read`. It checks out nothing and installs nothing: it publishes the tarballs
+#   toleo-build.yml packed and checked, so no code of this repository or its dependencies runs
+#   while the OIDC token can be minted. Each tarball's manifest is compared with the package's
+#   manifest at the tagged commit, read through the API, because the build that packed it ran
+#   dependency code.
+# - `ship` concludes the stage. A module ships through one of `go` and `npm` and the other is
+#   skipped, so this job, which always runs, is what makes the stage conclude `success` exactly
+#   when the module's own job succeeded.
 #
 # `go get` resolves a module from a repository whose root is the module, so each Go module is
 # mirrored out of this repository: source/sdk/go (hatua.dev/go) to pedromvgomes/hatua-go and
@@ -44,6 +65,18 @@
 # already has the version is left as it is, so a re-run converges. The runner's ship runs after the
 # SDK's, so a failure in the runner's leaves the SDK released and the runner is finished by running
 # toleo.yml again.
+#
+# An npm package is published by trusted publishing: npm exchanges the job's OIDC token for a
+# short-lived publish credential, and no npm secret exists in this repository. A trusted publisher
+# names a workflow file and an environment, and the OIDC token of a reusable workflow names the
+# workflow that called it, so the publisher each @hatua/* name binds is toleo.yml in environment
+# `npm-release`, whose deployment policy admits the default branch alone. Each version is published
+# from the artifact toleo-build.yml uploaded for it in the same run, named `npm-` and the tag with
+# every `/` made a `-` and holding one tarball, and only after the tarball is checked to hold
+# nothing `pnpm pack` does not put in one, and its manifest to be the package at the entry's
+# version and, field for field, what `pnpm pack` makes of the package's manifest at the entry's
+# commit. A version npm already holds is skipped unchecked, so a run repeated after a partial
+# publish converges.
 name: toleo-ship
 
 on:
@@ -63,12 +96,73 @@ on:
         default: '[]'
 
 jobs:
-  ship:
+  kind:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      kind: ${{ steps.kind.outputs.kind }}
+      node-version: ${{ steps.kind.outputs.node-version }}
+    steps:
+      - name: Check the versions are the module's
+        env:
+          MODULE: ${{ inputs.module }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+          if ! jq -e --arg module "$MODULE" 'length > 0 and all(.path == $module)' <<< "$entries" > /dev/null; then
+            echo "::error::the versions to ship are not all versions of ${MODULE}, or there are none: ${entries}"
+            exit 1
+          fi
+
+      # Only the files the decision reads are checked out, and none of them is run.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: |
+            /.nvmrc
+            /${{ inputs.module }}/go.mod
+            /${{ inputs.module }}/package.json
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # The Node version crosses into the `npm` job, which has no checkout to read .nvmrc from. It
+      # is held to a version's shape, so the file can name a version and nothing else.
+      - id: kind
+        name: Tell a Go module from an npm package
+        env:
+          MODULE: ${{ inputs.module }}
+        run: |
+          set -euo pipefail
+          if [ -f "${MODULE}/go.mod" ]; then
+            echo "kind=go" >> "$GITHUB_OUTPUT"
+          elif [ -f "${MODULE}/package.json" ]; then
+            node="$(tr -d '[:space:]' < .nvmrc)"
+            if [[ ! "$node" =~ ^v?[0-9]+(\.[0-9]+){0,2}$ ]]; then
+              echo "::error::.nvmrc names ${node}, which is not a Node version"
+              exit 1
+            fi
+            {
+              echo "kind=npm"
+              echo "node-version=${node}"
+            } >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::${MODULE} has neither a go.mod nor a package.json, so there is nothing to ship it with"
+            exit 1
+          fi
+
+  go:
+    needs: [kind]
+    if: needs.kind.outputs.kind == 'go'
+    runs-on: ubuntu-latest
+    # The checkout reads the repository; the mirror is pushed to with the App token, not this one.
+    permissions:
+      contents: read
     # The mirror App's Client ID and key are held by this environment, which only the default
     # branch can deploy to.
     environment:
-      name: npm-release
+      name: go-mirror
     steps:
       - id: mirror
         name: Name the mirror
@@ -248,3 +342,411 @@ jobs:
               "${mirror[@]}" push "$remote" "${version_commit}:refs/tags/${mirror_tag}"
             fi
           done 3< "${exports}/entries.tsv"
+
+  npm:
+    needs: [kind]
+    if: needs.kind.outputs.kind == 'npm'
+    runs-on: ubuntu-latest
+    permissions:
+      # npm exchanges this OIDC token for a short-lived publish credential and signs the provenance
+      # attestation with it. Without it `--provenance` has nothing to sign.
+      id-token: write
+      # Reading the tags, which say a version was built and tagged by this release, and the
+      # manifests at the tagged commit, which say what its tarball may contain.
+      contents: read
+    # The environment is part of what npm checks: a trusted publisher names it alongside the
+    # repository and toleo.yml, so a publish from anywhere else is refused rather than merely
+    # unreviewed. Its deployment policy admits the default branch alone.
+    environment:
+      name: npm-release
+    steps:
+      # No cache: nothing a pull request run could have written reaches this job. The registry
+      # line is the one the publish resolves against. npm 11.5.1 is the first to perform the OIDC
+      # exchange, and the step after this refuses an older one.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ needs.kind.outputs.node-version }}
+          package-manager-cache: false
+          registry-url: https://registry.npmjs.org
+
+      - name: npm performs trusted publishing
+        run: |
+          set -euo pipefail
+          have="$(npm --version)"
+          if [ "$(printf '%s\n' 11.5.1 "$have" | sort -V | head -n 1)" != 11.5.1 ]; then
+            echo "::error::npm ${have} predates 11.5.1, the first to publish by OIDC; .nvmrc names a Node that ships an older npm"
+            exit 1
+          fi
+
+      # Every module's tarballs are artifacts of this run, so only this module's are downloaded:
+      # the pattern ends at the tag prefix's `-v`, which `npm/react` and `npm/react-dom` do not
+      # share. Each artifact lands in a directory named after it.
+      - id: artifacts
+        name: Name the artifacts
+        env:
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          tag="$(jq -r -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '($unfinished + $pending)[0].tag')"
+          prefix="${tag%/v*}"
+          {
+            echo "pattern=npm-${prefix//\//-}-v*"
+            echo "dir=${RUNNER_TEMP}/npm-tarballs"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ${{ steps.artifacts.outputs.pattern }}
+          path: ${{ steps.artifacts.outputs.dir }}
+
+      # Unfinished versions are older than pending ones, so they publish first, and a version
+      # published without a dist-tag moves `latest` forward rather than back.
+      #
+      # A published version is immutable: npm answers [E403] to a second PUT of a version it
+      # already holds, and a repeated run reaches versions an earlier one published. So each
+      # version is probed against the registry's version endpoint first, 200 published and 404
+      # not, and only an absent one is checked and published. Any other answer is fatal: a probe
+      # that cannot say whether a version exists leaves publishing a guess. A publish that fails
+      # is probed again, so a version a concurrent run published in between counts as published,
+      # and any other failure ends the run. The name probed is the one the package's manifest at
+      # the tagged commit carries, never the tarball's: a tarball that named a published package
+      # would otherwise have itself skipped instead of checked.
+      #
+      # The tarball is packed in toleo-build.yml, where dependency code runs, and anything that
+      # code wrote into it would be published under this repository's provenance: an install
+      # script, a dependency, a `bin`, a file npm acts on at install. So before it is published
+      # its members are held to what `pnpm pack` puts in a tarball, and its manifest is checked
+      # field by field against the one at the tagged commit, read from the API rather than a
+      # checkout, as `pnpm pack` transforms it. Any difference refuses the version. The checks
+      # read the tarball with GNU tar and npm reads it with node-tar, which do not parse a
+      # tarball identically, so the checks run on the tree GNU tar extracts and the tarball
+      # published is packed from that tree, never the artifact's own bytes.
+      #
+      # The tarball is given as an absolute path: npm reads a bare `name.tgz` as a git shorthand.
+      # --provenance signs the tarball with this job's identity. --access public, because a scoped
+      # package without publishConfig.access is restricted and fails to publish. --ignore-scripts,
+      # because no code of this repository runs while the OIDC token can be minted. pnpm's
+      # --no-git-checks has no counterpart: npm publishing a tarball reads no git state.
+      #
+      # A pre-release version (v1.2.0-rc.1) goes out under the `next` dist-tag. npm moves `latest`
+      # to whatever is published without one, so without it every Host installing an unpinned
+      # @hatua/react would get the candidate.
+      #
+      # The checks in this step are tested offline by `make npm-ship`
+      # (.github/scripts/npm-ship/test/ship_test.sh), which reads this step's `run:` and `env:` out
+      # of this file and runs it against built tarballs with `gh`, `curl` and `npm` stubbed, so an
+      # edit to the step is exercised by that test, and a new `env:` key must be mirrored there.
+      - name: Publish each version
+        env:
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
+          DIR: ${{ steps.artifacts.outputs.dir }}
+          PENDING: ${{ inputs.pending }}
+          UNFINISHED: ${{ inputs.unfinished }}
+        run: |
+          set -euo pipefail
+          entries="$(jq -c -n --argjson pending "$PENDING" --argjson unfinished "$UNFINISHED" '$unfinished + $pending')"
+          # npm publishes from here, away from any .npmrc a working directory could carry.
+          cd "$RUNNER_TEMP"
+
+          # Prints the registry's status for a version: 200 published, 404 not, 000 for a
+          # transport failure. The scope's slash is a path separator to the registry, so it is
+          # encoded: @hatua/react is asked for as @hatua%2Freact.
+          probe() {
+            curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              "https://registry.npmjs.org/${1//\//%2F}/${2}" || true
+          }
+
+          # Prints a file of this repository as it is at a commit.
+          raw() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/${REPO}/contents/${1}?ref=${2}"
+          }
+
+          # Refuses a listing of anything but what `pnpm pack` puts in a tarball. Every
+          # publishable manifest declares `files: ["dist"]`, so a tarball holds package.json, a
+          # top-level README and LICENSE, which npm always includes, and dist/, and nothing else:
+          # a root binding.gyp, which npm builds at install with no script declared, is shut out
+          # with every other file. npm extracts a tarball with its first path component stripped,
+          # and a later member of the same name overwrites an earlier one, so a member outside
+          # package/ (z/package.json) or a second package/package.json would replace the manifest
+          # this step checks; every member is under package/ and every name is unique, compared
+          # without case, since a case-insensitive file system collides those too. A name with
+          # an empty, `.` or `..` segment is refused, as is any entry but a regular file or a
+          # directory: what a link points at is not what was checked.
+          # The listing is read from stdin, a NUL-terminated record an entry: its type, `d` for a
+          # directory and `-` for a regular file, a space, and its name, a directory's ending in
+          # `/`. The first argument names what is listed, for the error.
+          vet() {
+            local record name type key unexpected=() duplicated=()
+            local -A seen=()
+            # A record is split by position, not by IFS, which would strip a name's leading space.
+            while IFS= read -r -d '' record; do
+              type="${record:0:1}"
+              name="${record:2}"
+              key="${name%/}"
+              key="${key,,}"
+              if [ -n "${seen[$key]:-}" ]; then duplicated+=("$name"); fi
+              seen[$key]=1
+              case "/${name%/}/" in
+                *//* | */./* | */../*) unexpected+=("$name"); continue ;;
+              esac
+              case "$type" in
+                d) [[ "$name" =~ ^package/(dist/(.+/)?)?$ ]] || unexpected+=("$name") ;;
+                -)
+                  [[ "$name" == package/package.json || "$name" =~ ^package/dist/.*[^/]$ \
+                    || "${name,,}" =~ ^package/(readme|license|licence)[^/]*$ ]] || unexpected+=("$name")
+                  ;;
+                *) unexpected+=("$name") ;;
+              esac
+            done
+            if [ "${#unexpected[@]}" -ne 0 ]; then
+              echo "::error::$1 holds members pnpm does not pack: ${unexpected[*]}"
+              exit 1
+            fi
+            if [ "${#duplicated[@]}" -ne 0 ]; then
+              echo "::error::$1 holds more than one member named ${duplicated[*]}"
+              exit 1
+            fi
+          }
+
+          # Vets a tarball's members as GNU tar lists them. `tar -t` and `tar -tv` list the
+          # members in the same order, a line each, so the first character of each long line,
+          # the member's type, pairs with the name on the same line of the short listing.
+          check_members() {
+            local names types
+            names="$(tar -tzf "$1")"
+            types="$(tar -tvzf "$1" | cut -c 1)"
+            if [ "$(wc -l <<< "$names")" -ne "$(wc -l <<< "$types")" ]; then
+              echo "::error::$(basename "$1") lists a different number of members by name and by type"
+              exit 1
+            fi
+            vet "$(basename "$1")" < <(paste -d ' ' <(printf '%s\n' "$types") <(printf '%s\n' "$names") | tr '\n' '\0')
+          }
+
+          # Vets the tree a tarball was extracted into, entry by entry as it lies on disk, named
+          # relative to it. An entry that is neither a directory nor a regular file is listed by
+          # find's letter for its type, which vet refuses. The listing is written to a file
+          # beside the tree, so a find that fails ends the step rather than vetting a part.
+          check_tree() {
+            find "$1" -mindepth 1 \( -type d -printf 'd %P/\0' \) -o \( -type f -printf '- %P\0' \) \
+              -o -printf '%y %P\0' > "${1}.list"
+            vet "$2" < "${1}.list"
+          }
+
+          # Prints the top-level fields in which the packed manifest is not the one `pnpm pack`
+          # makes of the source's, comma-separated, and nothing when it is. The transform is
+          # pnpm's exportable manifest: packageManager and pnpm are dropped; the lifecycle
+          # scripts of publishing (prepublishOnly, prepack, prepare, postpack, publish,
+          # postpublish) are dropped from `scripts`, which stays, emptied, when nothing else is
+          # left; a `workspace:` range is rewritten to the version the sibling's manifest carries
+          # at the same commit, `*` to that version, `^` and `~` to it with that prefix, and an
+          # explicit range to the range itself; the publishConfig fields pnpm lists (bin,
+          # engines, type, imports, main, module, typings, types, exports, browser, esnext,
+          # es2015, unpkg, umd:main, os, cpu, libc, typesVersions) move over the top-level one of
+          # the same name, and publishConfig is dropped when nothing else is left in it; a string
+          # `bin` becomes an object keyed by the unscoped name, a string `repository` a git
+          # repository, and a peerDependenciesMeta entry without `optional` gets `optional:
+          # false`. A `catalog:` range, or a `workspace:` alias or path, is not modelled and fails
+          # the check. Every field is compared, so a script, a dependency, a `bin` or a field the
+          # source does not have is refused whatever its name.
+          # shellcheck disable=SC2016
+          packed_differs='
+            def released($dependency):
+              if startswith("catalog:") then
+                error("\($dependency) is required as \(.), and a catalog: range is not modelled")
+              elif startswith("workspace:") then
+                ltrimstr("workspace:") as $range
+                | if ($range | test("@|^\\.")) then
+                    error("\($dependency) is required as \(.), and a workspace: alias or path is not modelled")
+                  else . end
+                | ($versions[$dependency] // "") as $sibling
+                | if $range == "*" then $sibling
+                  elif $range == "^" or $range == "~" then $range + $sibling
+                  else $range
+                  end
+              else .
+              end;
+
+            def moved: IN("bin", "engines", "type", "imports", "main", "module", "typings", "types",
+              "exports", "browser", "esnext", "es2015", "unpkg", "umd:main", "os", "cpu", "libc",
+              "typesVersions");
+
+            $source
+            | del(.packageManager, .pnpm)
+            | if has("scripts") then
+                .scripts |= del(.prepublishOnly, .prepack, .prepare, .postpack, .publish, .postpublish)
+              else . end
+            | .version = $want
+            | reduce ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies") as $field (.;
+                if has($field) then .[$field] |= with_entries(.key as $dependency | .value |= released($dependency)) else . end)
+            | if has("publishConfig") then
+                . + (.publishConfig | with_entries(select(.key | moved)))
+                | .publishConfig |= with_entries(select(.key | moved | not))
+                | if .publishConfig == {} then del(.publishConfig) else . end
+              else . end
+            | if (.bin | type) == "string" then .bin = {(.name | sub("^@[^/]+/"; "")): .bin} else . end
+            | if (.repository | type) == "string" then .repository = {type: "git", url: .repository} else . end
+            | if has("peerDependenciesMeta") then .peerDependenciesMeta |= map_values(.optional //= false) else . end
+            | . as $expected
+            | [($expected + $packed) | keys[] | select($expected[.] != $packed[.])]
+            | join(", ")'
+
+          # The versions are read from descriptor 3, so nothing the loop runs can consume them
+          # from stdin.
+          while IFS=$'\t' read -r -u 3 tag path version commit; do
+            want="${version#v}"
+
+            # The chain can reach this stage with its tag job skipped, since a failure two jobs
+            # back arrives here as `skipped`. A commit that carries no tag was never built and
+            # tagged by this release, and it is never published.
+            # matching-refs matches by prefix, so the tag itself is picked out by its full ref. An
+            # annotated tag names a tag object, which names the commit.
+            resolved="$(gh api "repos/${REPO}/git/matching-refs/tags/${tag}" \
+              | jq -r --arg ref "refs/tags/${tag}" '.[] | select(.ref == $ref) | .object | "\(.type) \(.sha)"')"
+            type="${resolved%% *}"
+            sha="${resolved#* }"
+            if [[ "$type" == tag ]]; then
+              sha="$(gh api "repos/${REPO}/git/tags/${sha}" --jq .object.sha)"
+            fi
+            if [[ -z "$resolved" || "$sha" != "$commit" ]]; then
+              echo "::error::${tag} does not name ${commit} in this repository, so it was not tagged by this release and is not published"
+              exit 1
+            fi
+
+            artifact="npm-${tag//\//-}"
+            shopt -s nullglob
+            tarballs=("${DIR}/${artifact}"/*.tgz)
+            shopt -u nullglob
+            if [ "${#tarballs[@]}" -ne 1 ]; then
+              echo "::error::artifact ${artifact} holds ${#tarballs[@]} tarballs, not one"
+              exit 1
+            fi
+            tarball="${tarballs[0]}"
+
+            source_manifest="$(raw "${path}/package.json" "$commit")"
+            name="$(jq -r .name <<< "$source_manifest")"
+            if [[ "$name" != @hatua/* ]]; then
+              echo "::error::${path}/package.json at ${commit} names ${name}, not an @hatua/* package"
+              exit 1
+            fi
+
+            # A version npm holds is skipped before its tarball is opened: the check that follows
+            # guards what is about to be published, and this version will not be.
+            status="$(probe "$name" "$want")"
+            case "$status" in
+              200)
+                echo "${name}@${want} is on the registry already"
+                continue
+                ;;
+              404) ;;
+              *)
+                echo "::error::the registry answered ${status} for ${name}@${want}; whether it is published is unknown"
+                exit 1
+                ;;
+            esac
+
+            # GNU tar, which the checks read with, and node-tar, which npm publishes with, do not
+            # parse a tarball identically: GNU tar ends the archive at a lone zero block, and
+            # node-tar reads on past it. So the tarball's members are vetted as GNU tar lists
+            # them, the tarball is extracted with GNU tar into an empty directory, that tree is
+            # vetted again as it lies on disk and its manifest is the one checked, and what is
+            # published is a tarball packed from the tree. A member only one parser sees can be
+            # left out of what is published, never added to it.
+            check_members "$tarball"
+            work="$(mktemp -d "${RUNNER_TEMP}/npm-verify.XXXXXX")"
+            if ! tar -xzf "$tarball" -C "$work" --no-same-owner --no-same-permissions --no-overwrite-dir; then
+              echo "::error::$(basename "$tarball") cannot be extracted"
+              exit 1
+            fi
+            # An entry whose mode shuts this job out could be neither listed nor packed. chmod -R
+            # follows no link it meets in the tree.
+            chmod -R u+rwX "$work"
+            check_tree "$work" "$(basename "$tarball")"
+            if [ ! -f "${work}/package/package.json" ]; then
+              echo "::error::$(basename "$tarball") holds no package/package.json"
+              exit 1
+            fi
+            manifest="$(cat "${work}/package/package.json")"
+            packed_name="$(jq -r .name <<< "$manifest")"
+            packed="$(jq -r .version <<< "$manifest")"
+            if [[ "$packed_name" != "$name" || "$packed" != "$want" ]]; then
+              echo "::error::$(basename "$tarball") is ${packed_name}@${packed}, but ${tag} releases ${name} at ${want}"
+              exit 1
+            fi
+
+            # A `workspace:` range packs as its sibling's version, so every workspace manifest at
+            # the commit is read for the version it carries.
+            tree="$(gh api "repos/${REPO}/git/trees/${commit}?recursive=1")"
+            if [[ "$(jq -r .truncated <<< "$tree")" != false ]]; then
+              echo "::error::the tree of ${commit} is too large to list in one request, so the workspace's versions cannot be read"
+              exit 1
+            fi
+            versions="$(jq -r '.tree[] | select(.type == "blob" and (.path | test("^source/(.+/)?package\\.json$"))) | .path' <<< "$tree" \
+              | while IFS= read -r manifest_path; do raw "$manifest_path" "$commit"; done \
+              | jq -c -s 'map(select(.name) | {(.name): .version}) | add')"
+            if ! differs="$(jq -r -n --argjson source "$source_manifest" --argjson packed "$manifest" \
+              --argjson versions "$versions" --arg want "$want" "$packed_differs")"; then
+              echo "::error::what pnpm packs of ${path}/package.json at ${commit} cannot be worked out"
+              exit 1
+            fi
+            if [ -n "$differs" ]; then
+              echo "::error::$(basename "$tarball") is not what pnpm packs of ${path}/package.json at ${commit}: it differs in ${differs}"
+              exit 1
+            fi
+
+            # Packed as npm packs: regular files only, in name order, with no directory entries,
+            # owned by root, dated npm's fixed 1985-10-26 08:15 and readable by all, writable by
+            # the owner alone, with no setuid, setgid or sticky bit; gzip -n keeps a name and a
+            # time out of the gzip header. pax, because ustar cannot hold a name over 100 bytes
+            # that splits at no `/` into its 155-byte prefix and 100-byte name.
+            fresh="${RUNNER_TEMP}/npm-publish/$(basename "$tarball")"
+            mkdir -p "${fresh%/*}"
+            rm -f "$fresh"
+            (cd "$work" && find package -type f -print0 | LC_ALL=C sort -z) \
+              | tar -C "$work" --create --file=- --null --no-recursion --files-from=- \
+                  --format=pax --pax-option=delete=atime,delete=ctime \
+                  --owner=0 --group=0 --numeric-owner --mtime='1985-10-26 08:15:00Z' \
+                  --mode='a-st,u+rw,go-w,a+rX' \
+              | gzip -n > "$fresh"
+
+            dist_tag=()
+            if [[ "$want" == *-* ]]; then dist_tag=(--tag next); fi
+
+            if ! npm publish "$fresh" --provenance --access public --ignore-scripts "${dist_tag[@]}"; then
+              if [ "$(probe "$name" "$want")" == 200 ]; then
+                echo "${name}@${want} was published by another run"
+              else
+                echo "::error::publishing ${name}@${want} failed"
+                exit 1
+              fi
+            fi
+            rm -rf "$work" "${work}.list"
+          done 3< <(jq -r '.[] | [.tag, .path, .version, .commit] | @tsv' <<< "$entries")
+
+  ship:
+    needs: [kind, go, npm]
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: The module shipped
+        env:
+          KIND: ${{ needs.kind.outputs.kind }}
+          KIND_RESULT: ${{ needs.kind.result }}
+          GO_RESULT: ${{ needs.go.result }}
+          NPM_RESULT: ${{ needs.npm.result }}
+        run: |
+          set -euo pipefail
+          case "${KIND_RESULT}/${KIND}" in
+            success/go) result="$GO_RESULT" ;;
+            success/npm) result="$NPM_RESULT" ;;
+            *)
+              echo "::error::the module's kind was not decided (kind: ${KIND_RESULT}), so nothing shipped"
+              exit 1
+              ;;
+          esac
+          if [ "$result" != success ]; then
+            echo "::error::the ${KIND} ship concluded ${result}"
+            exit 1
+          fi

@@ -13,3 +13,71 @@ modules:
     # release whose require names it.
     bump_on: [source/sdk/go]
     initial_version: v0.1.0
+  # The @hatua/* npm packages. Each requires its siblings as `workspace:*`, which pnpm pins to the
+  # exact version at pack time, so a package's release is a release of every package that requires
+  # it: bump_on names every direct @hatua/* dependency. bootstrap_sha is the commit tagged v0.1.1,
+  # the release already on npm, so a package's first changelog covers only what follows it.
+  - path: source/packages/schema
+    language: typescript
+    tag_prefix: npm/schema
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/expressions
+    language: typescript
+    tag_prefix: npm/expressions
+    bump_on: [source/packages/schema]
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/document
+    language: typescript
+    tag_prefix: npm/document
+    bump_on: [source/packages/schema]
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/model
+    language: typescript
+    tag_prefix: npm/model
+    bump_on: [source/packages/document, source/packages/expressions, source/packages/schema]
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/layout
+    language: typescript
+    tag_prefix: npm/layout
+    bump_on: [source/packages/model, source/packages/schema]
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/services
+    language: typescript
+    tag_prefix: npm/services
+    bump_on:
+      - source/packages/document
+      - source/packages/expressions
+      - source/packages/layout
+      - source/packages/model
+      - source/packages/schema
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/packages/react
+    language: typescript
+    tag_prefix: npm/react
+    bump_on:
+      - source/packages/document
+      - source/packages/expressions
+      - source/packages/layout
+      - source/packages/model
+      - source/packages/schema
+      - source/packages/services
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+  - path: source/sdk/js
+    language: typescript
+    tag_prefix: npm/sdk
+    bump_on: [source/packages/expressions, source/packages/model, source/packages/schema]
+    initial_version: v0.2.0
+    bootstrap_sha: c9026b0ca020692130584a27442cc944a3eb8f96
+pipeline:
+  stages:
+    ship:
+      # npm publishes with --provenance, which signs with the workflow's OIDC token.
+      permissions:
+        id-token: write

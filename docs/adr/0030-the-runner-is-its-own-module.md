@@ -24,11 +24,12 @@ nothing in the SDK changes to accommodate it.
 
 ## Why it versions on its own
 
-The runner sits **outside** [ADR-0028](0028-one-tag-one-version.md). That rule exists because the
-eight npm packages pin one another exactly, so a package published alone strands whoever depends
-on it. The runner has no such edge: it requires the SDK by ordinary Go module resolution, which
-takes a minimum version and lets a Host pick anything above it. Nothing is stranded by a runner
-release that carries no SDK release, or the reverse.
+The npm packages pin one another exactly, so a package published alone strands whoever depends
+on it, and a release of one is a release of its dependents
+([ADR-0036](0036-the-npm-packages-are-released-by-toleo.md)). The runner has no such edge: it
+requires the SDK by ordinary Go module resolution, which takes a minimum version and lets a Host
+pick anything above it. Nothing is stranded by a runner release that carries no SDK release, or
+the reverse.
 
 Versioning them in lockstep is refused for the cost it would carry. An engine fix would force a new
 SDK version whose content is unchanged, and an SDK fix would force an engine release nobody asked

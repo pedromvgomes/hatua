@@ -24,8 +24,9 @@ then `gmake`, on macOS).
 
 ## Releases
 
-Merging a pull request that adds `docs/release-notes/vX.Y.Z.md` is the release: the release workflow
-tags the merge commit, publishes the npm packages and writes the GitHub Release
-(`docs/adr/0032-a-release-is-the-merge-of-its-notes.md`). Nobody pushes a tag or edits a manifest's
-`version`. The Go modules are released by toleo under their own `go/vX.Y.Z` and `runner/vX.Y.Z`
-tags and mirrored to `hatua-go` and `hatua-runner`, never by the notes flow.
+Merging toleo's release pull request is the release. toleo releases every module under its own
+version and tag: the Go modules as `go/vX.Y.Z` and `runner/vX.Y.Z`, mirrored to `hatua-go` and
+`hatua-runner` (`docs/adr/0034-go-modules-are-released-by-toleo.md`), and each `@hatua/*` npm
+package as `npm/<name>/vX.Y.Z`, published with provenance
+(`docs/adr/0036-the-npm-packages-are-released-by-toleo.md`). Nobody pushes a tag, creates a GitHub
+Release or edits a manifest's `version`.

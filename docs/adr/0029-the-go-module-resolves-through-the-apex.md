@@ -59,4 +59,4 @@ is a bookmark.
   repository, and a mirror's `main` only ever fast-forwards, so a commit pushed to it directly
   blocks the next release. `doc.go` says so to whoever reads the package there.
 - **The Go modules release apart from the npm packages.** toleo tags and mirrors each of them
-  ([ADR-0034](0034-go-modules-are-released-by-toleo.md)); the notes flow never touches a mirror.
+  ([ADR-0034](0034-go-modules-are-released-by-toleo.md)); only a Go module's release writes to a mirror.

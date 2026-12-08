@@ -49,13 +49,19 @@ bump, so semver alone does not protect an app that upgrades freely — pin an ex
 Styling reaches as far as `createTheme()` and no further: there is no stylesheet to
 override.
 
+## Releases
+
+A release is the merge of the release pull request [toleo](./.toleo.yaml) opens. Each npm package
+is released on its own, tagged `npm/<name>/vX.Y.Z`; the Go modules are tagged `go/vX.Y.Z` and
+`runner/vX.Y.Z`. The GitHub Release and each module's `CHANGELOG.md` are the notes.
+
 ## Going deeper
 
 | Path | What |
 | --- | --- |
 | [`CONTEXT.md`](./CONTEXT.md) | The domain language — what a Step, a Board, a Workflow Definition and a Workflow Execution each are, and the words to avoid. |
 | [`docs/adr/`](./docs/adr/) | The decisions that constrain the code, and the alternatives they ruled out. |
-| [`docs/release-notes/`](./docs/release-notes/) | What shipped in each version. Merging a new notes file to `main` releases that version ([ADR-0032](./docs/adr/0032-a-release-is-the-merge-of-its-notes.md)). |
+| [Releases](https://github.com/pedromvgomes/hatua/releases) | What shipped in each version. |
 
 ## Layout
 
