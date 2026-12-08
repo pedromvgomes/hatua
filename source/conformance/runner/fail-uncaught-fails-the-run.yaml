@@ -1,0 +1,50 @@
+# A core.fail outside any core.try fails the run. The record carries the
+# error at the run level too: the message, the code fail and the outcome
+# entries as the payload.
+description: an uncaught core.fail fails the run with its payload
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fail_uncaught
+  name: Fail uncaught
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: reject
+      use: core.fail
+      with:
+        message: not eligible
+        outcome:
+          - { key: reason, value: too young, type: text }
+          - { key: age, value: "{{17}}", type: number }
+
+host: {}
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: not eligible
+    type: fail
+    step: reject
+  execution:
+    status: failed
+    error:
+      code: fail
+      message: not eligible
+      payload: { reason: too young, age: 17 }
+    steps:
+      reject: { status: failed, error: { code: fail, message: not eligible } }

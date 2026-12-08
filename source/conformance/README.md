@@ -28,7 +28,7 @@ definition/rules/*.yaml     documents that parse and are still wrong — a requi
                             calls itself. Each scenario carries a definition and
                             the diagnostics both languages must report for it,
                             compared as a sorted set
-execution/*.yaml            must parse
+execution/*.yaml            must parse, the run-level `outcome` and `error` included
 manifest/*.yaml             must parse; which schema a file is held to comes
                             from its own `kind`, since a Run Context is a
                             different file with a different shape. Also served
@@ -38,7 +38,9 @@ manifest/*.yaml             must parse; which schema a file is held to comes
 expression/                 the {{ … }} language — see its own README
 runner/*.yaml               behaviour cases for the Go runner alone: a definition, the
                             results its host Steps are scripted to return, and the
-                            status, step trace and error a run must end with. Read
+                            status, step trace and error a run must end with, and the Workflow
+                            Execution it records: its `outcome`, its `error` with its
+                            payload, and the state of every Step. Read
                             by source/runner's tests; the TypeScript side does not
                             load them
 ```

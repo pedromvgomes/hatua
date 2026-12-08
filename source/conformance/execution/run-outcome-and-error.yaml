@@ -1,0 +1,36 @@
+# The run-level `outcome` and `error`: how a run ended, readable without scanning
+# its Steps. `outcome` holds the entries of the core.end that finished a run,
+# `error` the message, code and payload of a core.fail or core.stop. The two
+# are independent optional members, so one record carries both here to hold the
+# shape of each.
+run_id: run_3c9a1
+status: failed
+workflow:
+  id: wf_screening
+  version: 2
+trigger:
+  id: start
+  payload:
+    name: Ada
+started_at: 2026-08-18T07:00:00.000Z
+finished_at: 2026-08-18T07:00:00.040Z
+duration_ms: 40
+outcome:
+  decision: rejected
+  score: 42
+error:
+  message: not eligible
+  code: fail
+  payload:
+    reason: too young
+    age: 17
+steps:
+  - id: reject
+    status: failed
+    duration_ms: 3
+    error:
+      message: not eligible
+      code: fail
+      payload:
+        reason: too young
+        age: 17

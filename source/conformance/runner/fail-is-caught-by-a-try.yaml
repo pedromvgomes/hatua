@@ -1,0 +1,50 @@
+# A core.fail inside a core.try is caught like any failure: the handler runs
+# and reads the Step's message as error.message, the code fail as error.type
+# and the Step's id as error.step. The run succeeds and records no error.
+description: a try catches a core.fail and its handler reads the failure
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fail_caught
+  name: Fail caught
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - { id: reject, use: core.fail, with: { message: not eligible } }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+
+host: {}
+
+expect:
+  status: succeeded
+  trace: [catch, guard]
+  vars: { caught: "fail|reject|not eligible" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      reject: { status: failed, error: { code: fail, message: not eligible } }
+      catch: succeeded
