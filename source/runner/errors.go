@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -35,7 +36,163 @@ const (
 	ErrorCodeCancelled = "cancelled"
 	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
 	ErrorCodeRepeatCeiling = "repeat_ceiling"
+	// ErrorCodeSessionLost is the code of a run stopped because its own
+	// Execution Session was lost.
+	ErrorCodeSessionLost = "session_lost"
 )
+
+// Errors a Store and its Sessions report, and the engine reports when it
+// finds no run to resume.
+var (
+	// ErrVersionConflict reports a Session.Commit whose expected version is
+	// not the stored Run State's: another writer committed since the caller
+	// last read it.
+	ErrVersionConflict = errors.New("runner: run state version conflict")
+	// ErrSessionLost reports a call through a Session that no longer holds
+	// its run: it expired, was taken over or was closed. Every
+	// *SessionLostError matches it with errors.Is.
+	ErrSessionLost = errors.New("runner: execution session lost")
+	// ErrSessionHeld reports a Store.StartSession on a run another live
+	// Session holds.
+	ErrSessionHeld = errors.New("runner: execution is held by another session")
+	// ErrNoRunState reports a run that has never committed a Run State, so
+	// there is nothing to load or resume.
+	ErrNoRunState = errors.New("runner: no run state is stored for the run")
+)
+
+// SessionLostError reports a run stopped because its Execution Session was
+// lost: a renewal failed, or a Commit or Checkpoint call found the Session no
+// longer holding the run.
+//
+// RunID names the run, and Err is what the Session reported, nil when there
+// is nothing beyond the loss itself. Err is a Store's own error, whose text
+// reaches the Go error chain and whatever logs it, but not the record of the
+// run it ended, which names the loss with sessionLostMessage.
+//
+// A *SessionLostError ends a run only as that run's own loss — see runLoss.
+// One a Handler returns, from a run it started itself, is an ordinary Step
+// failure of the run that called the Handler.
+type SessionLostError struct {
+	RunID string
+	Err   error
+}
+
+// Error names the run alongside what the Session reported.
+func (e *SessionLostError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("runner: run %q: execution session lost", e.RunID)
+	}
+	return fmt.Sprintf("runner: run %q: execution session lost: %v", e.RunID, e.Err)
+}
+
+// Unwrap exposes ErrSessionLost and the Session's error, so errors.Is matches
+// either.
+func (e *SessionLostError) Unwrap() []error {
+	if e.Err == nil {
+		return []error{ErrSessionLost}
+	}
+	return []error{ErrSessionLost, e.Err}
+}
+
+// sessionLostMessage is the message a run's record gives its own Session
+// loss, in place of the error's text, which carries the Store's error and so
+// whatever a backend put in it.
+const sessionLostMessage = "the execution session was lost"
+
+// runLoss is one run's own Execution Session loss: the *SessionLostError the
+// run's persister cancelled the run with, or returned from a Commit or
+// Checkpoint call the Session refused, marked with the run it belongs to.
+//
+// A run tells its own loss from any other by owner, never by ErrSessionLost:
+// a Handler that starts a run of its own, on another Engine, may return that
+// run's loss, marked or not, and that is a failure of the Step, not a loss of
+// this run's Session. Only the run's own runLoss fails it uncaught, leaves
+// the Step out of the journal, skips its final commit and is recorded as
+// ErrorCodeSessionLost.
+//
+// It unwraps to the *SessionLostError, so a caller matches the loss with
+// errors.Is(err, ErrSessionLost) or errors.As into a *SessionLostError.
+type runLoss struct {
+	lost  *SessionLostError
+	owner *lossOwner
+}
+
+// lossOwner is the identity a run marks its own losses with. It is never
+// zero-sized, so two runs' owners are never the same pointer.
+type lossOwner struct {
+	runID string
+}
+
+func (e *runLoss) Error() string { return e.lost.Error() }
+func (e *runLoss) Unwrap() error { return e.lost }
+
+// Is matches another runLoss of the same run, so errors.Is finds a run's own
+// loss anywhere in a chain by a target carrying only its owner.
+func (e *runLoss) Is(target error) bool {
+	other, ok := target.(*runLoss)
+	return ok && other.owner == e.owner
+}
+
+// VersionMismatchError reports a resume given a Workflow Definition other than
+// the one the run started with: its id or version differs from the Run
+// State's. Nothing of the run is executed against it.
+type VersionMismatchError struct {
+	RunID string
+	// Stored is the Workflow Definition the Run State names, and Given the
+	// one the resume was handed.
+	Stored hatua.WorkflowRef
+	Given  hatua.WorkflowRef
+}
+
+// Error names the run and both definitions.
+func (e *VersionMismatchError) Error() string {
+	return fmt.Sprintf("runner: run %q executes workflow %q version %d, not %q version %d",
+		e.RunID, e.Stored.ID, e.Stored.Version, e.Given.ID, e.Given.Version)
+}
+
+// RunIDMismatchError reports a resume whose Session loaded a Run State naming
+// another run: the Store returned the record of Stored for a Session started on
+// RunID. Nothing of the run is executed against it, because every idempotency
+// key a resumed run hands its Handlers is built from the run id, and one built
+// from another run's would let a provider deduplicating by key return that
+// run's results. It matches ErrRunIDMismatch with errors.Is.
+type RunIDMismatchError struct {
+	RunID  string
+	Stored string
+}
+
+// Error names both runs.
+func (e *RunIDMismatchError) Error() string {
+	return fmt.Sprintf("runner: resume run %q: the store returned the run state of run %q", e.RunID, e.Stored)
+}
+
+// Unwrap exposes ErrRunIDMismatch.
+func (e *RunIDMismatchError) Unwrap() error { return ErrRunIDMismatch }
+
+// InvalidRunStateError reports a resume whose Session loaded a Run State the
+// engine never writes: one holding a value no walk can continue from, such as
+// a loop's Next pass below 0 or past the end of the list a `core.for_each`
+// stored. Nothing of the run is executed against it, and every resume of the
+// same Run State is refused alike until the Store's record is repaired. It
+// matches ErrInvalidRunState with errors.Is.
+type InvalidRunStateError struct {
+	RunID string
+	// Path is the position the invalid entry is stored under, and Field the
+	// entry's field, as its JSON names it: "loops.next".
+	Path  Path
+	Field string
+	// Value is what Field holds, and Reason why no walk continues from it.
+	Value  int
+	Reason string
+}
+
+// Error names the run, the entry and why it is refused.
+func (e *InvalidRunStateError) Error() string {
+	return fmt.Sprintf("runner: resume run %q: run state %s at %q is %d, which %s", e.RunID, e.Field, e.Path, e.Value, e.Reason)
+}
+
+// Unwrap exposes ErrInvalidRunState.
+func (e *InvalidRunStateError) Unwrap() error { return ErrInvalidRunState }
 
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
@@ -59,11 +216,17 @@ func errorType(err error) string {
 	return ErrorTypeError
 }
 
-// isCatchable reports whether a `core.try` may catch err: every Step error
-// is, unless a *cancelError or a *RepeatCeilingError is anywhere in its chain.
-// Those two end the run wherever they are raised: no `core.try` catches
-// either, and none retries the region it came from, because a handler that
-// caught one would keep running a run that has been told to stop.
+// isCatchable reports whether a `core.try` may catch err, as far as err alone
+// says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
+// anywhere in its chain. Those end the run wherever they are raised: no
+// `core.try` catches one, and none retries the region it came from, because a
+// handler that caught one would keep running a run that has been told to
+// stop.
+//
+// The run's own lost Session is uncatchable too, but only the run can tell its
+// own loss from another's, so a try asks its persister as well (see
+// persister.ownsLoss). A *SessionLostError that is not the run's own is caught
+// like any other failure.
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
@@ -73,12 +236,31 @@ func isCatchable(err error) bool {
 // cancelError is a run stopped because its context was cancelled or its
 // deadline passed. It is uncatchable, and the run that returns it is
 // StatusCancelled. Engine.Run returns the error it carries, not the wrapper.
+//
+// err carries the context's cause, which is whatever the Host cancelled the
+// context with — context.WithCancelCause and context.WithTimeoutCause take any
+// error, text included. recorded is what the run's record says instead, built
+// by newCancelError from where the run stopped and the context's own error, so
+// the cause's text reaches the Go error chain and never the record.
 type cancelError struct {
-	err error
+	err      error
+	recorded string
 }
 
 func (e *cancelError) Error() string { return e.err.Error() }
 func (e *cancelError) Unwrap() error { return e.err }
+
+// newCancelError is the *cancelError of a run whose context ctx is done,
+// stopped where at says — `before step "x"` — carrying err. Its recorded
+// message says whether the run was cancelled or its deadline passed, read from
+// ctx.Err(), never from the context's cause.
+func newCancelError(ctx context.Context, at string, err error) *cancelError {
+	reason := "the run was cancelled"
+	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		reason = "the run's deadline passed"
+	}
+	return &cancelError{err: err, recorded: reason + " " + at}
+}
 
 // RepeatCeilingError reports a `core.repeat` whose `until` still did not hold
 // after Ceiling passes of its body, the most one entry into the loop may run.

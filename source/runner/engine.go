@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -24,6 +25,11 @@ const corePrefix = "core."
 // per entry into the loop, unless WithRepeatCeiling sets another.
 const DefaultRepeatCeiling = 1000
 
+// DefaultSessionTTL is how long a run's Execution Session holds the run
+// without a renewal, unless WithSessionTTL sets another. The run renews it
+// about every third of that.
+const DefaultSessionTTL = 30 * time.Second
+
 // Errors an Engine reports before it runs anything.
 var (
 	// ErrNilRegistry reports an Engine constructed without a Registry.
@@ -31,6 +37,9 @@ var (
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
+	// ErrSessionTTL reports a session ttl of zero or less given through
+	// WithSessionTTL.
+	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -105,6 +114,38 @@ func (e *UnsupportedStepError) Error() string {
 // Unwrap exposes ErrUnsupportedStep.
 func (e *UnsupportedStepError) Unwrap() error { return ErrUnsupportedStep }
 
+// ErrUnsafeID reports a Step, Block or Trigger id holding one of the
+// characters a Path joins its segments with — ".", "/" or "#" — under which
+// two positions of a run could share a Path, and with it an idempotency key, a
+// Checkpoint, a committed output and an attempt count. It is returned wrapped
+// in an *UnsafeIDError that names the id.
+var ErrUnsafeID = errors.New("id holds a path separator")
+
+// pathSeparators are the characters a Path joins its segments with, which no
+// id it is built from may hold.
+const pathSeparators = ".#/"
+
+// UnsafeIDError names an id the engine refuses because it holds a Path
+// separator. Kind is "step", "block" or "trigger"; Board is the Block a Step
+// sits on, or hatua.RootBoard, and is empty for a Block or a Trigger.
+type UnsafeIDError struct {
+	Kind  string
+	ID    string
+	Board hatua.BoardID
+}
+
+// Error names the id, its kind, and the characters it may not hold.
+func (e *UnsafeIDError) Error() string {
+	where := ""
+	if e.Kind == "step" && e.Board != hatua.RootBoard {
+		where = fmt.Sprintf(" on block %q", e.Board)
+	}
+	return fmt.Sprintf("runner: %s %q%s: %v (none of %q may appear in an id)", e.Kind, e.ID, where, ErrUnsafeID, pathSeparators)
+}
+
+// Unwrap exposes ErrUnsafeID.
+func (e *UnsafeIDError) Unwrap() error { return ErrUnsafeID }
+
 // VariableError reports a root variable whose Template value did not resolve
 // when the run seeded it. Key names the variable, and Err is the error the
 // evaluator returned.
@@ -171,6 +212,38 @@ func WithRepeatCeiling(n int) Option {
 	return func(e *Engine) { e.repeatCeiling = n }
 }
 
+// WithStore makes every run persist its Run State and journal through store,
+// under an Execution Session it holds for the length of the run. Without it a
+// run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
+// SaveCheckpoint fails with ErrNoStore.
+func WithStore(store Store) Option {
+	return func(e *Engine) { e.store = store }
+}
+
+// WithSessionTTL sets how long a run's Execution Session holds the run
+// without a renewal; DefaultSessionTTL when not given. The run renews it about
+// every ttl/3. NewEngine refuses a ttl of zero or less with ErrSessionTTL.
+func WithSessionTTL(ttl time.Duration) Option {
+	return func(e *Engine) { e.sessionTTL = ttl }
+}
+
+// withSessionClock makes the Execution Session's keepalive tick on clock's
+// tickers. A nil clock leaves the system clock in place.
+func withSessionClock(clock resourceClock) Option {
+	return func(e *Engine) {
+		if clock != nil {
+			e.sessionClock = clock
+		}
+	}
+}
+
+// WithResources makes the resources registered in r reachable to every
+// Handler the engine calls, through Use. Without it Use fails with
+// ErrNoResources.
+func WithResources(r *Resources) Option {
+	return func(e *Engine) { e.resources = r }
+}
+
 // Engine runs Workflow Definitions against the Handlers a Host registered.
 //
 // An Engine executes the root Board's Steps in order, descending into each
@@ -199,8 +272,16 @@ type Engine struct {
 	repeatCeiling int
 	// emit is the Host's recorder, as WithRecorder gave it, or nil.
 	emit func(hatua.Execution)
-	// clock is the wall clock a run's record reads.
+	// clock is the wall clock a run's record and journal read.
 	clock func() time.Time
+	// store is where each run persists, as WithStore gave it, or nil.
+	store Store
+	// sessionTTL is how long a run's Session holds the run unrenewed, and
+	// sessionClock makes the tickers its keepalive renews on.
+	sessionTTL   time.Duration
+	sessionClock resourceClock
+	// resources is what every Handler reaches through Use, or nil.
+	resources *Resources
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
@@ -210,9 +291,10 @@ type Engine struct {
 // the SDK's, as it does in the SDK's validator.
 //
 // It returns ErrNilRegistry when reg is nil, an error wrapping
-// ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, and an
-// error when a Host function given through WithFunctions shares a name with a
-// core function.
+// ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
+// wrapping ErrSessionTTL when WithSessionTTL is given a ttl of zero or less,
+// and an error when a Host function given through WithFunctions shares a name
+// with a core function.
 func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
@@ -222,6 +304,8 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		manifests:     slices.Clone(manifests),
 		byUse:         make(map[string]hatua.Manifest, len(manifests)),
 		repeatCeiling: DefaultRepeatCeiling,
+		sessionTTL:    DefaultSessionTTL,
+		sessionClock:  systemClock{},
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
 	// ones, as in the SDK's validator, so a Step's fields are typed by the
@@ -240,6 +324,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
+	}
+	if e.sessionTTL <= 0 {
+		return nil, fmt.Errorf("%w: %s", ErrSessionTTL, e.sessionTTL)
 	}
 	functions, err := mergeFunctions(e.host)
 	if err != nil {
@@ -273,6 +360,8 @@ type RunInput struct {
 //
 //   - in.RunID is empty: ErrNoRunID;
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
+//   - a Trigger id, the id of a Block the root Board reaches, or the id of a
+//     Step on any of those Boards holds ".", "/" or "#": *UnsafeIDError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
 //   - a verb on the root Board, or on a Block it reaches, has no Handler:
@@ -280,7 +369,11 @@ type RunInput struct {
 //   - in.Trigger is not a Trigger the definition declares: ErrUnknownTrigger;
 //   - the Trigger is a `core.manual` and in.Payload lacks one of its declared
 //     inputs, or gives one a value of another type: *PayloadError;
-//   - a root variable's Template value does not resolve: *VariableError.
+//   - a root variable's Template value does not resolve: *VariableError;
+//   - with a Store, the Store refuses to start an Execution Session on
+//     in.RunID — another Session holds it, ErrSessionHeld — or refuses to
+//     create its Run State — one already exists, ErrVersionConflict, which is
+//     a run to resume rather than to start again.
 //
 // The Scope starts with the fired Trigger, the Run Context and the run's
 // instant, then takes each root variable in declaration order. A string
@@ -321,10 +414,13 @@ type RunInput struct {
 // it is read everywhere after, by later passes of a loop included.
 //
 // Once Steps have started, Run always returns a Result, and returns its Err
-// as the error: nil for StatusSucceeded; a *StepError, or a
-// *RepeatCeilingError, for StatusFailed; and for StatusCancelled an error
-// that wraps ctx.Err(), checked before each Step, after a Handler fails and
-// throughout a `core.try`'s wait between attempts.
+// as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
+// or an error matching ErrSessionLost, for StatusFailed — a lost Execution
+// Session fails the run even when it stopped the run by cancelling its
+// context; and for StatusCancelled an error that wraps context.Cause(ctx),
+// which is ctx.Err() unless the caller cancelled with a cause, checked before
+// each Step, after a Handler fails and throughout a `core.try`'s wait between
+// attempts.
 //
 // Once Steps have started, the run also builds its Workflow Execution, the
 // record of the run, and returns it as Result.Execution. Its `run_id` is
@@ -334,11 +430,46 @@ type RunInput struct {
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
 // run that failed or was cancelled; a cancelled one names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
-// it. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
+// it, with a message naming that Step and whether the run was cancelled or its
+// deadline passed, never the context's cause, which the returned error still
+// wraps. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
 // and its `output` what it recorded under `steps.<id>`; each pass of a loop
 // records its body's own values in its iteration. With WithRecorder, the
 // Host's recorder receives a copy of the record at every change while the
 // run proceeds.
+//
+// With a Store, the run holds an Execution Session for its whole length,
+// renewed about every third of its ttl, and closed when the run ends — a
+// Handler's panic included, which Run lets through once it has stopped the
+// renewal and closed the Session, making no final commit. It
+// creates the run's Run State at Version 0, holding the Trigger, the Run
+// Context, the run's instant and the seeded variables, and commits it again,
+// one Version higher each time, at every commit point: a Step's success, a
+// loop's pass boundary, and the start of each attempt of a Host Step. Each
+// commit appends the journal entries of the Steps that ended since the last,
+// failures included, and deletes the Checkpoint of each Step it records
+// succeeding. The run's final commit marks a run that succeeded as finished.
+// A final commit that fails fails the run, whether it had succeeded, failed or
+// been cancelled, with an error matching ErrSessionLost that also wraps the
+// run's own error, if any: its end was never durably recorded.
+//
+// A Session that is lost — a renewal, a commit or a Handler's Checkpoint call
+// fails with it — cancels the run's context with an error wrapping a
+// *SessionLostError as its cause, so a Handler running sees its context done,
+// and the run fails with that error, which no `core.try` catches. A commit
+// refused for a version conflict, or failing any other way, is a lost Session
+// too: the run can no longer vouch for what is stored. The record names the
+// loss with the code ErrorCodeSessionLost and a fixed message, never the
+// Store's error, which the returned error still wraps.
+//
+// Only the run's own Session loss ends it so. A Handler that returns an error
+// wrapping some other run's *SessionLostError — one it started itself — fails
+// its Step like any other error: a `core.try` catches it, the journal records
+// the failure, and the record names its own type.
+//
+// Every Handler's context carries the idempotency key and attempt number of
+// the Step it runs, as IdempotencyKey and Attempt read them, the Step's
+// Checkpoint when the run has a Store, and the Resources WithResources gave.
 func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
@@ -371,8 +502,29 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		scope.SetVar(v.Key, value)
 	}
 
-	rec := newRecord(e, def, in)
-	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	persist := newPersister(e, def, in, now, scope, cancel)
+	var release func()
+	if e.store != nil {
+		stopKeepalive, err := e.openSession(ctx, persist)
+		if err != nil {
+			return Result{}, err
+		}
+		release = releaseSession(ctx, persist.session, e.sessionTTL, stopKeepalive)
+		defer release()
+	}
+	return e.walk(ctx, def, in, handlers, scope, persist, release)
+}
+
+// walk runs def's root Board against scope, persisting through persist, and
+// ends the run: its final commit, then the Session let go with release when
+// persist holds one, and the Result built. in names the run in its record. Run
+// and Resume both end here, so a resumed run finishes exactly as a fresh one
+// does.
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
+	rec := newRecord(e, def, in, persist.ownsLoss)
+	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
 	next, err := run.steps(ctx, scope, def.Steps)
 
 	result := Result{Steps: run.trace, Vars: scope.currentVars(), Ended: next == flowEnd}
@@ -382,10 +534,30 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	switch {
 	case err == nil:
 		result.Status = StatusSucceeded
+	case persist.ownsLoss(err):
+		result.Status = StatusFailed
+		if errors.As(err, &cancelled) {
+			err = cancelled.err
+		}
 	case errors.As(err, &cancelled):
 		result.Status, err = StatusCancelled, cancelled.err
 	default:
 		result.Status = StatusFailed
+	}
+	if persist.session != nil {
+		// The run's own lost Session is not written through again. A run whose final
+		// commit fails has not durably recorded its end, whatever that end
+		// was, and another worker may already own it, so it fails as a lost
+		// Session. The error still carries the run's own failure or
+		// cancellation, joined after the loss.
+		if !persist.ownsLoss(err) {
+			if commitErr := persist.finish(ctx, result.Status); commitErr != nil {
+				result.Status, err = StatusFailed, errors.Join(commitErr, err)
+			}
+		}
+		// The Session is let go before the record ends, so a Host acting on
+		// the finished record WithRecorder hands it finds the run free.
+		release()
 	}
 	switch {
 	case err == nil:
@@ -398,6 +570,107 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	rec.end(result.Status)
 	result.Execution = rec.execution()
 	return result, err
+}
+
+// openSession starts the Execution Session of p's run on the Engine's Store,
+// creates the run's Run State at Version 0, and starts the keepalive renewing
+// the Session, which loses the run through p when a renewal fails. It returns
+// the keepalive's stop. A Session started for a Run State it could not create
+// is closed again.
+func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), err error) {
+	session, err := e.store.StartSession(ctx, p.runID, e.sessionTTL)
+	if err != nil {
+		return nil, fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
+	}
+	p.session = session
+	if err := p.write(ctx); err != nil {
+		closeSession(ctx, session, e.sessionTTL)
+		return nil, fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
+	}
+	return keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = p.lose(err) }), nil
+}
+
+// releaseSession is the release of session, which stop's keepalive renews: it
+// stops the keepalive, then closes session as closeSession does. It acts on
+// its first call only, so a run defers it as soon as its Session is open and
+// also calls it once its final commit is made. Without the deferred call, a
+// Handler's panic that the Host recovers leaves the keepalive renewing the
+// Session for as long as the process lives, and every later Resume of the run
+// is refused as held.
+func releaseSession(ctx context.Context, session Session, ttl time.Duration, stop func()) func() {
+	return sync.OnceFunc(func() {
+		stop()
+		closeSession(ctx, session, ttl)
+	})
+}
+
+// closeSession closes session on a detached context bounded by ttl. Closing
+// hands the run on at once; a Close that fails or runs out of time leaves the
+// Session to lapse at the end of its ttl, which ends the hold all the same.
+func closeSession(ctx context.Context, session Session, ttl time.Duration) {
+	closeCtx, cancel := detached(ctx, ttl)
+	defer cancel()
+	_ = session.Close(closeCtx)
+}
+
+// detached is ctx with neither its cancellation nor its deadline, bounded
+// instead by ttl, the Session's. The Store calls that record and end a run —
+// Commit and Close — run on it: a cancelled run still makes them, so what
+// succeeded is persisted and the Session let go, and a Store stalled on its
+// backend still cannot hold the run's goroutine past ttl. The bound reaches
+// only a Store that honours its context.
+func detached(ctx context.Context, ttl time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), ttl)
+}
+
+// keepAlive renews session on a ticker of ttl/3 from clock until stop is
+// called. A Renew that fails before stop calls lost with its error and ends
+// the keepalive; one cut short by stop does not. Each Renew is bounded by ttl:
+// one that has not returned by then fails and loses the Session, which has
+// lapsed by then unless that Renew reached the Store. The returned stop
+// returns once the keepalive's goroutine has exited, so no Renew is in flight
+// or still to come.
+//
+// ctx's cancellation does not reach the keepalive: a cancelled run still
+// holds its Session until its walk has finished and its final commit is made.
+// Without that, a Handler that ignores its context outlives the Session, and
+// another worker can take the run and run the same Step again beside it.
+func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl time.Duration, lost func(error)) (stop func()) {
+	interval := ttl / 3
+	if interval <= 0 {
+		interval = ttl
+	}
+	ticker := clock.NewTicker(interval)
+	renewCtx, end := context.WithCancel(context.WithoutCancel(ctx))
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C():
+				if err := renew(renewCtx, session, ttl); err != nil {
+					if renewCtx.Err() == nil {
+						lost(err)
+					}
+					return
+				}
+			}
+		}
+	}()
+	return func() {
+		end()
+		<-done
+		ticker.Stop()
+	}
+}
+
+// renew renews session on a context ctx bounds by ttl.
+func renew(ctx context.Context, session Session, ttl time.Duration) error {
+	renewCtx, cancel := context.WithTimeout(ctx, ttl)
+	defer cancel()
+	return session.Renew(renewCtx)
 }
 
 // seedValue is the value variable v starts the run with: its Template value
@@ -429,6 +702,9 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	}
 
 	boards := reachableBoards(def)
+	if err := checkIDs(def, boards); err != nil {
+		return nil, err
+	}
 
 	var unsupported *UnsupportedStepError
 	for _, board := range boards {
@@ -465,6 +741,34 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 		return nil, &MissingHandlersError{Verbs: missing}
 	}
 	return handlers, nil
+}
+
+// checkIDs refuses, with an *UnsafeIDError, the first id holding a Path
+// separator among def's Triggers, the Blocks in boards and every Step on
+// them. The SDK's loader holds every id to an identifier, but a Definition
+// built in Go reaches the engine without passing through it, and a Path is
+// only unique while no id it joins holds a separator.
+func checkIDs(def hatua.Definition, boards []hatua.Board) error {
+	for _, trigger := range def.Triggers {
+		if strings.ContainsAny(trigger.ID, pathSeparators) {
+			return &UnsafeIDError{Kind: "trigger", ID: trigger.ID}
+		}
+	}
+	for _, board := range boards {
+		if board.ID != hatua.RootBoard && strings.ContainsAny(board.ID, pathSeparators) {
+			return &UnsafeIDError{Kind: "block", ID: board.ID}
+		}
+		var unsafe *UnsafeIDError
+		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
+			if unsafe == nil && strings.ContainsAny(step.ID, pathSeparators) {
+				unsafe = &UnsafeIDError{Kind: "step", ID: step.ID, Board: board.ID}
+			}
+		})
+		if unsafe != nil {
+			return unsafe
+		}
+	}
+	return nil
 }
 
 // reachableBoards is the root Board followed by every Block a call reaches

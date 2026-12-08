@@ -1,0 +1,117 @@
+package runner
+
+import (
+	"context"
+	"time"
+)
+
+// Store is where a Host keeps the runs an Engine executes: one Run State and
+// one journal per run, and the Checkpoints its nodes save. It is the whole of
+// what the engine asks of a backend, so a Host implements it over whatever it
+// already runs — a database, a key-value store, memory.
+//
+// A Store is reached only through a Session, which owns one run's execution
+// exclusively while it lives. Two workers never write the same run: the
+// session fences the stale one out, and the version compare-and-set on Commit
+// refuses its write even when the fence is late.
+//
+// A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
+// what it is given, and a caller handles the sensitivity of what it saves.
+//
+// The text of an error a Store or a Session returns reaches the Go error chain
+// a run returns, and so whatever logs it: a run that fails a Commit, a Renew
+// or a Load wraps the error as it was given. The run's record names a lost
+// Session with a fixed message instead, but a Store still keeps what must not
+// be logged — a hostname, a user, a credential, a query — out of its errors.
+type Store interface {
+	// StartSession takes exclusive ownership of the execution of runID for
+	// ttl and returns the Session that holds it. ttl is greater than zero.
+	//
+	// It fails with ErrSessionHeld while another live Session holds runID. A
+	// Session that has not renewed within its ttl, or that was closed, no
+	// longer holds it, and StartSession takes ownership from it; every later
+	// call through that older Session fails with ErrSessionLost.
+	//
+	// Starting a Session reads and writes no Run State: a run that has never
+	// committed has a Session and no Run State until its first Commit.
+	StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error)
+}
+
+// Session is one worker's exclusive hold on one run's execution, given by
+// Store.StartSession. Every method but Close fails with ErrSessionLost once
+// the Session has expired, been taken over or been closed, and writes nothing
+// when it does.
+//
+// A Session is used by one run at a time, but its keepalive calls Renew
+// concurrently with that run's Commit and Checkpoint calls, so its methods
+// are safe for concurrent use.
+//
+// What its methods' errors say reaches logs and the Go error chain, as for a
+// Store: a Session keeps sensitive backend detail out of them.
+//
+// The engine makes Commit and Close on a context the run's cancellation and
+// deadline do not reach, so a cancelled run still records what succeeded and
+// lets its Session go. It bounds each of those calls, and each Renew, by the
+// Session's ttl instead: the context it passes ends then, and a call that
+// returns its error fails as any other — a Commit or a Renew loses the run's
+// Session. That bound reaches only a Session that returns once its context is
+// done, and it is as long as the ttl, so a Session still bounds its own calls
+// to its backend: one that ignores its context holds the run's goroutine for
+// as long as the backend stalls.
+type Session interface {
+	// Load returns the run's Run State as its last Commit stored it. It fails
+	// with ErrNoRunState when the run has never committed. The Run State's
+	// RunID is the run this Session was started on: a resume refuses one naming
+	// any other with a *RunIDMismatchError, because the run id is what every
+	// idempotency key the resumed run hands a Handler is built from.
+	//
+	// The returned Run State shares nothing with the Store: changing it
+	// changes nothing stored.
+	Load(ctx context.Context) (RunState, error)
+
+	// Commit is the atomic unit of a run's persistence. In one indivisible
+	// write it replaces the Run State with state, appends entries to the
+	// journal in the order given, and deletes the Checkpoint saved under the
+	// Path of every entry whose Status is succeeded. Either all of it is
+	// stored or none of it is.
+	//
+	// expectedVersion is the Version of the Run State the caller last loaded
+	// or committed, NoRunStateVersion when it expects none to exist, and
+	// state.Version is expectedVersion+1. Commit fails with ErrVersionConflict
+	// when the stored Run State's version is not expectedVersion, or a Run
+	// State exists when NoRunStateVersion is expected; that compare-and-set
+	// is the guarantee no stale worker overwrites a newer one. It fails with
+	// ErrSessionLost when this Session no longer holds the run. A state whose
+	// Version is not expectedVersion+1, or whose RunID is not the run this
+	// Session was started on, is refused with an error.
+	//
+	// The Store keeps a copy of state and entries: a caller may change either
+	// once Commit returns without changing what was stored. A transactional
+	// Store makes each Commit one transaction and holds none open between
+	// calls.
+	Commit(ctx context.Context, expectedVersion int64, state RunState, entries []JournalEntry) error
+
+	// SaveCheckpoint stores data as the Checkpoint of the step at path,
+	// replacing any saved there before. It is durable when it returns nil. It
+	// fails with ErrSessionLost when this Session no longer holds the run.
+	//
+	// The Store keeps a copy of data, as given and unencrypted.
+	SaveCheckpoint(ctx context.Context, path Path, data []byte) error
+
+	// LoadCheckpoint returns the Checkpoint last saved under path, and
+	// whether there is one. A Checkpoint is gone once the Commit recording
+	// its step's success returns; a step that failed or was interrupted
+	// keeps it.
+	LoadCheckpoint(ctx context.Context, path Path) (data []byte, found bool, err error)
+
+	// Renew extends this Session's hold on the run by the ttl it was started
+	// with, counted from the call. It fails with ErrSessionLost when the
+	// hold has already lapsed or been taken over: a Session is never revived.
+	Renew(ctx context.Context) error
+
+	// Close gives up this Session's hold, so a new Session may start on the
+	// run at once instead of waiting out the ttl. It is idempotent, and it
+	// leaves the Run State, the journal and every Checkpoint as they are.
+	// After Close every other method fails with ErrSessionLost.
+	Close(ctx context.Context) error
+}

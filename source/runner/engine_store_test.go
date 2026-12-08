@@ -1,0 +1,1563 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	hatua "hatua.dev/go"
+)
+
+// spyStore is a MemoryStore whose Sessions record every Commit that succeeds,
+// and can be made to refuse one.
+type spyStore struct {
+	inner *MemoryStore
+
+	mu      sync.Mutex
+	commits []spyCommit
+	// calls counts the Commit calls made, refused ones included.
+	calls int
+	// refuse, when set, is asked before each Commit with its 1-based number
+	// among the calls; an error it returns is what the Commit fails with.
+	refuse func(n int) error
+}
+
+// spyCommit is one Commit the store accepted.
+type spyCommit struct {
+	expected int64
+	state    RunState
+	entries  []JournalEntry
+}
+
+func (s *spyStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.inner.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &spySession{Session: session, store: s}, nil
+}
+
+// accepted returns a copy of the Commits accepted so far.
+func (s *spyStore) accepted() []spyCommit {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.commits)
+}
+
+type spySession struct {
+	Session
+	store *spyStore
+}
+
+func (s *spySession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	s.store.mu.Lock()
+	s.store.calls++
+	n, refuse := s.store.calls, s.store.refuse
+	s.store.mu.Unlock()
+	if refuse != nil {
+		if err := refuse(n); err != nil {
+			return err
+		}
+	}
+	if err := s.Session.Commit(ctx, expected, state, entries); err != nil {
+		return err
+	}
+	cloned := make([]JournalEntry, len(entries))
+	for i, entry := range entries {
+		cloned[i] = entry.clone()
+	}
+	s.store.mu.Lock()
+	s.store.commits = append(s.store.commits, spyCommit{expected: expected, state: state.clone(), entries: cloned})
+	s.store.mu.Unlock()
+	return nil
+}
+
+// newSpyStore returns a spyStore over a MemoryStore on a fake clock.
+func newSpyStore() (*spyStore, *fakeClock) {
+	inner, clock := newTestStore()
+	return &spyStore{inner: inner}, clock
+}
+
+// storeEngine is an Engine running handlers, persisting through store with
+// testTTL, its keepalive ticking on the returned clock.
+func storeEngine(t *testing.T, handlers map[string]Handler, store Store, opts ...Option) (*Engine, *tickerClock) {
+	t.Helper()
+	reg := NewRegistry()
+	for verb, h := range handlers {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	clock := &tickerClock{}
+	base := []Option{WithRunContext(engineContextKeys), WithSessionTTL(testTTL), withSessionClock(clock)}
+	if store != nil {
+		base = append(base, WithStore(store))
+	}
+	engine, err := NewEngine(reg, loadEngineManifests(t), append(base, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return engine, clock
+}
+
+// loadStored loads the Run State stored for runID through a fresh Session,
+// which only starts when the run's own Session has been closed.
+func loadStored(t *testing.T, store Store, runID string) RunState {
+	t.Helper()
+	session, err := store.StartSession(context.Background(), runID, testTTL)
+	if err != nil {
+		t.Fatalf("StartSession after the run: %v", err)
+	}
+	defer session.Close(context.Background())
+	state, err := session.Load(context.Background())
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	return state
+}
+
+// checkpointOf reports whether a Checkpoint is stored for runID at path.
+func checkpointOf(store *MemoryStore, runID string, path Path) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	run := store.runs[runID]
+	if run == nil {
+		return false
+	}
+	_, ok := run.checkpoints[path]
+	return ok
+}
+
+// commitWith is the accepted Commit that appended an entry at path with
+// status, or fails the test.
+func commitWith(t *testing.T, commits []spyCommit, path Path, status hatua.StepStatus) spyCommit {
+	t.Helper()
+	for _, c := range commits {
+		for _, entry := range c.entries {
+			if entry.Path == path && entry.Status == status {
+				return c
+			}
+		}
+	}
+	t.Fatalf("no commit appended a %s entry at %q", status, path)
+	return spyCommit{}
+}
+
+// journalPaths is the Path of each entry in journal, with a "!" after one
+// that failed.
+func journalPaths(journal []JournalEntry) []string {
+	out := []string{}
+	for _, entry := range journal {
+		path := string(entry.Path)
+		if entry.Status == hatua.StepFailed {
+			path += "!"
+		}
+		out = append(out, path)
+	}
+	return out
+}
+
+// checkSeq fails the test unless journal's Seq runs 1, 2, 3… without a gap.
+func checkSeq(t *testing.T, journal []JournalEntry) {
+	t.Helper()
+	for i, entry := range journal {
+		if entry.Seq != int64(i+1) {
+			t.Fatalf("journal[%d].Seq = %d, want %d", i, entry.Seq, i+1)
+		}
+	}
+}
+
+// everyKindDefinition holds one Step of each kind the engine persists: a Host
+// leaf, a `core.set_var`, a `core.map`, a condition fork, a `core.repeat`, a
+// `core.for_each`, a `core.try` and a Block call.
+const everyKindDefinition = `
+id: wf_store
+name: Store
+version: 3
+status: published
+triggers:
+  - id: start
+    use: core.manual
+    with:
+      inputs:
+        - { k: name, label: Name, t: text }
+        - { k: vip, label: VIP, t: boolean }
+        - { k: items, label: Items, t: list }
+vars:
+  - { key: count, t: number, value: 0 }
+blocks:
+  - id: greet
+    name: Greet
+    params:
+      - { k: who, label: Who, t: text }
+    outputs:
+      - { k: line, label: Line, t: text }
+    vars:
+      - { key: seen, t: text, value: none }
+    steps:
+      - id: note
+        use: core.set_var
+        with: { key: seen, value: "{{params.who}}" }
+      - id: send
+        use: mail.send
+        with: { to: "{{var.seen}}" }
+      - id: ret
+        use: core.return
+        with: { line: "{{steps.send.sent}}" }
+steps:
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - id: bump
+    use: core.set_var
+    with: { key: count, value: "{{var.count + 1}}" }
+  - id: shape
+    use: core.map
+    with:
+      entries:
+        - { key: who, value: "{{steps.lookup.customer}}", type: text }
+  - id: split
+    use: core.fork
+    branches:
+      - label: VIP
+        when: "{{triggers.start.vip}}"
+        steps:
+          - id: vip
+            use: mail.send
+            with: { to: vip }
+      - label: Otherwise
+        steps:
+          - id: other
+            use: mail.send
+            with: { to: other }
+  - id: loop
+    use: core.repeat
+    until: "{{var.count >= 3}}"
+    steps:
+      - id: again
+        use: core.set_var
+        with: { key: count, value: "{{var.count + 1}}" }
+  - id: each
+    use: core.for_each
+    with: { list: "{{triggers.start.items}}" }
+    steps:
+      - id: item
+        use: mail.send
+        with: { to: "{{steps.each.item}}" }
+  - id: guard
+    use: core.try
+    steps:
+      - id: inside
+        use: mail.send
+        with: { to: inside }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: warn }
+  - id: hello
+    use: block.greet
+    with: { who: "{{steps.shape.who}}" }
+`
+
+func everyKindInput() RunInput {
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}}
+	return in
+}
+
+func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	in := everyKindInput()
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, everyKindDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Status != StatusSucceeded {
+		t.Fatalf("status = %s, want succeeded", result.Status)
+	}
+
+	commits := store.accepted()
+	created := commits[0]
+	want := RunState{
+		Version:         0,
+		RunID:           in.RunID,
+		WorkflowID:      "wf_store",
+		WorkflowVersion: 3,
+		Trigger:         "start",
+		Payload:         map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
+		Run:             map[string]any{"tenant": "acme"},
+		Now:             in.Now,
+		Vars:            map[string]any{"count": float64(0)},
+	}
+	if created.expected != NoRunStateVersion || len(created.entries) != 0 || !reflect.DeepEqual(created.state, want) {
+		t.Fatalf("first commit = expected %d, %d entries, state\n%#v\nwant expected %d, no entries, state\n%#v",
+			created.expected, len(created.entries), created.state, NoRunStateVersion, want)
+	}
+	for i, c := range commits {
+		if c.expected != int64(i)-1 || c.state.Version != int64(i) {
+			t.Fatalf("commit %d: expected %d, version %d; want %d and %d", i, c.expected, c.state.Version, i-1, i)
+		}
+	}
+
+	if got := commitWith(t, commits, "split.vip", hatua.StepSucceeded).state.Forks["split"]; got != 0 {
+		t.Errorf("fork decision while its Branch ran = %d, want 0", got)
+	}
+	if got := commitWith(t, commits, "loop#1.again", hatua.StepSucceeded).state.Loops["loop"]; got.Next != 1 {
+		t.Errorf("repeat progress in its second pass = %+v, want Next 1", got)
+	}
+	second := commitWith(t, commits, "each#1.item", hatua.StepSucceeded).state
+	if got, want := second.Loops["each"], (LoopState{Next: 1, Items: []any{"a", "b"}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("for_each progress in its second pass = %+v, want %+v", got, want)
+	}
+	if _, kept := second.Outputs["each#0.item"]; kept {
+		t.Errorf("the first pass's output is kept into the second pass")
+	}
+	frame := commitWith(t, commits, "hello.greet/send", hatua.StepSucceeded).state.Frames["hello"]
+	wantFrame := Frame{Block: "greet", Params: map[string]any{"who": "cust-Ada"}, Vars: map[string]any{"seen": "cust-Ada"}}
+	if !reflect.DeepEqual(frame, wantFrame) {
+		t.Errorf("Block call frame = %#v, want %#v", frame, wantFrame)
+	}
+
+	final := loadStored(t, store, in.RunID)
+	if final.Status != StatusSucceeded || final.Version != int64(len(commits)-1) {
+		t.Errorf("stored status %q at version %d, want succeeded at %d", final.Status, final.Version, len(commits)-1)
+	}
+	wantOutputs := map[Path]map[string]any{
+		"lookup": {"customer": "cust-Ada"},
+		"bump":   nil,
+		"shape":  {"who": "cust-Ada"},
+		"split":  nil,
+		"loop":   nil,
+		"each":   nil,
+		"guard":  nil,
+		"hello":  {"line": "to cust-Ada"},
+	}
+	if !reflect.DeepEqual(final.Outputs, wantOutputs) {
+		t.Errorf("stored outputs =\n%#v\nwant\n%#v", final.Outputs, wantOutputs)
+	}
+	if len(final.Forks)+len(final.Loops)+len(final.Tries)+len(final.Frames) != 0 {
+		t.Errorf("a finished run keeps decisions: forks %v, loops %v, tries %v, frames %v", final.Forks, final.Loops, final.Tries, final.Frames)
+	}
+	if want := map[Path]int{"lookup": 1}; !reflect.DeepEqual(final.Attempts, want) {
+		t.Errorf("stored attempts = %v, want %v", final.Attempts, want)
+	}
+	if want := map[string]any{"count": float64(3)}; !reflect.DeepEqual(final.Vars, want) {
+		t.Errorf("stored vars = %v, want %v", final.Vars, want)
+	}
+
+	journal := journalOf(store.inner, in.RunID)
+	checkSeq(t, journal)
+	wantJournal := []string{
+		"lookup", "bump", "shape", "split.vip", "split",
+		"loop#0.again", "loop#1.again", "loop",
+		"each#0.item", "each#1.item", "each",
+		"guard.inside", "guard",
+		"hello.greet/note", "hello.greet/send", "hello.greet/ret", "hello",
+	}
+	if got := journalPaths(journal); !slices.Equal(got, wantJournal) {
+		t.Errorf("journal = %v, want %v", got, wantJournal)
+	}
+	if final.JournalSeq != int64(len(journal)) {
+		t.Errorf("stored JournalSeq = %d, want %d", final.JournalSeq, len(journal))
+	}
+	if entry := journal[0]; entry.StepID != "lookup" || entry.Use != "crm.lookup" ||
+		!reflect.DeepEqual(entry.Output, map[string]any{"customer": "cust-Ada"}) || entry.StartedAt.IsZero() || entry.FinishedAt.Before(entry.StartedAt) {
+		t.Errorf("journal[0] = %+v, want lookup's success with its output and times", entry)
+	}
+}
+
+// retryDefinition retries lookup once.
+const retryDefinition = `
+id: wf_retry
+name: Retry
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: warn }
+`
+
+func TestRunHandsEachAttemptItsKeyNumberAndCheckpoint(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	type seen struct {
+		key        string
+		attempt    int
+		checkpoint int
+		found      bool
+	}
+	var calls []seen
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		got, found, err := LoadCheckpoint[int](ctx)
+		if err != nil {
+			return nil, err
+		}
+		calls = append(calls, seen{key: IdempotencyKey(ctx), attempt: Attempt(ctx), checkpoint: got, found: found})
+		if Attempt(ctx) == 1 {
+			if err := SaveCheckpoint(ctx, 7); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("busy")
+		}
+		if !checkpointOf(store.inner, "run_1", "guard.lookup") {
+			return nil, errors.New("the checkpoint is gone before the step succeeded")
+		}
+		return map[string]any{"customer": "cust-" + f["name"].(string)}, nil
+	}
+	engine, _ := storeEngine(t, handlers, store)
+	if _, err := engine.Run(context.Background(), loadDefinition(t, retryDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	key := idempotencyKey("run_1", "guard.lookup")
+	want := []seen{{key: key, attempt: 1}, {key: key, attempt: 2, checkpoint: 7, found: true}}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("handler saw %+v, want %+v", calls, want)
+	}
+	if checkpointOf(store.inner, "run_1", "guard.lookup") {
+		t.Errorf("the checkpoint is kept after the step succeeded")
+	}
+
+	journal := journalOf(store.inner, "run_1")
+	checkSeq(t, journal)
+	if want := []string{"guard.lookup!", "guard.lookup", "guard"}; !slices.Equal(journalPaths(journal), want) {
+		t.Errorf("journal = %v, want %v", journalPaths(journal), want)
+	}
+}
+
+func TestRunWithAStoreKeepsTheCheckpointAndJournalOfAFailedStep(t *testing.T) {
+	store, _ := newSpyStore()
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		if err := SaveCheckpoint(ctx, "halfway"); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("crm is down")
+	}
+	engine, _ := storeEngine(t, handlers, store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err == nil || result.Status != StatusFailed {
+		t.Fatalf("Run = %v, status %s; want failed", err, result.Status)
+	}
+	if !checkpointOf(store.inner, "run_1", "lookup") {
+		t.Errorf("the checkpoint of the failed step is gone")
+	}
+	journal := journalOf(store.inner, "run_1")
+	checkSeq(t, journal)
+	if want := []string{"lookup!"}; !slices.Equal(journalPaths(journal), want) {
+		t.Errorf("journal = %v, want %v", journalPaths(journal), want)
+	}
+	if state := loadStored(t, store, "run_1"); state.Status != "" || state.Attempts["lookup"] != 1 {
+		t.Errorf("stored status %q, attempts %v; want unfinished with lookup at 1", state.Status, state.Attempts)
+	}
+}
+
+// guardedLookupDefinition holds a lookup inside a try that would retry it and
+// handle its failure, then mails.
+const guardedLookupDefinition = `
+id: wf_guarded
+name: Guarded
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: guard
+    use: core.try
+    with: { attempts: 3 }
+    steps:
+      - id: slow
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: warn }
+  - id: after
+    use: mail.send
+    with: { to: after }
+`
+
+func TestALostSessionCancelsTheHandlerAndFailsTheRunUncaught(t *testing.T) {
+	store, storeClock := newSpyStore()
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	var clock *tickerClock
+	var cause error
+	handlers["crm.lookup"] = rec.handler("crm.lookup", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		storeClock.Advance(testTTL + 1)
+		clock.ticker(t).tick()
+		<-ctx.Done()
+		cause = context.Cause(ctx)
+		return nil, ctx.Err()
+	})
+	engine, c := storeEngine(t, handlers, store)
+	clock = c
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	var lost *SessionLostError
+	if !errors.As(cause, &lost) {
+		t.Fatalf("handler's context cause = %v, want a *SessionLostError", cause)
+	}
+	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
+		t.Fatalf("err = %v, want a *SessionLostError", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "slow" {
+		t.Fatalf("result = %+v, want failed at slow", result)
+	}
+	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+		t.Fatalf("handlers called = %v, want only the lookup: no retry, no handler, nothing after", got)
+	}
+	if got := clock.ticker(t).interval; got != testTTL/3 {
+		t.Errorf("keepalive interval = %s, want %s", got, testTTL/3)
+	}
+	x := result.Execution
+	if x.Status != hatua.RunFailed {
+		t.Errorf("record status = %s, want failed", x.Status)
+	}
+	for _, id := range []string{"guard", "slow"} {
+		if run := stepRun(t, x.Steps, id); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+			t.Errorf("record of %s = %+v, want code %s", id, run.Error, ErrorCodeSessionLost)
+		}
+	}
+	if journal := journalOf(store.inner, "run_1"); len(journal) != 0 {
+		t.Errorf("journal = %v, want nothing: the interrupted step did not fail", journalPaths(journal))
+	}
+}
+
+func TestACommitRefusedForAVersionConflictEndsTheRunAsALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	// The first commit creates the Run State, the second starts slow's
+	// attempt and the third records its success.
+	store.refuse = func(n int) error {
+		if n == 3 {
+			return fmt.Errorf("%w: another worker committed", ErrVersionConflict)
+		}
+		return nil
+	}
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	var lost *SessionLostError
+	if !errors.As(err, &lost) || !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("err = %v, want a *SessionLostError wrapping ErrVersionConflict", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "slow" || len(result.Steps) != 0 {
+		t.Fatalf("result = %+v, want failed at slow with nothing completed", result)
+	}
+	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+		t.Fatalf("handlers called = %v, want only the lookup", got)
+	}
+	if run := stepRun(t, result.Execution.Steps, "slow"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+		t.Errorf("record of slow = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+	}
+	if got := len(store.accepted()); got != 2 {
+		t.Errorf("accepted commits = %d, want 2: nothing is written after the refusal", got)
+	}
+}
+
+func TestRunRefusesARunWhoseSessionIsHeldOrWhoseRunStateExists(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+
+	held, err := store.StartSession(context.Background(), "run_1", testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	if _, err := engine.Run(context.Background(), def, startInput()); !errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Run while held = %v, want ErrSessionHeld", err)
+	}
+	held.Close(context.Background())
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("first Run: %v", err)
+	}
+	result, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrVersionConflict) || !reflect.DeepEqual(result, Result{}) {
+		t.Fatalf("second Run = %+v, %v; want the zero Result and ErrVersionConflict", result, err)
+	}
+	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup", "mail.send"}) {
+		t.Fatalf("handlers called = %v, want only the first run's", got)
+	}
+	loadStored(t, store, "run_1")
+}
+
+func TestWithResourcesReachesAHandlerThroughUse(t *testing.T) {
+	resources := NewResources()
+	if err := Register(resources, testResource, PassThroughGuard("the client")); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	handlers := standardHandlers(&recorder{})
+	var got string
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		err := Use(ctx, testResource, func(_ context.Context, client string) error {
+			got = client
+			return nil
+		})
+		return map[string]any{"customer": "x"}, err
+	}
+	engine, _ := storeEngine(t, handlers, nil, WithResources(resources))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got != "the client" {
+		t.Fatalf("Use gave %q, want the registered resource", got)
+	}
+}
+
+func TestRunWithoutAStoreNumbersAttemptsAndHasNowhereToCheckpoint(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	var key string
+	var attempt int
+	var saveErr, useErr error
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		key, attempt = IdempotencyKey(ctx), Attempt(ctx)
+		saveErr = SaveCheckpoint(ctx, 1)
+		useErr = Use(ctx, testResource, func(context.Context, string) error { return nil })
+		return map[string]any{"customer": "x"}, nil
+	}
+	engine, _ := storeEngine(t, handlers, nil)
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if key != idempotencyKey("run_1", "lookup") || attempt != 1 {
+		t.Errorf("handler saw key %q attempt %d, want %q and 1", key, attempt, idempotencyKey("run_1", "lookup"))
+	}
+	if !errors.Is(saveErr, ErrNoStore) || !errors.Is(useErr, ErrNoResources) {
+		t.Errorf("SaveCheckpoint = %v, Use = %v; want ErrNoStore and ErrNoResources", saveErr, useErr)
+	}
+}
+
+func TestNewEngineRefusesASessionTTLBelowOne(t *testing.T) {
+	if _, err := NewEngine(NewRegistry(), nil, WithSessionTTL(0)); !errors.Is(err, ErrSessionTTL) {
+		t.Fatalf("NewEngine = %v, want ErrSessionTTL", err)
+	}
+}
+
+// ownLoss reports whether err carries the loss of runID's own Session: the
+// runLoss its persister raised, marked with runID's owner.
+func ownLoss(err error, runID string) bool {
+	var loss *runLoss
+	return errors.As(err, &loss) && loss.owner.runID == runID
+}
+
+// refuseLast makes store refuse every Commit from the one numbered after
+// accepted, so a run whose earlier commits are accepted has its final one
+// refused.
+func refuseLast(store *spyStore, accepted int) {
+	store.refuse = func(n int) error {
+		if n > accepted {
+			return errors.New("the backend is unreachable")
+		}
+		return nil
+	}
+}
+
+func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	// The first commit creates the Run State and the second starts lookup's
+	// attempt; the third is the final one.
+	refuseLast(store, 2)
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, errors.New("crm is down")
+	}
+	engine, _ := storeEngine(t, handlers, store)
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	var lost *SessionLostError
+	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
+		t.Fatalf("err = %v, want a *SessionLostError", err)
+	}
+	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
+		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
+	}
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "lookup" {
+		t.Errorf("err = %v, want it to carry lookup's own failure too", err)
+	}
+	if result.Status != StatusFailed || result.FailedStep != "lookup" {
+		t.Fatalf("result = %+v, want failed at lookup", result)
+	}
+	if got := len(store.accepted()); got != 2 {
+		t.Errorf("accepted commits = %d, want 2: the final one was refused", got)
+	}
+}
+
+func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	refuseLast(store, 2)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		return nil, ctx.Err()
+	}
+	engine, _ := storeEngine(t, handlers, store)
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Err != err {
+		t.Fatalf("err = %v, want one matching ErrSessionLost", err)
+	}
+	if code := recordedCode(err, ownLoss(err, "run_1")); code != ErrorCodeSessionLost {
+		t.Errorf("error code = %q, want %q", code, ErrorCodeSessionLost)
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("err = %v, want it to carry the cancellation too", err)
+	}
+	if result.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+}
+
+// unsafeIDCases are definitions each holding one id with a Path separator,
+// built in Go as a Host might, past the loader that would refuse them.
+func unsafeIDCases(t *testing.T) map[string]struct {
+	def  hatua.Definition
+	want UnsafeIDError
+} {
+	t.Helper()
+	rootStep := loadDefinition(t, flowDefinition)
+	rootStep.Steps[2].ID = "do.ne"
+
+	trigger := loadDefinition(t, flowDefinition)
+	trigger.Triggers = append(trigger.Triggers, hatua.Trigger{ID: "other#1", Use: "core.manual"})
+
+	nested := loadDefinition(t, resumeDefinition)
+	loop := slices.IndexFunc(nested.Steps, func(s hatua.Step) bool { return s.ID == "loop" })
+	nested.Steps[loop].Steps[0].ID = "again#0"
+
+	block := loadDefinition(t, resumeDefinition)
+	block.Blocks[0].ID = "gr/eet"
+	hello := slices.IndexFunc(block.Steps, func(s hatua.Step) bool { return s.ID == "hello" })
+	block.Steps[hello].Use = "block.gr/eet"
+
+	blockStep := loadDefinition(t, resumeDefinition)
+	blockStep.Blocks[0].Steps[0].ID = "no.te"
+
+	return map[string]struct {
+		def  hatua.Definition
+		want UnsafeIDError
+	}{
+		"a root step":     {rootStep, UnsafeIDError{Kind: "step", ID: "do.ne"}},
+		"a trigger":       {trigger, UnsafeIDError{Kind: "trigger", ID: "other#1"}},
+		"a nested step":   {nested, UnsafeIDError{Kind: "step", ID: "again#0"}},
+		"a block":         {block, UnsafeIDError{Kind: "block", ID: "gr/eet"}},
+		"a step in block": {blockStep, UnsafeIDError{Kind: "step", ID: "no.te", Board: "greet"}},
+	}
+}
+
+func TestRunRefusesAnIDHoldingAPathSeparator(t *testing.T) {
+	for name, c := range unsafeIDCases(t) {
+		for _, withStore := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, store %t", name, withStore), func(t *testing.T) {
+				rec := &recorder{}
+				var store Store
+				if withStore {
+					store = NewMemoryStore()
+				}
+				engine, _ := storeEngine(t, standardHandlers(rec), store)
+				result, err := engine.Run(context.Background(), c.def, startInput())
+				var unsafe *UnsafeIDError
+				if !errors.As(err, &unsafe) || !errors.Is(err, ErrUnsafeID) || !reflect.DeepEqual(result, Result{}) {
+					t.Fatalf("Run = %+v, %v; want the zero Result and an *UnsafeIDError", result, err)
+				}
+				if *unsafe != c.want {
+					t.Errorf("refused %+v, want %+v", *unsafe, c.want)
+				}
+				if got := rec.verbs(); len(got) != 0 {
+					t.Errorf("handlers called = %v, want none", got)
+				}
+			})
+		}
+	}
+}
+
+func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T) {
+	cases := map[string]error{
+		"unmarked": &SessionLostError{RunID: "other", Err: errors.New("the child's backend")},
+		"marked by its own run": &runLoss{
+			lost:  &SessionLostError{RunID: "other"},
+			owner: &lossOwner{runID: "other"},
+		},
+	}
+	for name, foreign := range cases {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			rec := &recorder{}
+			handlers := standardHandlers(rec)
+			handlers["crm.lookup"] = rec.handler("crm.lookup", func(context.Context, map[string]any) (map[string]any, error) {
+				return nil, fmt.Errorf("child run: %w", foreign)
+			})
+			engine, _ := storeEngine(t, handlers, store)
+
+			result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Run = %v, status %s; want the try to handle the failure and the run to succeed", err, result.Status)
+			}
+			want := []string{"crm.lookup", "crm.lookup", "crm.lookup", "mail.send", "mail.send"}
+			if got := rec.verbs(); !slices.Equal(got, want) {
+				t.Fatalf("handlers called = %v, want %v: every attempt, the handler, then after", got, want)
+			}
+			journal := journalOf(store.inner, "run_1")
+			checkSeq(t, journal)
+			wantJournal := []string{"guard.slow!", "guard.slow!", "guard.slow!", "guard.warn", "guard", "after"}
+			if got := journalPaths(journal); !slices.Equal(got, wantJournal) {
+				t.Errorf("journal = %v, want %v", got, wantJournal)
+			}
+			run := stepRun(t, result.Execution.Steps, "slow")
+			if run.Error == nil || run.Error.Code == ErrorCodeSessionLost || run.Error.Code != ErrorTypeError {
+				t.Errorf("record of slow = %+v, want code %q", run.Error, ErrorTypeError)
+			}
+			if state := loadStored(t, store, "run_1"); state.Status != StatusSucceeded {
+				t.Errorf("stored status = %q, want the final commit made", state.Status)
+			}
+		})
+	}
+}
+
+// renewCountingStore is a Store whose Sessions count their Renew calls.
+type renewCountingStore struct {
+	Store
+	renews atomic.Int32
+}
+
+func (s *renewCountingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &renewCountingSession{Session: session, store: s}, nil
+}
+
+type renewCountingSession struct {
+	Session
+	store *renewCountingStore
+}
+
+func (s *renewCountingSession) Renew(ctx context.Context) error {
+	s.store.renews.Add(1)
+	return s.Session.Renew(ctx)
+}
+
+func TestACancelledRunKeepsRenewingItsSessionUntilItsWalkEnds(t *testing.T) {
+	inner, storeClock := newSpyStore()
+	store := &renewCountingStore{Store: inner}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const ticks = 4
+	var clock *tickerClock
+	handlers := standardHandlers(&recorder{})
+	// The handler ignores its context and runs a whole ttl past the caller's
+	// cancel. Without a renewal on each tick the Session lapses before the
+	// handler returns, and committing its success fails.
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		cancel()
+		ticker := clock.ticker(t)
+		for i := range ticks {
+			storeClock.Advance(testTTL / ticks)
+			select {
+			case ticker.ticks <- time.Time{}:
+			case <-time.After(5 * time.Second):
+				t.Errorf("tick %d: the keepalive stopped once the run was cancelled", i+1)
+				return map[string]any{"customer": "x"}, nil
+			}
+		}
+		return map[string]any{"customer": "x"}, nil
+	}
+	engine, c := storeEngine(t, handlers, store)
+	clock = c
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Run = %v, status %s; want cancelled with the Session held throughout", err, result.Status)
+	}
+	if got := store.renews.Load(); got != ticks {
+		t.Errorf("Renew calls = %d, want %d: one per tick until the walk ended", got, ticks)
+	}
+	if journal := journalOf(inner.inner, "run_1"); !slices.Equal(journalPaths(journal), []string{"lookup"}) {
+		t.Errorf("journal = %v, want lookup's success committed", journalPaths(journal))
+	}
+}
+
+// runErrors is every error the record holds in steps, at any depth.
+func runErrors(steps []hatua.StepRun) []*hatua.RunError {
+	var out []*hatua.RunError
+	for _, step := range steps {
+		if step.Error != nil {
+			out = append(out, step.Error)
+		}
+		for _, pass := range step.Iterations {
+			if pass.Error != nil {
+				out = append(out, pass.Error)
+			}
+			out = append(out, runErrors(pass.Steps)...)
+		}
+	}
+	return out
+}
+
+func TestTheRecordOfALostSessionCarriesNoneOfTheStoresErrorText(t *testing.T) {
+	const detail = "db.internal.test:5432"
+	backendErr := fmt.Errorf("dial tcp %s: password authentication failed for user %q", detail, "runner")
+	store, _ := newSpyStore()
+	// The first commit creates the Run State, the second starts slow's
+	// attempt and the third records its success.
+	store.refuse = func(n int) error {
+		if n == 3 {
+			return backendErr
+		}
+		return nil
+	}
+	var emitted []hatua.Execution
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithRecorder(func(x hatua.Execution) {
+		emitted = append(emitted, x)
+	}))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	if !errors.Is(result.Err, backendErr) || !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want the loss to wrap the Store's error", err)
+	}
+	slow := stepRun(t, result.Execution.Steps, "slow")
+	if slow.Error == nil || slow.Error.Message != sessionLostMessage || slow.Error.Code != ErrorCodeSessionLost {
+		t.Errorf("record of slow = %+v, want %q with code %s", slow.Error, sessionLostMessage, ErrorCodeSessionLost)
+	}
+	for _, x := range append(emitted, result.Execution) {
+		for _, runErr := range runErrors(x.Steps) {
+			if strings.Contains(runErr.Message, detail) {
+				t.Fatalf("record error %+v carries the Store's error text", runErr)
+			}
+		}
+	}
+}
+
+// renewSession is a Session whose Renew runs renew; it supports nothing else.
+type renewSession struct {
+	Session
+	renew func(ctx context.Context) error
+}
+
+func (s *renewSession) Renew(ctx context.Context) error { return s.renew(ctx) }
+
+func TestKeepAliveRenewsASessionWhoseTTLIsBelowThreeAtItsTTL(t *testing.T) {
+	for _, ttl := range []time.Duration{1, 2} {
+		clock := &tickerClock{}
+		stop := keepAlive(context.Background(), clock, &renewSession{renew: func(context.Context) error { return nil }}, ttl, func(error) {})
+		stop()
+		if got := clock.ticker(t).interval; got != ttl {
+			t.Errorf("ttl %s: keepalive interval = %s, want %s", ttl, got, ttl)
+		}
+	}
+}
+
+func TestKeepAliveStopWaitsForARenewInFlightAndStopsItsTicker(t *testing.T) {
+	clock := &tickerClock{}
+	started := make(chan struct{})
+	var finished atomic.Bool
+	var lost atomic.Bool
+	session := &renewSession{renew: func(ctx context.Context) error {
+		close(started)
+		<-ctx.Done()
+		// The Renew outlives its cancellation a little, as one waiting on a
+		// network round trip does.
+		time.Sleep(10 * time.Millisecond)
+		finished.Store(true)
+		return ctx.Err()
+	}}
+	stop := keepAlive(context.Background(), clock, session, testTTL, func(error) { lost.Store(true) })
+	ticker := clock.ticker(t)
+	ticker.tick()
+	<-started
+	stop()
+	if !finished.Load() {
+		t.Error("stop returned while a Renew was still running")
+	}
+	if !ticker.stopped.Load() {
+		t.Error("the keepalive's ticker was not stopped")
+	}
+	if lost.Load() {
+		t.Error("a Renew cut short by stop lost the Session")
+	}
+}
+
+func TestRunStopsItsSessionKeepaliveBeforeItReturns(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, clock := storeEngine(t, standardHandlers(&recorder{}), store)
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	ticker := clock.ticker(t)
+	if !ticker.stopped.Load() {
+		t.Error("the keepalive's ticker was not stopped")
+	}
+	// The tick channel is unbuffered, so a send succeeds only if a keepalive
+	// is still receiving on it.
+	select {
+	case ticker.ticks <- time.Time{}:
+		t.Error("the keepalive still receives ticks after Run returned")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestAForEachCommitsNoPassBoundaryAfterItsLastPass(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	if _, err := engine.Run(context.Background(), loadDefinition(t, everyKindDefinition), everyKindInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	var boundaries []int
+	for _, c := range store.accepted() {
+		if loop, ok := c.state.Loops["each"]; ok && (len(boundaries) == 0 || boundaries[len(boundaries)-1] != loop.Next) {
+			boundaries = append(boundaries, loop.Next)
+		}
+	}
+	if want := []int{0, 1}; !slices.Equal(boundaries, want) {
+		t.Errorf("for_each progress committed = %v, want %v: none after the last of its 2 passes", boundaries, want)
+	}
+}
+
+// retryLoopDefinition retries a try whose body completes a loop around a
+// lookup, then fails.
+const retryLoopDefinition = `
+id: wf_retry_loop
+name: Retry loop
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: done, t: boolean, value: true }
+steps:
+  - id: guard
+    use: core.try
+    with: { attempts: 2 }
+    steps:
+      - id: loop
+        use: core.repeat
+        until: "{{var.done}}"
+        steps:
+          - id: lookup
+            use: crm.lookup
+            with: { name: "{{triggers.start.name}}" }
+      - id: boom
+        use: mail.send
+        with: { to: boom }
+    handler:
+      - id: warn
+        use: mail.send
+        with: { to: warn }
+`
+
+func TestAContainerCompletingInsideATryBodyKeepsItsChildrensAttemptNumbersForTheRetry(t *testing.T) {
+	store, _ := newSpyStore()
+	attempts := map[string][]int{}
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		attempts["lookup"] = append(attempts["lookup"], Attempt(ctx))
+		return map[string]any{"customer": "x"}, nil
+	}
+	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if f["to"] == "boom" {
+			attempts["boom"] = append(attempts["boom"], Attempt(ctx))
+			return nil, errors.New("smtp is down")
+		}
+		return map[string]any{"sent": "to " + f["to"].(string)}, nil
+	}
+	engine, _ := storeEngine(t, handlers, store)
+	result, err := engine.Run(context.Background(), loadDefinition(t, retryLoopDefinition), startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the handler to succeed", result.Status, err)
+	}
+	want := map[string][]int{"lookup": {1, 2}, "boom": {1, 2}}
+	if !reflect.DeepEqual(attempts, want) {
+		t.Errorf("attempt numbers = %v, want %v: each retry numbers on", attempts, want)
+	}
+}
+
+func TestAHandledTryLeavesNothingOfItsBodyOrItsHandlingInTheRunState(t *testing.T) {
+	store, _ := newSpyStore()
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, errors.New("crm is down")
+	}
+	engine, _ := storeEngine(t, handlers, store)
+	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the handler to succeed", result.Status, err)
+	}
+
+	var handling *spyCommit
+	for _, c := range store.accepted() {
+		if try, ok := c.state.Tries["guard"]; ok && try.Handling {
+			handling = &c
+			break
+		}
+	}
+	if handling == nil {
+		t.Fatal("no commit entered the try as handling")
+	}
+	if want := map[Path]int{"guard.warn": 1}; !reflect.DeepEqual(handling.state.Attempts, want) {
+		t.Errorf("attempts as the handler starts = %v, want %v: the body's are dropped", handling.state.Attempts, want)
+	}
+
+	final := loadStored(t, store, "run_1")
+	if len(final.Tries) != 0 {
+		t.Errorf("stored tries = %v, want none once the try completed", final.Tries)
+	}
+	if want := map[Path]int{"after": 1}; !reflect.DeepEqual(final.Attempts, want) {
+		t.Errorf("stored attempts = %v, want %v: nothing beneath the completed try", final.Attempts, want)
+	}
+}
+
+// passDefinitions are a `core.repeat` and a `core.for_each` whose bodies only
+// write a variable, so their third commit, after the Run State's creation and
+// the first pass's Step, is the first pass boundary.
+var passDefinitions = map[string]string{
+	"repeat": `
+id: wf_spin_vars
+name: Spin vars
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: count, t: number, value: 0 }
+steps:
+  - id: loop
+    use: core.repeat
+    until: "{{var.count >= 3}}"
+    steps:
+      - id: again
+        use: core.set_var
+        with: { key: count, value: "{{var.count + 1}}" }
+`,
+	"for_each": `
+id: wf_each_vars
+name: Each vars
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: count, t: number, value: 0 }
+  - { key: items, t: list, value: [a, b] }
+steps:
+  - id: loop
+    use: core.for_each
+    with: { list: "{{var.items}}" }
+    steps:
+      - id: again
+        use: core.set_var
+        with: { key: count, value: "{{var.count + 1}}" }
+`,
+}
+
+func TestARefusedPassBoundaryCommitFailsTheLoopAsALostSession(t *testing.T) {
+	for name, yaml := range passDefinitions {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			store.refuse = func(n int) error {
+				if n == 3 {
+					return errors.New("the backend is unreachable")
+				}
+				return nil
+			}
+			engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+			result, err := engine.Run(context.Background(), loadDefinition(t, yaml), startInput())
+			if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "loop" {
+				t.Fatalf("Run = %s at %q, %v; want failed at loop with a lost Session", result.Status, result.FailedStep, err)
+			}
+			if result.Vars["count"] != float64(1) {
+				t.Errorf("vars = %v, want the loop stopped after its first pass", result.Vars)
+			}
+			if run := stepRun(t, result.Execution.Steps, "loop"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+				t.Errorf("record of loop = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+			}
+		})
+	}
+}
+
+func TestARefusedAttemptCommitFailsTheStepBeforeItsHandlerRuns(t *testing.T) {
+	store, _ := newSpyStore()
+	// The first commit creates the Run State; the second starts lookup's
+	// attempt.
+	store.refuse = func(n int) error {
+		if n == 2 {
+			return errors.New("the backend is unreachable")
+		}
+		return nil
+	}
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "lookup" {
+		t.Fatalf("Run = %s at %q, %v; want failed at lookup with a lost Session", result.Status, result.FailedStep, err)
+	}
+	if got := rec.verbs(); len(got) != 0 {
+		t.Errorf("handlers called = %v, want none: the attempt was never committed", got)
+	}
+}
+
+func TestACheckpointCallRefusedAsLostEndsTheRun(t *testing.T) {
+	for name, call := range map[string]func(ctx context.Context) error{
+		"save": func(ctx context.Context) error { return SaveCheckpoint(ctx, 1) },
+		"load": func(ctx context.Context) error { _, _, err := LoadCheckpoint[int](ctx); return err },
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, storeClock := newSpyStore()
+			rec := &recorder{}
+			handlers := standardHandlers(rec)
+			var callErr, cause error
+			handlers["crm.lookup"] = rec.handler("crm.lookup", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+				storeClock.Advance(testTTL + 1)
+				callErr = call(ctx)
+				cause = context.Cause(ctx)
+				return nil, callErr
+			})
+			engine, _ := storeEngine(t, handlers, store)
+
+			result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+			if !errors.Is(callErr, ErrSessionLost) {
+				t.Fatalf("checkpoint call = %v, want ErrSessionLost", callErr)
+			}
+			var lost *SessionLostError
+			if !errors.As(cause, &lost) {
+				t.Errorf("handler's context cause = %v, want the lost Session", cause)
+			}
+			if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "slow" {
+				t.Fatalf("Run = %s at %q, %v; want failed at slow with a lost Session", result.Status, result.FailedStep, err)
+			}
+			if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+				t.Errorf("handlers called = %v, want only the lookup: the try neither retries nor handles", got)
+			}
+			if run := stepRun(t, result.Execution.Steps, "slow"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+				t.Errorf("record of slow = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+			}
+		})
+	}
+}
+
+// recovered runs run and returns what it panicked with, nil when it returned.
+func recovered(run func()) (value any) {
+	defer func() { value = recover() }()
+	run()
+	return nil
+}
+
+// checkKeepaliveStopped fails the test unless the keepalive ticking on ticker
+// has stopped its ticker and receives no tick.
+func checkKeepaliveStopped(t *testing.T, ticker *manualTicker) {
+	t.Helper()
+	if !ticker.stopped.Load() {
+		t.Error("the keepalive's ticker was not stopped")
+	}
+	// The tick channel is unbuffered, so a send succeeds only if a keepalive
+	// is still receiving on it.
+	select {
+	case ticker.ticks <- time.Time{}:
+		t.Error("the keepalive still receives ticks after the panic")
+	case <-time.After(20 * time.Millisecond):
+	}
+}
+
+func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	for name, start := range map[string]func(t *testing.T, engine *Engine, fail *atomic.Bool) func(){
+		"Run": func(t *testing.T, engine *Engine, _ *atomic.Bool) func() {
+			return func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+		},
+		"Resume": func(t *testing.T, engine *Engine, fail *atomic.Bool) func() {
+			fail.Store(true)
+			if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+				t.Fatal("Run with a failing lookup succeeded")
+			}
+			fail.Store(false)
+			return func() { _, _ = engine.Resume(context.Background(), def, "run_1") }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var fail, panics atomic.Bool
+			handlers := standardHandlers(&recorder{})
+			lookup := handlers["crm.lookup"]
+			handlers["crm.lookup"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+				if fail.Load() {
+					return nil, errors.New("crm is down")
+				}
+				if panics.Load() {
+					panic("the handler broke")
+				}
+				return lookup(ctx, fields)
+			}
+			store, _ := newTestStore()
+			engine, clock := storeEngine(t, handlers, store)
+
+			run := start(t, engine, &fail)
+			panics.Store(true)
+			if got := recovered(run); got != "the handler broke" {
+				t.Fatalf("%s panicked with %v, want the Handler's panic", name, got)
+			}
+			panics.Store(false)
+
+			clock.mu.Lock()
+			last := clock.tickers[len(clock.tickers)-1]
+			clock.mu.Unlock()
+			checkKeepaliveStopped(t, last)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
+			}
+		})
+	}
+}
+
+// boundStore is a MemoryStore whose Sessions record the context each Commit,
+// Renew and Close is made on, and stall the Commit numbered stall until its
+// context is done.
+type boundStore struct {
+	*MemoryStore
+	stall int
+	// renewed, when set, receives once each Renew has returned.
+	renewed chan struct{}
+
+	mu      sync.Mutex
+	commits int
+	calls   []boundCall
+}
+
+// boundCall is one Session call: its method, whether its context was already
+// done, and how long its context had left when it was made, zero for none.
+type boundCall struct {
+	method string
+	done   bool
+	left   time.Duration
+}
+
+func (s *boundStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &boundSession{Session: session, store: s}, nil
+}
+
+// observe records a call to method on ctx.
+func (s *boundStore) observe(ctx context.Context, method string) {
+	call := boundCall{method: method, done: ctx.Err() != nil}
+	if deadline, ok := ctx.Deadline(); ok {
+		call.left = time.Until(deadline)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls = append(s.calls, call)
+}
+
+// recorded returns a copy of the calls made so far.
+func (s *boundStore) recorded() []boundCall {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.calls)
+}
+
+type boundSession struct {
+	Session
+	store *boundStore
+}
+
+func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	s.store.observe(ctx, "Commit")
+	s.store.mu.Lock()
+	s.store.commits++
+	n := s.store.commits
+	s.store.mu.Unlock()
+	if n == s.store.stall {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return s.Session.Commit(ctx, expected, state, entries)
+}
+
+func (s *boundSession) Renew(ctx context.Context) error {
+	s.store.observe(ctx, "Renew")
+	err := s.Session.Renew(ctx)
+	if s.store.renewed != nil {
+		s.store.renewed <- struct{}{}
+	}
+	return err
+}
+
+func (s *boundSession) Close(ctx context.Context) error {
+	s.store.observe(ctx, "Close")
+	return s.Session.Close(ctx)
+}
+
+func TestACommitStalledPastTheSessionTTLEndsTheRunAsALostSession(t *testing.T) {
+	// The bound is real time; the Store's own clock never moves, so the
+	// Session itself never lapses and only the bound ends the stall.
+	const ttl = 50 * time.Millisecond
+	inner, _ := newTestStore()
+	// The first commit creates the Run State and the second starts lookup's
+	// attempt; the third records its success.
+	store := &boundStore{MemoryStore: inner, stall: 3}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithSessionTTL(ttl))
+
+	type outcome struct {
+		result Result
+		err    error
+	}
+	ran := make(chan outcome, 1)
+	go func() {
+		result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+		ran <- outcome{result, err}
+	}()
+	var got outcome
+	select {
+	case got = <-ran:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run is still blocked on a stalled Commit long after the session ttl")
+	}
+
+	if !errors.Is(got.err, ErrSessionLost) || !errors.Is(got.err, context.DeadlineExceeded) {
+		t.Fatalf("err = %v, want a lost Session wrapping the Commit's deadline", got.err)
+	}
+	if got.result.Status != StatusFailed || got.result.FailedStep != "lookup" {
+		t.Fatalf("result = %s at %q, want failed at lookup", got.result.Status, got.result.FailedStep)
+	}
+	if len(got.result.Steps) != 0 {
+		t.Errorf("steps completed = %+v, want none: lookup's success was never committed", got.result.Steps)
+	}
+	if run := stepRun(t, got.result.Execution.Steps, "lookup"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+		t.Errorf("record of lookup = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+	}
+	if journal := journalOf(inner, "run_1"); len(journal) != 0 {
+		t.Errorf("journal = %v, want nothing recorded", journalPaths(journal))
+	}
+}
+
+func TestStoreCallsOutliveTheCallersCancellationWithinTheSessionTTL(t *testing.T) {
+	inner, _ := newTestStore()
+	store := &boundStore{MemoryStore: inner, renewed: make(chan struct{}, 1)}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var clock *tickerClock
+	handlers := standardHandlers(&recorder{})
+	// The handler succeeds after the caller cancels, with a keepalive tick in
+	// between: its success, the renewal and the release all happen on
+	// contexts the cancel does not reach.
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		cancel()
+		clock.ticker(t).tick()
+		<-store.renewed
+		return map[string]any{"customer": "x"}, nil
+	}
+	engine, c := storeEngine(t, handlers, store)
+	clock = c
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) {
+		t.Fatalf("Run = %v, status %s; want cancelled with every commit made", err, result.Status)
+	}
+	if journal := journalOf(inner, "run_1"); !slices.Equal(journalPaths(journal), []string{"lookup"}) {
+		t.Errorf("journal = %v, want lookup's success committed", journalPaths(journal))
+	}
+	seen := map[string]bool{}
+	for _, call := range store.recorded() {
+		seen[call.method] = true
+		if call.done {
+			t.Errorf("%s was made on a context already done", call.method)
+		}
+		if call.left <= 0 || call.left > testTTL {
+			t.Errorf("%s had %s left on its context, want a bound within the session ttl %s", call.method, call.left, testTTL)
+		}
+	}
+	for _, method := range []string{"Commit", "Renew", "Close"} {
+		if !seen[method] {
+			t.Errorf("no %s call was made", method)
+		}
+	}
+}
+
+func TestTheRunsSessionIsReleasedBeforeItsFinalRecordIsEmitted(t *testing.T) {
+	store, _ := newTestStore()
+	var clock *tickerClock
+	var final []error
+	var keepaliveStopped []bool
+	engine, c := storeEngine(t, standardHandlers(&recorder{}), store, WithRecorder(func(x hatua.Execution) {
+		if x.Status == hatua.RunRunning {
+			return
+		}
+		// A Host reading the finished record may hand the run on at once:
+		// its Session must already be closed and no longer renewed.
+		session, err := store.StartSession(context.Background(), "run_1", testTTL)
+		if err == nil {
+			_ = session.Close(context.Background())
+		}
+		final = append(final, err)
+		keepaliveStopped = append(keepaliveStopped, clock.ticker(t).stopped.Load())
+	}))
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if len(final) != 1 {
+		t.Fatalf("finished records emitted = %d, want 1", len(final))
+	}
+	if final[0] != nil {
+		t.Errorf("StartSession from the final record = %v, want the run's Session already closed", final[0])
+	}
+	if !keepaliveStopped[0] {
+		t.Error("the keepalive was still running when the final record was emitted")
+	}
+}
+
+func TestARunWithoutAStoreIteratesTheListItResolvedAndCallsABlockWithItsParams(t *testing.T) {
+	rec := &recorder{}
+	result, err := newEngine(t, standardHandlers(rec)).Run(context.Background(), loadDefinition(t, resumeDefinition), startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want succeeded", result.Status, err)
+	}
+	var sent []string
+	for _, c := range rec.calls {
+		if c.verb == "mail.send" {
+			sent = append(sent, c.fields["to"].(string))
+		}
+	}
+	// each's body replaces the list it iterates, and the Block's variable is
+	// written from its params.
+	if want := []string{"cust-Ada", "ping 1", "ping 2", "ping 3", "a", "b", "inside", "cust-Ada!"}; !slices.Equal(sent, want) {
+		t.Errorf("mail.send called with %v, want %v", sent, want)
+	}
+}
