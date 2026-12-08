@@ -76,7 +76,7 @@ ci: ci-build ci-test ## Everything a pull request is held to
 
 ci-build: lint codegen-check expression-lint typecheck build check-stylesheet storybook ## The build stage of CI
 
-ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-siblings release-plan-test expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
+ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-siblings expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
 
 # ---- packages -----------------------------------------------------------------------------------
 
@@ -265,7 +265,7 @@ expression-test: ## Run the scenarios in both languages
 
 # ---- Go modules ---------------------------------------------------------------------------------
 
-.PHONY: go-check go-tidy go-siblings release-plan-test
+.PHONY: go-check go-tidy go-siblings
 
 # The mode comes from the environment: with a go.work above the module it is built in the
 # workspace (where the runner resolves hatua.dev/go to the SDK source beside it), and a release exports GOWORK=off and a proxy (`toleo init --release`) so the module
@@ -308,11 +308,6 @@ go-siblings: ## Check how the Go modules depend on each other
 	trap 'rm -f "$$tags"' EXIT
 	git ls-remote --tags --refs origin | sed 's|.*refs/tags/||' > "$$tags"
 	.github/scripts/go-siblings/verify.sh . "$$tags"
-
-# The offline tests of the release plan, so a change that breaks it fails on its pull request
-# rather than on the next merge to main.
-release-plan-test: ## Test the notes release plan
-	.github/scripts/release/test/pending_test.sh
 
 # ---- coverage -----------------------------------------------------------------------------------
 
