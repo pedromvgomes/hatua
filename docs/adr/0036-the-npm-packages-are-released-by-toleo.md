@@ -34,8 +34,11 @@ only place a version is written.
   the commit of the `v0.1.1` tag, so a package's first changelog covers what follows that release.
 - **Publishing runs in `toleo-ship.yml`, and toleo never runs `npm publish`.** The build stage
   packs each tarball and checks it with `make npm-check RELEASE=1`: it builds and tests the package,
-  packs it and its siblings, and installs the tarballs in an empty project. The ship stage publishes
-  that tarball unchanged with `--provenance --access public`. A version the registry already holds
+  packs it and its siblings, and installs the tarballs in an empty project. The tarball is built
+  where dependency code runs, so the ship stage does not publish its bytes: it checks the tarball's
+  manifest against the tagged commit's and its members against an allowlist, extracts it, and
+  publishes a tarball it packs again from the extracted tree with `--provenance --access public`,
+  because GNU tar and node-tar do not agree on where an archive ends. A version the registry already holds
   is skipped, so a re-run converges, and a pre-release suffix publishes under the `next` dist-tag.
   The build hands the tarball on as an artifact named `npm-` and the tag with `/` as `-`, not
   through toleo's `artifact` input, which is what the tag stage attaches to the draft GitHub
