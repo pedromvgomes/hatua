@@ -87,4 +87,43 @@ describe('mergeRegistries', () => {
       ),
     ).toThrow(/crm\.owner/)
   })
+
+  it('refuses a qualified name declared twice', () => {
+    const spec = {
+      namespace: 'crm',
+      name: 'owner',
+      qualified: 'crm.owner',
+      summary: '',
+      params: [],
+      returns: 'text' as const,
+    }
+
+    let thrown: unknown
+    try {
+      hostFunctions([spec, spec], { 'crm.owner': () => 'Dane' })
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(ExpressionError)
+    expect((thrown as ExpressionError).code).toBe('EXPR_FUNCTION_COLLISION')
+  })
+
+  it('builds distinct qualified names side by side', () => {
+    const spec = (name: string) => ({
+      namespace: 'crm',
+      name,
+      qualified: `crm.${name}`,
+      summary: '',
+      params: [],
+      returns: 'text' as const,
+    })
+
+    const registry = hostFunctions([spec('owner'), spec('region')], {
+      'crm.owner': () => 'Dane',
+      'crm.region': () => 'EMEA',
+    })
+
+    expect(registry.size).toBe(2)
+  })
 })
