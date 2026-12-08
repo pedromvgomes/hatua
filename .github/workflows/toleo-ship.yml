@@ -72,10 +72,11 @@
 # workflow that called it, so the publisher each @hatua/* name binds is toleo.yml in environment
 # `npm-release`, whose deployment policy admits the default branch alone. Each version is published
 # from the artifact toleo-build.yml uploaded for it in the same run, named `npm-` and the tag with
-# every `/` made a `-` and holding one tarball, and only after the tarball's manifest is checked to
-# be the @hatua/* package at the entry's version and to be, field for field, what `pnpm pack` makes
-# of the package's manifest at the entry's commit. A version npm already holds is skipped, so a run
-# repeated after a partial publish converges.
+# every `/` made a `-` and holding one tarball, and only after the tarball is checked to hold
+# nothing `pnpm pack` does not put in one, and its manifest to be the package at the entry's
+# version and, field for field, what `pnpm pack` makes of the package's manifest at the entry's
+# commit. A version npm already holds is skipped unchecked, so a run repeated after a partial
+# publish converges.
 name: toleo-ship
 
 on:
@@ -405,16 +406,19 @@ jobs:
       # A published version is immutable: npm answers [E403] to a second PUT of a version it
       # already holds, and a repeated run reaches versions an earlier one published. So each
       # version is probed against the registry's version endpoint first, 200 published and 404
-      # not, and only an absent one is published. Any other answer is fatal: a probe that cannot
-      # say whether a version exists leaves publishing a guess. A publish that fails is probed
-      # again, so a version a concurrent run published in between counts as published, and any
-      # other failure ends the run.
+      # not, and only an absent one is checked and published. Any other answer is fatal: a probe
+      # that cannot say whether a version exists leaves publishing a guess. A publish that fails
+      # is probed again, so a version a concurrent run published in between counts as published,
+      # and any other failure ends the run. The name probed is the one the package's manifest at
+      # the tagged commit carries, never the tarball's: a tarball that named a published package
+      # would otherwise have itself skipped instead of checked.
       #
       # The tarball is packed in toleo-build.yml, where dependency code runs, and anything that
-      # code wrote into its manifest would be published under this repository's provenance: an
-      # install script, a dependency, a `bin`. So before it is published its manifest is checked
+      # code wrote into it would be published under this repository's provenance: an install
+      # script, a dependency, a `bin`, a file npm acts on at install. So before it is published
+      # its members are held to what `pnpm pack` puts in a tarball, and its manifest is checked
       # field by field against the one at the tagged commit, read from the API rather than a
-      # checkout, as `pnpm pack` transforms it, and any difference refuses the version.
+      # checkout, as `pnpm pack` transforms it. Any difference refuses the version.
       #
       # The tarball is given as an absolute path: npm reads a bare `name.tgz` as a git shorthand.
       # --provenance signs the tarball with this job's identity. --access public, because a scoped
@@ -451,18 +455,84 @@ jobs:
             gh api -H 'Accept: application/vnd.github.raw+json' "repos/${REPO}/contents/${1}?ref=${2}"
           }
 
+          # Refuses a tarball holding anything but what `pnpm pack` puts in one. Every
+          # publishable manifest declares `files: ["dist"]`, so a tarball holds package.json, a
+          # top-level README and LICENSE, which npm always includes, and dist/, and nothing else:
+          # a root binding.gyp, which npm builds at install with no script declared, is shut out
+          # with every other file. npm extracts a tarball with its first path component stripped,
+          # and a later member of the same name overwrites an earlier one, so a member outside
+          # package/ (z/package.json) or a second package/package.json would replace the manifest
+          # this step checks; every member is under package/ and every name is unique, compared
+          # without case, since a case-insensitive file system collides those too. A name with
+          # an empty, `.` or `..` segment is refused, as is any member but a regular file or a
+          # directory: what a link points at is not what was checked. `tar -t` and `tar -tv`
+          # list the members in the same order, a line each, so the first character of each long
+          # line, the member's type, pairs with the name on the same line of the short listing.
+          check_members() {
+            local names types line name type key unexpected=() duplicated=()
+            local -A seen=()
+            names="$(tar -tzf "$1")"
+            types="$(tar -tvzf "$1" | cut -c 1)"
+            if [ "$(wc -l <<< "$names")" -ne "$(wc -l <<< "$types")" ]; then
+              echo "::error::$(basename "$1") lists a different number of members by name and by type"
+              exit 1
+            fi
+            # A line is split by position, not by IFS, which would strip a name's leading space.
+            while IFS= read -r line; do
+              type="${line:0:1}"
+              name="${line:2}"
+              key="${name%/}"
+              key="${key,,}"
+              if [ -n "${seen[$key]:-}" ]; then duplicated+=("$name"); fi
+              seen[$key]=1
+              case "/${name%/}/" in
+                *//* | */./* | */../*) unexpected+=("$name"); continue ;;
+              esac
+              case "$type" in
+                d) [[ "$name" =~ ^package/(dist/(.+/)?)?$ ]] || unexpected+=("$name") ;;
+                -)
+                  [[ "$name" == package/package.json || "$name" =~ ^package/dist/.*[^/]$ \
+                    || "${name,,}" =~ ^package/(readme|license|licence)[^/]*$ ]] || unexpected+=("$name")
+                  ;;
+                *) unexpected+=("$name") ;;
+              esac
+            done < <(paste -d ' ' <(printf '%s\n' "$types") <(printf '%s\n' "$names"))
+            if [ "${#unexpected[@]}" -ne 0 ]; then
+              echo "::error::$(basename "$1") holds members pnpm does not pack: ${unexpected[*]}"
+              exit 1
+            fi
+            if [ "${#duplicated[@]}" -ne 0 ]; then
+              echo "::error::$(basename "$1") holds more than one member named ${duplicated[*]}"
+              exit 1
+            fi
+          }
+
           # Prints the top-level fields in which the packed manifest is not the one `pnpm pack`
-          # makes of the source's, comma-separated, and nothing when it is. pnpm moves every
-          # publishConfig field but access, registry and tag over the top-level one of the same
-          # name, and rewrites a `workspace:` range to the version the sibling's manifest carries
-          # at the same commit: `*` to that version, `^` and `~` to it with that prefix, and any
-          # other range to the range itself. Every field is compared, so a script, a dependency,
-          # a `bin` or a field the source does not have is refused whatever its name.
+          # makes of the source's, comma-separated, and nothing when it is. The transform is
+          # pnpm's exportable manifest: packageManager and pnpm are dropped; the lifecycle
+          # scripts of publishing (prepublishOnly, prepack, prepare, postpack, publish,
+          # postpublish) are dropped from `scripts`, which stays, emptied, when nothing else is
+          # left; a `workspace:` range is rewritten to the version the sibling's manifest carries
+          # at the same commit, `*` to that version, `^` and `~` to it with that prefix, and an
+          # explicit range to the range itself; the publishConfig fields pnpm lists (bin,
+          # engines, type, imports, main, module, typings, types, exports, browser, esnext,
+          # es2015, unpkg, umd:main, os, cpu, libc, typesVersions) move over the top-level one of
+          # the same name, and publishConfig is dropped when nothing else is left in it; a string
+          # `bin` becomes an object keyed by the unscoped name, a string `repository` a git
+          # repository, and a peerDependenciesMeta entry without `optional` gets `optional:
+          # false`. A `catalog:` range, or a `workspace:` alias or path, is not modelled and fails
+          # the check. Every field is compared, so a script, a dependency, a `bin` or a field the
+          # source does not have is refused whatever its name.
           # shellcheck disable=SC2016
           packed_differs='
             def released($dependency):
-              if startswith("workspace:") then
+              if startswith("catalog:") then
+                error("\($dependency) is required as \(.), and a catalog: range is not modelled")
+              elif startswith("workspace:") then
                 ltrimstr("workspace:") as $range
+                | if ($range | test("@|^\\.")) then
+                    error("\($dependency) is required as \(.), and a workspace: alias or path is not modelled")
+                  else . end
                 | ($versions[$dependency] // "") as $sibling
                 | if $range == "*" then $sibling
                   elif $range == "^" or $range == "~" then $range + $sibling
@@ -471,15 +541,26 @@ jobs:
               else .
               end;
 
-            def kept: IN("access", "registry", "tag");
+            def moved: IN("bin", "engines", "type", "imports", "main", "module", "typings", "types",
+              "exports", "browser", "esnext", "es2015", "unpkg", "umd:main", "os", "cpu", "libc",
+              "typesVersions");
 
-            ($source.publishConfig // {}) as $config
-            | ($config | with_entries(select(.key | kept))) as $stays
-            | $source + ($config | with_entries(select(.key | kept | not)))
+            $source
+            | del(.packageManager, .pnpm)
+            | if has("scripts") then
+                .scripts |= del(.prepublishOnly, .prepack, .prepare, .postpack, .publish, .postpublish)
+              else . end
             | .version = $want
-            | if $stays == {} then del(.publishConfig) else .publishConfig = $stays end
             | reduce ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies") as $field (.;
                 if has($field) then .[$field] |= with_entries(.key as $dependency | .value |= released($dependency)) else . end)
+            | if has("publishConfig") then
+                . + (.publishConfig | with_entries(select(.key | moved)))
+                | .publishConfig |= with_entries(select(.key | moved | not))
+                | if .publishConfig == {} then del(.publishConfig) else . end
+              else . end
+            | if (.bin | type) == "string" then .bin = {(.name | sub("^@[^/]+/"; "")): .bin} else . end
+            | if (.repository | type) == "string" then .repository = {type: "git", url: .repository} else . end
+            | if has("peerDependenciesMeta") then .peerDependenciesMeta |= map_values(.optional //= false) else . end
             | . as $expected
             | [($expected + $packed) | keys[] | select($expected[.] != $packed[.])]
             | join(", ")'
@@ -516,32 +597,15 @@ jobs:
             fi
             tarball="${tarballs[0]}"
 
-            manifest="$(tar -xOzf "$tarball" package/package.json)"
-            name="$(jq -r .name <<< "$manifest")"
-            packed="$(jq -r .version <<< "$manifest")"
-            if [[ "$name" != @hatua/* || "$packed" != "$want" ]]; then
-              echo "::error::$(basename "$tarball") is ${name}@${packed}, but ${tag} releases an @hatua/* package at ${want}"
-              exit 1
-            fi
-
-            # A `workspace:` range packs as its sibling's version, so every workspace manifest at
-            # the commit is read for the version it carries.
             source_manifest="$(raw "${path}/package.json" "$commit")"
-            tree="$(gh api "repos/${REPO}/git/trees/${commit}?recursive=1")"
-            if [[ "$(jq -r .truncated <<< "$tree")" != false ]]; then
-              echo "::error::the tree of ${commit} is too large to list in one request, so the workspace's versions cannot be read"
-              exit 1
-            fi
-            versions="$(jq -r '.tree[] | select(.type == "blob" and (.path | test("^source/(.+/)?package\\.json$"))) | .path' <<< "$tree" \
-              | while IFS= read -r manifest_path; do raw "$manifest_path" "$commit"; done \
-              | jq -c -s 'map(select(.name) | {(.name): .version}) | add')"
-            differs="$(jq -r -n --argjson source "$source_manifest" --argjson packed "$manifest" \
-              --argjson versions "$versions" --arg want "$want" "$packed_differs")"
-            if [ -n "$differs" ]; then
-              echo "::error::$(basename "$tarball") is not what pnpm packs of ${path}/package.json at ${commit}: it differs in ${differs}"
+            name="$(jq -r .name <<< "$source_manifest")"
+            if [[ "$name" != @hatua/* ]]; then
+              echo "::error::${path}/package.json at ${commit} names ${name}, not an @hatua/* package"
               exit 1
             fi
 
+            # A version npm holds is skipped before its tarball is opened: the check that follows
+            # guards what is about to be published, and this version will not be.
             status="$(probe "$name" "$want")"
             case "$status" in
               200)
@@ -554,6 +618,35 @@ jobs:
                 exit 1
                 ;;
             esac
+
+            check_members "$tarball"
+            manifest="$(tar -xOzf "$tarball" package/package.json)"
+            packed_name="$(jq -r .name <<< "$manifest")"
+            packed="$(jq -r .version <<< "$manifest")"
+            if [[ "$packed_name" != "$name" || "$packed" != "$want" ]]; then
+              echo "::error::$(basename "$tarball") is ${packed_name}@${packed}, but ${tag} releases ${name} at ${want}"
+              exit 1
+            fi
+
+            # A `workspace:` range packs as its sibling's version, so every workspace manifest at
+            # the commit is read for the version it carries.
+            tree="$(gh api "repos/${REPO}/git/trees/${commit}?recursive=1")"
+            if [[ "$(jq -r .truncated <<< "$tree")" != false ]]; then
+              echo "::error::the tree of ${commit} is too large to list in one request, so the workspace's versions cannot be read"
+              exit 1
+            fi
+            versions="$(jq -r '.tree[] | select(.type == "blob" and (.path | test("^source/(.+/)?package\\.json$"))) | .path' <<< "$tree" \
+              | while IFS= read -r manifest_path; do raw "$manifest_path" "$commit"; done \
+              | jq -c -s 'map(select(.name) | {(.name): .version}) | add')"
+            if ! differs="$(jq -r -n --argjson source "$source_manifest" --argjson packed "$manifest" \
+              --argjson versions "$versions" --arg want "$want" "$packed_differs")"; then
+              echo "::error::what pnpm packs of ${path}/package.json at ${commit} cannot be worked out"
+              exit 1
+            fi
+            if [ -n "$differs" ]; then
+              echo "::error::$(basename "$tarball") is not what pnpm packs of ${path}/package.json at ${commit}: it differs in ${differs}"
+              exit 1
+            fi
 
             dist_tag=()
             if [[ "$want" == *-* ]]; then dist_tag=(--tag next); fi
