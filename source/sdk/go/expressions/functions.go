@@ -74,13 +74,18 @@ func MergeRegistries(registries ...Registry) (Registry, error) {
 }
 
 // HostFunctions builds a registry from Host-declared signatures and their
-// implementations.
+// implementations. A qualified name declared twice is refused with
+// EXPR_FUNCTION_COLLISION: keeping either declaration would run a workflow
+// against a signature the other Host spec contradicts.
 func HostFunctions(specs []FunctionSpec, implementations map[string]FunctionImpl) (Registry, error) {
 	registry := Registry{}
 	for _, spec := range specs {
 		impl, ok := implementations[spec.Qualified]
 		if !ok {
 			return nil, fail(CodeEvalUnknownFunction, 0, map[string]string{"name": spec.Qualified})
+		}
+		if _, declared := registry[spec.Qualified]; declared {
+			return nil, fail(CodeExprFunctionCollision, 0, map[string]string{"name": spec.Qualified})
 		}
 		registry[spec.Qualified] = RegisteredFunction{Spec: spec, Impl: impl}
 	}

@@ -77,3 +77,31 @@ func TestHostFunctionsRefusesADeclarationWithNoImplementation(t *testing.T) {
 		t.Fatal("expected a declaration with no implementation to be refused")
 	}
 }
+
+func TestHostFunctionsRefusesAQualifiedNameDeclaredTwice(t *testing.T) {
+	spec := FunctionSpec{Namespace: "crm", Name: "owner", Qualified: "crm.owner", Returns: TypeText}
+	implementations := map[string]FunctionImpl{
+		"crm.owner": func(_ []Value, _ Context) Value { return "HOST" },
+	}
+	_, err := HostFunctions([]FunctionSpec{spec, spec}, implementations)
+	failure, ok := err.(*Error)
+	if !ok || failure.Code() != CodeExprFunctionCollision {
+		t.Fatalf("expected EXPR_FUNCTION_COLLISION, got %v", err)
+	}
+}
+
+func TestHostFunctionsBuildsDistinctNames(t *testing.T) {
+	registry, err := HostFunctions(
+		[]FunctionSpec{
+			{Namespace: "crm", Name: "owner", Qualified: "crm.owner", Returns: TypeText},
+			{Namespace: "crm", Name: "region", Qualified: "crm.region", Returns: TypeText},
+		},
+		map[string]FunctionImpl{
+			"crm.owner":  func(_ []Value, _ Context) Value { return "A" },
+			"crm.region": func(_ []Value, _ Context) Value { return "B" },
+		},
+	)
+	if err != nil || len(registry) != 2 {
+		t.Fatalf("expected two registered functions, got %v, %v", registry, err)
+	}
+}

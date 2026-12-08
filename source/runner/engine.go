@@ -192,7 +192,9 @@ type Option func(*Engine)
 
 // WithFunctions makes the Host's expression functions callable from every
 // Template the engine resolves, alongside Hatua's core functions. A Host
-// builds host with expressions.HostFunctions.
+// builds host with expressions.HostFunctions, which refuses a name declared
+// twice: a registry is a map, so a duplicate would otherwise collapse before the
+// engine could report it.
 func WithFunctions(host expressions.Registry) Option {
 	return func(e *Engine) { e.host = host }
 }
