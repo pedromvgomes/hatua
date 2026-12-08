@@ -693,6 +693,68 @@ describe('every path returns', () => {
     expect(found).toHaveLength(1)
     expect(found[0]?.stepId).toBe('later')
   })
+
+  /*
+   * The code is read off the stopping Step alone: a run terminator after a
+   * return is itself unreachable and names nothing, and the Steps before the
+   * stopping one end nothing, so neither decides the code.
+   */
+  const afterStop = (steps: WorkflowDefinition['steps']) =>
+    validateDefinition(withBody(steps), CATALOGUE)
+      .all.filter((d) => d.code === 'STEP_AFTER_RETURN' || d.code === 'STEP_AFTER_END')
+      .map((d) => [d.stepId, d.code])
+
+  it('names every Step after a return, a run terminator among them, as after the return', () => {
+    expect(
+      afterStop([
+        { id: 'ret', use: 'core.return', with: { url: 'x' } },
+        { id: 'end', use: 'core.end' },
+        { id: 'later', use: 'component.email.fetch' },
+      ]),
+    ).toEqual([
+      ['end', 'STEP_AFTER_RETURN'],
+      ['later', 'STEP_AFTER_RETURN'],
+    ])
+  })
+
+  it('names every Step after a run terminator that is not first in its list as after the end', () => {
+    expect(
+      afterStop([
+        { id: 'fetch', use: 'component.email.fetch' },
+        { id: 'end', use: 'core.end' },
+        { id: 'later', use: 'component.email.fetch' },
+        { id: 'last', use: 'component.email.fetch' },
+      ]),
+    ).toEqual([
+      ['later', 'STEP_AFTER_END'],
+      ['last', 'STEP_AFTER_END'],
+    ])
+  })
+
+  it('names every Step after a fork mixing a return with an end as after the return', () => {
+    expect(
+      afterStop([
+        { id: 'fetch', use: 'component.email.fetch' },
+        {
+          id: 'fork',
+          use: 'core.fork',
+          branches: [
+            {
+              label: 'A',
+              when: '{{ params.a }}',
+              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
+            },
+            { label: 'B', steps: [{ id: 'e1', use: 'core.end' }] },
+          ],
+        },
+        { id: 'later', use: 'component.email.fetch' },
+        { id: 'last', use: 'core.end' },
+      ]),
+    ).toEqual([
+      ['later', 'STEP_AFTER_RETURN'],
+      ['last', 'STEP_AFTER_RETURN'],
+    ])
+  })
 })
 
 /**

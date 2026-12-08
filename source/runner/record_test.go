@@ -210,6 +210,9 @@ func TestRecordCarriesTheOutcomeOfTheCoreEndThatStoppedTheRun(t *testing.T) {
 	if !reflect.DeepEqual(final.Outcome, want) || !reflect.DeepEqual(result.Execution.Outcome, want) {
 		t.Fatalf("record outcome = %#v, returned %#v; want %#v", final.Outcome, result.Execution.Outcome, want)
 	}
+	if stop := stepRun(t, final.Steps, "stop"); !reflect.DeepEqual(stop.ResolvedInput, map[string]any{"outcome": want}) {
+		t.Fatalf("stop resolved_input = %#v, want its outcome %#v", stop.ResolvedInput, want)
+	}
 	for i, x := range seen.got[:len(seen.got)-1] {
 		if x.Outcome != nil {
 			t.Fatalf("emission %d (%s) carries outcome %#v, want none before the run ends", i, x.Status, x.Outcome)
@@ -1380,6 +1383,10 @@ func TestRecordCarriesTheErrorOfTheCoreFailOrStopThatFailedTheRun(t *testing.T) 
 			final := seen.got[len(seen.got)-1]
 			checkRunError(t, final, "halt", want)
 			checkRunError(t, result.Execution, "halt", want)
+			input := map[string]any{"message": "no account for cust-Ada", "outcome": failPayload}
+			if halt := stepRun(t, final.Steps, "halt"); !reflect.DeepEqual(halt.ResolvedInput, input) {
+				t.Fatalf("halt resolved_input = %#v, want %#v", halt.ResolvedInput, input)
+			}
 			if final.Status != hatua.RunFailed || final.Outcome != nil {
 				t.Fatalf("record = %s with outcome %#v, want failed with none", final.Status, final.Outcome)
 			}
@@ -1408,6 +1415,26 @@ func TestRecordCarriesTheErrorOfTheCoreFailOrStopThatFailedTheRun(t *testing.T) 
 			if !reflect.DeepEqual(read.Error, written) {
 				t.Fatalf("record writes error %+v, want %+v", read.Error, written)
 			}
+		})
+	}
+}
+
+func TestRecordCarriesNoPayloadForACoreFailOrStopWithAnEmptyOutcome(t *testing.T) {
+	for verb, code := range map[string]string{hatua.FailVerb: ErrorTypeFail, hatua.StopVerb: ErrorCodeStop} {
+		t.Run(verb, func(t *testing.T) {
+			engine := recordEngine(t, standardHandlers(&recorder{}))
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: halt
+    use: `+verb+`
+    with:
+      message: halted
+      outcome: []`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			if err == nil {
+				t.Fatal("Run succeeded, want the run failed")
+			}
+			checkRunError(t, result.Execution, "halt", hatua.RunError{Message: "halted", Code: code})
 		})
 	}
 }

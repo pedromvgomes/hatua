@@ -121,8 +121,8 @@ func TestAnotherRunsFailOrStopIsAnOrdinaryFailure(t *testing.T) {
 		if code := recordedCode(err, false, own); code != ErrorTypeError {
 			t.Errorf("%s: recordedCode = %q, want %q", name, code, ErrorTypeError)
 		}
-		if _, _, raised := outcomeError(err, own); raised {
-			t.Errorf("%s: outcomeError found a fail or stop this run did not raise", name)
+		if message, entries, raised := outcomeError(err, own); raised || message != "" || entries != nil {
+			t.Errorf("%s: outcomeError = %q, %#v, %t; want no message, no payload and not raised", name, message, entries, raised)
 		}
 		_, runErr := outcome(err, false, own)
 		want := hatua.RunError{Message: err.Error(), Code: ErrorTypeError}
