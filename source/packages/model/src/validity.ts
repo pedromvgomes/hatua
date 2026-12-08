@@ -958,6 +958,11 @@ export interface NamespacedFunction {
  * an absent parameter list is no parameters, and a parameter that does not say
  * it is optional or variadic is neither — which is what the manifest means by
  * leaving them out.
+ *
+ * Nothing checks a manifest's rows before they arrive, so a `params` that is
+ * not an array reads as no parameters and a parameter that is not an object is
+ * skipped — without this a malformed row throws inside the validation snapshot
+ * and every component reading it fails during render.
  */
 export const toFunctionSpecs = (functions: readonly NamespacedFunction[]): FunctionSpec[] =>
   functions.map((fn) => ({
@@ -965,12 +970,14 @@ export const toFunctionSpecs = (functions: readonly NamespacedFunction[]): Funct
     name: fn.name,
     qualified: `${fn.namespace}.${fn.name}`,
     summary: fn.summary ?? '',
-    params: (fn.params ?? []).map((param) => ({
-      name: param.name,
-      type: param.type,
-      description: param.description ?? '',
-      optional: param.optional ?? false,
-      variadic: param.variadic ?? false,
-    })),
+    params: (Array.isArray(fn.params) ? fn.params : [])
+      .filter((param) => typeof param === 'object' && param !== null)
+      .map((param) => ({
+        name: param.name,
+        type: param.type,
+        description: param.description ?? '',
+        optional: param.optional ?? false,
+        variadic: param.variadic ?? false,
+      })),
     returns: fn.returns,
   }))

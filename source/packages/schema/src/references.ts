@@ -123,13 +123,25 @@ export type NamespacedFunctionSpec = FunctionSpec & { readonly namespace: string
  * each with its namespace.
  *
  * Through `entryKind`, for the reason `manifestsIn` gives: an unreadable row is
- * skipped rather than read. Two namespaces declaring the same qualified name
- * are both returned; resolving that collision belongs to whoever builds the
- * registry, which is where it is reported.
+ * skipped rather than read. The same holds inside a Function Manifest: nothing
+ * checks its rows before they arrive, so a `functions` that is not an array
+ * contributes nothing and an element without a string `name` is dropped —
+ * without this a malformed row throws inside the validation snapshot and every
+ * component reading it fails during render. Two namespaces declaring the same
+ * qualified name are both returned; resolving that collision belongs to whoever
+ * builds the registry, which is where it is reported.
  */
 export const functionsIn = (entries: readonly ManifestEntry[]): NamespacedFunctionSpec[] =>
   entries.flatMap((entry) => {
     if (entryKind(entry) !== 'function') return []
     const { namespace, functions } = entry as FunctionNamespace
-    return (functions ?? []).map((fn) => ({ namespace, ...fn }))
+    if (!Array.isArray(functions)) return []
+    return functions
+      .filter(
+        (fn) =>
+          typeof fn === 'object' &&
+          fn !== null &&
+          typeof (fn as { name?: unknown }).name === 'string',
+      )
+      .map((fn) => ({ namespace, ...fn }))
   })

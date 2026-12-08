@@ -93,4 +93,20 @@ describe('functionsIn', () => {
     const entries = [null, { kind: 'from_the_future' }, CRM] as unknown as ManifestEntry[]
     expect(functionsIn(entries)).toHaveLength(2)
   })
+
+  it('reads a function manifest whose functions are not a list as declaring none', () => {
+    const served = { kind: 'function', namespace: 'odd', functions: { owner_of: {} } }
+    expect(functionsIn([served, CRM] as unknown as ManifestEntry[])).toHaveLength(2)
+  })
+
+  it('drops a function row that is not an object with a name', () => {
+    const served = {
+      kind: 'function',
+      namespace: 'odd',
+      functions: [null, 'owner_of', { returns: 'text' }, { name: 'tier', returns: 'text' }],
+    }
+    expect(functionsIn([served] as unknown as ManifestEntry[])).toEqual([
+      { namespace: 'odd', name: 'tier', returns: 'text' },
+    ])
+  })
 })

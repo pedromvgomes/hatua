@@ -10,6 +10,7 @@ import {
   malformedContainers,
   malformedTriggerInputs,
   missingRequiredFields,
+  type NamespacedFunction,
   toFunctionSpecs,
   unknownComponents,
   type Validity,
@@ -925,6 +926,23 @@ describe('toFunctionSpecs', () => {
         ],
         returns: 'number',
       },
+    ])
+  })
+
+  it('reads params that are not a list as no parameters', () => {
+    const served = { namespace: 'crm', name: 'score', params: { email: 'text' }, returns: 'number' }
+    expect(toFunctionSpecs([served] as unknown as NamespacedFunction[])[0]?.params).toEqual([])
+  })
+
+  it('skips a parameter that is not an object', () => {
+    const served = {
+      namespace: 'crm',
+      name: 'score',
+      params: [null, 'email', { name: 'email', type: 'text' }],
+      returns: 'number',
+    }
+    expect(toFunctionSpecs([served] as unknown as NamespacedFunction[])[0]?.params).toEqual([
+      { name: 'email', type: 'text', description: '', optional: false, variadic: false },
     ])
   })
 })
