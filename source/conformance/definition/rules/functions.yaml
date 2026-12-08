@@ -1,0 +1,214 @@
+about: >-
+  Host functions, as both languages must check a Template that calls one.
+
+  A Host declares functions of its own beside Hatua's, and a call to one is held
+  to its declaration exactly as a call to a core function is: its arity, the
+  type of each argument, and the type it returns where that return lands. A
+  scenario states the declarations as `functions:`, a list of flat specs in the
+  checker's shape — `namespace`, `name`, `summary`, `params`, `returns`. A spec
+  is addressed as `namespace.name`; validation never runs a function, so no
+  implementation is stated.
+
+  A name declared twice, against a core function or between two Host specs, is a
+  collision. It is reported once, with no subject, because it belongs to the
+  declarations rather than to any step — and the first declaration stays the one
+  calls are checked against, so the collision is not reported again at every
+  call.
+
+  `functions:` being absent is a caller with no Host functions: a Template may
+  call only Hatua's own, and a Host namespace names nothing.
+
+scenarios:
+  # ---- a call held to its declaration ---------------------------------------
+
+  - name: a Host call with the declared arity and argument types validates clean
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+    expect: []
+
+  - name: a Host call with too few arguments is an arity mismatch
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.score(\"a@b.c\") }}", type: number }
+    expect:
+      - { code: EXPR_ARITY_MISMATCH, blocks: publish, stepId: shape, fieldKey: entries.out }
+
+  - name: a Host call passing an argument of the wrong type is an argument type error
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.score(\"a@b.c\", true) }}", type: number }
+    expect:
+      - { code: EXPR_ARGUMENT_TYPE, blocks: publish, stepId: shape, fieldKey: entries.out }
+
+  - name: a Host function's declared return type is held to the slot it feeds
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: boolean }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: shape, fieldKey: entries.out }
+
+  - name: a call to a name no Host spec declares is still reported in a declared namespace
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.rank(\"a@b.c\") }}", type: number }
+    expect:
+      - { code: EXPR_UNKNOWN_FUNCTION, blocks: publish, stepId: shape, fieldKey: entries.out }
+
+  # ---- collisions -----------------------------------------------------------
+
+  - name: >-
+      a Host spec named like a core function is one subjectless collision, and
+      calls are still checked against the core declaration
+    functions:
+      - namespace: text
+        name: upper
+        summary: Shouts a number.
+        params:
+          - { name: n, type: number }
+        returns: number
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ text.upper(\"a\") }}", type: text }
+    expect:
+      - { code: EXPR_FUNCTION_COLLISION, blocks: publish }
+
+  - name: >-
+      two Host specs with one name are one subjectless collision, and calls are
+      checked against the first
+    functions:
+      - namespace: crm
+        name: score
+        summary: Scores a customer.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: number
+      - namespace: crm
+        name: score
+        summary: Scores a customer as text.
+        params:
+          - { name: email, type: text }
+          - { name: weight, type: number }
+        returns: text
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+    expect:
+      - { code: EXPR_FUNCTION_COLLISION, blocks: publish }
+
+  # ---- when the Host declares none ------------------------------------------
+
+  - name: >-
+      with no functions stated, a core call validates clean and a Host namespace
+      names nothing
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: core, value: "{{ text.upper(\"a\") }}", type: text }
+              - { key: host, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+    expect:
+      - { code: EXPR_UNKNOWN_REFERENCE, blocks: publish, stepId: shape, fieldKey: entries.host }
