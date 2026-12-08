@@ -1,4 +1,10 @@
-import type { ContextKey, Manifest, RunContextManifest } from './generated'
+import type {
+  ContextKey,
+  FunctionNamespace,
+  FunctionSpec,
+  Manifest,
+  RunContextManifest,
+} from './generated'
 
 /**
  * What a mappable field is, and the one built-in name.
@@ -33,26 +39,31 @@ export const isMappable = (kind: string): boolean =>
 /**
  * One entry of the flat array a Host serves.
  *
- * A Component Manifest declares a step type or a trigger type; a Run Context
- * Manifest declares the ambient values the Host supplies to every execution.
- * They travel together because they answer the same question — *what has this
- * Host declared?* — and splitting them would buy a second store, a second
- * loading state and a second failure state for a payload that is a handful of
- * typed keys.
+ * Four kinds share it. A Component Manifest declares a step type
+ * (`kind: component`) or a trigger type (`kind: trigger`); a Run Context
+ * Manifest (`kind: context`) declares the ambient values the Host supplies to
+ * every execution; a Function Manifest (`kind: function`) declares one
+ * namespace of functions an Expression may call. They travel together because
+ * they answer the same question — *what has this Host declared?* — and
+ * splitting them would buy a second store, a second loading state and a second
+ * failure state for a payload that is a handful of typed declarations.
  *
- * **This union is discriminated and the parse-time one is not**, which is the
+ * **This union is discriminated and the parse-time ones are not**, which is the
  * whole difference. `ComponentManifest` is "one manifest OR a `components:`
- * catalogue": its second arm carries no `kind`, so `[{ components: [...] }]`
- * satisfies it, typechecks, and is then dropped by every consumer that reaches
- * for `.kind`. Every arm here is an object with a required literal `kind`, so
- * the catalogue shape satisfies neither arm and a Host serving one is told so
- * by the compiler rather than by an empty screen. `entryKind()` is the runtime
- * half of the same guarantee, for the endpoint that breaks the promise anyway.
+ * catalogue" and `FunctionManifest` is "one namespace OR a `namespaces:`
+ * catalogue": their second arms carry no `kind`, so `[{ components: [...] }]`
+ * satisfies them, typechecks, and is then dropped by every consumer that
+ * reaches for `.kind`. Every arm here is an object with a required literal
+ * `kind`, so a catalogue shape satisfies no arm and a Host serving one is told
+ * so by the compiler rather than by an empty screen. `entryKind()` is the
+ * runtime half of the same guarantee, for the endpoint that breaks the promise
+ * anyway.
  */
-export type ManifestEntry = Manifest | RunContextManifest
+export type ManifestEntry = Manifest | RunContextManifest | FunctionNamespace
 
 /**
- * What an entry declares, or null when it declares nothing this build knows.
+ * Which of the four kinds an entry is — `component`, `trigger`, `context` or
+ * `function` — or null when it declares nothing this build knows.
  *
  * Null is not the same as invalid: a Host serving an entry from a newer
  * contract than the one embedded here should lose that entry, not the whole
@@ -62,7 +73,9 @@ export type ManifestEntry = Manifest | RunContextManifest
 export function entryKind(entry: unknown): ManifestEntry['kind'] | null {
   if (entry === null || typeof entry !== 'object') return null
   const kind = (entry as { kind?: unknown }).kind
-  return kind === 'component' || kind === 'trigger' || kind === 'context' ? kind : null
+  return kind === 'component' || kind === 'trigger' || kind === 'context' || kind === 'function'
+    ? kind
+    : null
 }
 
 /**
@@ -95,3 +108,28 @@ export const contextKeysIn = (entries: readonly ManifestEntry[]): ContextKey[] =
   entries.flatMap((entry) =>
     entryKind(entry) === 'context' ? ((entry as RunContextManifest).keys ?? []) : [],
   )
+
+/**
+ * One declared function, carrying the namespace it was declared under.
+ *
+ * A Function Manifest groups functions by namespace and a function's own
+ * declaration has no namespace field, so a flat list that dropped it would
+ * leave `crm.owner_of` and `billing.owner_of` indistinguishable.
+ */
+export type NamespacedFunctionSpec = FunctionSpec & { readonly namespace: string }
+
+/**
+ * Every function the Function Manifests among the entries declare, flattened,
+ * each with its namespace.
+ *
+ * Through `entryKind`, for the reason `manifestsIn` gives: an unreadable row is
+ * skipped rather than read. Two namespaces declaring the same qualified name
+ * are both returned; resolving that collision belongs to whoever builds the
+ * registry, which is where it is reported.
+ */
+export const functionsIn = (entries: readonly ManifestEntry[]): NamespacedFunctionSpec[] =>
+  entries.flatMap((entry) => {
+    if (entryKind(entry) !== 'function') return []
+    const { namespace, functions } = entry as FunctionNamespace
+    return (functions ?? []).map((fn) => ({ namespace, ...fn }))
+  })
