@@ -81,10 +81,26 @@ jobs:
       contents: read
     outputs:
       modules: ${{ steps.plan.outputs.modules }}
+      pending-source-packages-document: ${{ steps.plan.outputs.pending-source-packages-document }}
+      unfinished-source-packages-document: ${{ steps.plan.outputs.unfinished-source-packages-document }}
+      pending-source-packages-expressions: ${{ steps.plan.outputs.pending-source-packages-expressions }}
+      unfinished-source-packages-expressions: ${{ steps.plan.outputs.unfinished-source-packages-expressions }}
+      pending-source-packages-layout: ${{ steps.plan.outputs.pending-source-packages-layout }}
+      unfinished-source-packages-layout: ${{ steps.plan.outputs.unfinished-source-packages-layout }}
+      pending-source-packages-model: ${{ steps.plan.outputs.pending-source-packages-model }}
+      unfinished-source-packages-model: ${{ steps.plan.outputs.unfinished-source-packages-model }}
+      pending-source-packages-react: ${{ steps.plan.outputs.pending-source-packages-react }}
+      unfinished-source-packages-react: ${{ steps.plan.outputs.unfinished-source-packages-react }}
+      pending-source-packages-schema: ${{ steps.plan.outputs.pending-source-packages-schema }}
+      unfinished-source-packages-schema: ${{ steps.plan.outputs.unfinished-source-packages-schema }}
+      pending-source-packages-services: ${{ steps.plan.outputs.pending-source-packages-services }}
+      unfinished-source-packages-services: ${{ steps.plan.outputs.unfinished-source-packages-services }}
       pending-source-runner: ${{ steps.plan.outputs.pending-source-runner }}
       unfinished-source-runner: ${{ steps.plan.outputs.unfinished-source-runner }}
       pending-source-sdk-go: ${{ steps.plan.outputs.pending-source-sdk-go }}
       unfinished-source-sdk-go: ${{ steps.plan.outputs.unfinished-source-sdk-go }}
+      pending-source-sdk-js: ${{ steps.plan.outputs.pending-source-sdk-js }}
+      unfinished-source-sdk-js: ${{ steps.plan.outputs.unfinished-source-sdk-js }}
     steps:
       - name: Require the default branch
         env:
@@ -120,7 +136,7 @@ jobs:
         name: Split the plan per module
         env:
           PLAN_FILE: ${{ steps.publish.outputs.file }}
-          CHAINS: '[{"id":"source-runner","path":"source/runner"},{"id":"source-sdk-go","path":"source/sdk/go"}]'
+          CHAINS: '[{"id":"source-packages-document","path":"source/packages/document"},{"id":"source-packages-expressions","path":"source/packages/expressions"},{"id":"source-packages-layout","path":"source/packages/layout"},{"id":"source-packages-model","path":"source/packages/model"},{"id":"source-packages-react","path":"source/packages/react"},{"id":"source-packages-schema","path":"source/packages/schema"},{"id":"source-packages-services","path":"source/packages/services"},{"id":"source-runner","path":"source/runner"},{"id":"source-sdk-go","path":"source/sdk/go"},{"id":"source-sdk-js","path":"source/sdk/js"}]'
         run: |
           # The $names inside the single quotes are jq variables.
           # shellcheck disable=SC2016
@@ -140,6 +156,867 @@ jobs:
               | "pending-\($c.id)=\([$pending[] | select(.path == $c.path)] | tojson)",
                 "unfinished-\($c.id)=\([$unfinished[] | select(.path == $c.path)] | tojson)"' "$PLAN_FILE"
           } >> "$GITHUB_OUTPUT"
+  build-source-packages-document:
+    needs: [plan, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/document
+      pending: ${{ needs.plan.outputs.pending-source-packages-document }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-document }}
+      artifact: toleo-assets-source-packages-document
+  tag-source-packages-document:
+    needs: [plan, build-source-packages-document, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-document.result == 'success' && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-document
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-document.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-document.outputs.assets }}
+          MODULE: source/packages/document
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/document
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-document:
+    needs: [plan, tag-source-packages-document, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-document.result == 'success' && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/document
+      pending: ${{ needs.plan.outputs.pending-source-packages-document }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-document }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-document:
+    needs: [plan, ship-source-packages-document, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-document.result == 'success' && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/document
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-expressions:
+    needs: [plan, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/expressions
+      pending: ${{ needs.plan.outputs.pending-source-packages-expressions }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-expressions }}
+      artifact: toleo-assets-source-packages-expressions
+  tag-source-packages-expressions:
+    needs: [plan, build-source-packages-expressions, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-expressions.result == 'success' && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-expressions
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-expressions.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-expressions.outputs.assets }}
+          MODULE: source/packages/expressions
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/expressions
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-expressions:
+    needs: [plan, tag-source-packages-expressions, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-expressions.result == 'success' && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/expressions
+      pending: ${{ needs.plan.outputs.pending-source-packages-expressions }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-expressions }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-expressions:
+    needs: [plan, ship-source-packages-expressions, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-expressions.result == 'success' && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/expressions
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-layout:
+    needs: [plan, build-source-packages-document, build-source-packages-expressions, build-source-packages-model, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.build-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.build-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/layout
+      pending: ${{ needs.plan.outputs.pending-source-packages-layout }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-layout }}
+      artifact: toleo-assets-source-packages-layout
+  tag-source-packages-layout:
+    needs: [plan, build-source-packages-layout, tag-source-packages-document, tag-source-packages-expressions, tag-source-packages-model, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-layout.result == 'success' && (needs.tag-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.tag-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.tag-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-layout
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-layout.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-layout.outputs.assets }}
+          MODULE: source/packages/layout
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/layout
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-layout:
+    needs: [plan, tag-source-packages-layout, ship-source-packages-document, ship-source-packages-expressions, ship-source-packages-model, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-layout.result == 'success' && (needs.ship-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.ship-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.ship-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/layout
+      pending: ${{ needs.plan.outputs.pending-source-packages-layout }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-layout }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-layout:
+    needs: [plan, ship-source-packages-layout, announce-source-packages-document, announce-source-packages-expressions, announce-source-packages-model, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-layout.result == 'success' && (needs.announce-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.announce-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.announce-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/layout
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-model:
+    needs: [plan, build-source-packages-document, build-source-packages-expressions, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.build-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/model
+      pending: ${{ needs.plan.outputs.pending-source-packages-model }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-model }}
+      artifact: toleo-assets-source-packages-model
+  tag-source-packages-model:
+    needs: [plan, build-source-packages-model, tag-source-packages-document, tag-source-packages-expressions, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-model.result == 'success' && (needs.tag-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.tag-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-model
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-model.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-model.outputs.assets }}
+          MODULE: source/packages/model
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/model
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-model:
+    needs: [plan, tag-source-packages-model, ship-source-packages-document, ship-source-packages-expressions, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-model.result == 'success' && (needs.ship-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.ship-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/model
+      pending: ${{ needs.plan.outputs.pending-source-packages-model }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-model }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-model:
+    needs: [plan, ship-source-packages-model, announce-source-packages-document, announce-source-packages-expressions, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-model.result == 'success' && (needs.announce-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.announce-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/model
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-react:
+    needs: [plan, build-source-packages-document, build-source-packages-expressions, build-source-packages-layout, build-source-packages-model, build-source-packages-schema, build-source-packages-services]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.build-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.build-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.build-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && (needs.build-source-packages-services.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/react') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/react
+      pending: ${{ needs.plan.outputs.pending-source-packages-react }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-react }}
+      artifact: toleo-assets-source-packages-react
+  tag-source-packages-react:
+    needs: [plan, build-source-packages-react, tag-source-packages-document, tag-source-packages-expressions, tag-source-packages-layout, tag-source-packages-model, tag-source-packages-schema, tag-source-packages-services]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-react.result == 'success' && (needs.tag-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.tag-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.tag-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.tag-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && (needs.tag-source-packages-services.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/react') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-react
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-react.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-react.outputs.assets }}
+          MODULE: source/packages/react
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/react
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-react:
+    needs: [plan, tag-source-packages-react, ship-source-packages-document, ship-source-packages-expressions, ship-source-packages-layout, ship-source-packages-model, ship-source-packages-schema, ship-source-packages-services]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-react.result == 'success' && (needs.ship-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.ship-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.ship-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.ship-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && (needs.ship-source-packages-services.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/react') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/react
+      pending: ${{ needs.plan.outputs.pending-source-packages-react }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-react }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-react:
+    needs: [plan, ship-source-packages-react, announce-source-packages-document, announce-source-packages-expressions, announce-source-packages-layout, announce-source-packages-model, announce-source-packages-schema, announce-source-packages-services]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-react.result == 'success' && (needs.announce-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.announce-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.announce-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.announce-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && (needs.announce-source-packages-services.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/react') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/react
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-schema:
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/schema
+      pending: ${{ needs.plan.outputs.pending-source-packages-schema }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-schema }}
+      artifact: toleo-assets-source-packages-schema
+  tag-source-packages-schema:
+    needs: [plan, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-schema.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-schema
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-schema.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-schema.outputs.assets }}
+          MODULE: source/packages/schema
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/schema
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-schema:
+    needs: [plan, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-schema.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/schema
+      pending: ${{ needs.plan.outputs.pending-source-packages-schema }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-schema }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-schema:
+    needs: [plan, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-schema.result == 'success' && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/schema
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-packages-services:
+    needs: [plan, build-source-packages-document, build-source-packages-expressions, build-source-packages-layout, build-source-packages-model, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.build-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.build-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.build-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/packages/services
+      pending: ${{ needs.plan.outputs.pending-source-packages-services }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-services }}
+      artifact: toleo-assets-source-packages-services
+  tag-source-packages-services:
+    needs: [plan, build-source-packages-services, tag-source-packages-document, tag-source-packages-expressions, tag-source-packages-layout, tag-source-packages-model, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-packages-services.result == 'success' && (needs.tag-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.tag-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.tag-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.tag-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-packages-services
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-packages-services.result }}
+          BUILT_ASSETS: ${{ needs.build-source-packages-services.outputs.assets }}
+          MODULE: source/packages/services
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/services
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-packages-services:
+    needs: [plan, tag-source-packages-services, ship-source-packages-document, ship-source-packages-expressions, ship-source-packages-layout, ship-source-packages-model, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-packages-services.result == 'success' && (needs.ship-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.ship-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.ship-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.ship-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/packages/services
+      pending: ${{ needs.plan.outputs.pending-source-packages-services }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-packages-services }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-packages-services:
+    needs: [plan, ship-source-packages-services, announce-source-packages-document, announce-source-packages-expressions, announce-source-packages-layout, announce-source-packages-model, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-packages-services.result == 'success' && (needs.announce-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.announce-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.announce-source-packages-layout.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/layout')) && (needs.announce-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/packages/services') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/packages/services
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
   build-source-runner:
     needs: [plan, build-source-sdk-go]
     if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-sdk-go.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/go')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/runner') }}
@@ -224,6 +1101,7 @@ jobs:
     uses: ./.github/workflows/toleo-ship.yml
     permissions:
       contents: read
+      id-token: write
     with:
       module: source/runner
       pending: ${{ needs.plan.outputs.pending-source-runner }}
@@ -360,6 +1238,7 @@ jobs:
     uses: ./.github/workflows/toleo-ship.yml
     permissions:
       contents: read
+      id-token: write
     with:
       module: source/sdk/go
       pending: ${{ needs.plan.outputs.pending-source-sdk-go }}
@@ -411,4 +1290,127 @@ jobs:
           GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
           DEFAULT_BRANCH: main
           MODULE: source/sdk/go
+        run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  build-source-sdk-js:
+    needs: [plan, build-source-packages-document, build-source-packages-expressions, build-source-packages-model, build-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && (needs.build-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.build-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.build-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.build-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/js') }}
+    uses: ./.github/workflows/toleo-build.yml
+    permissions:
+      contents: read
+    with:
+      module: source/sdk/js
+      pending: ${{ needs.plan.outputs.pending-source-sdk-js }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-sdk-js }}
+      artifact: toleo-assets-source-sdk-js
+  tag-source-sdk-js:
+    needs: [plan, build-source-sdk-js, tag-source-packages-document, tag-source-packages-expressions, tag-source-packages-model, tag-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.build-source-sdk-js.result == 'success' && (needs.tag-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.tag-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.tag-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.tag-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/js') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      - id: assets
+        name: Create the assets directory
+        run: |
+          dir="${RUNNER_TEMP}/toleo-assets"
+          mkdir -p "$dir"
+          echo "dir=${dir}" >> "$GITHUB_OUTPUT"
+      - name: Download the built files
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: toleo-assets-source-sdk-js
+          path: ${{ steps.assets.outputs.dir }}
+      # The download tolerates a missing artifact, since a module whose build uploads nothing has
+      # none. This step is what tells that case from a failed or partial download: the build
+      # reports the files it built in its `assets` output, and nothing is tagged unless exactly
+      # those files arrived.
+      - name: Check the built files arrived
+        env:
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          BUILD_RESULT: ${{ needs.build-source-sdk-js.result }}
+          BUILT_ASSETS: ${{ needs.build-source-sdk-js.outputs.assets }}
+          MODULE: source/sdk/js
+        run: |
+          if [[ "$BUILD_RESULT" != "success" ]]; then
+            echo "::error::the build of ${MODULE} did not succeed (result: ${BUILD_RESULT:-none}), so nothing is tagged."
+            exit 1
+          fi
+          if ! jq -e 'type == "array" and all(type == "string")' <<< "$BUILT_ASSETS" > /dev/null 2>&1; then
+            echo "::error::the build of ${MODULE} reports no valid assets output: toleo-build.yml must declare the output assets, a JSON array of the files it uploads, [] for none."
+            exit 1
+          fi
+          expected="$(jq -r '.[]' <<< "$BUILT_ASSETS" | LC_ALL=C sort)"
+          actual="$(cd "$ASSETS_DIR" && find . -type f | sed 's|^\./||' | LC_ALL=C sort)"
+          if [[ "$expected" != "$actual" ]]; then
+            echo "::error::the files that arrived for ${MODULE} differ from the files its build reported, so nothing is tagged."
+            echo "reported by the build:"
+            echo "${expected:-(none)}"
+            echo "downloaded:"
+            echo "${actual:-(none)}"
+            exit 1
+          fi
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Tag and attach the built files
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          ASSETS_DIR: ${{ steps.assets.outputs.dir }}
+          DEFAULT_BRANCH: main
+          MODULE: source/sdk/js
+        run: toleo publish --assets "$ASSETS_DIR" --module "$MODULE" --branch "$DEFAULT_BRANCH"
+  ship-source-sdk-js:
+    needs: [plan, tag-source-sdk-js, ship-source-packages-document, ship-source-packages-expressions, ship-source-packages-model, ship-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.tag-source-sdk-js.result == 'success' && (needs.ship-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.ship-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.ship-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.ship-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/js') }}
+    uses: ./.github/workflows/toleo-ship.yml
+    permissions:
+      contents: read
+      id-token: write
+    with:
+      module: source/sdk/js
+      pending: ${{ needs.plan.outputs.pending-source-sdk-js }}
+      unfinished: ${{ needs.plan.outputs.unfinished-source-sdk-js }}
+    # `inherit` rather than an enumerated `secrets:` block: toleo-ship.yml is the repository's own
+    # extension point, which publishes with whatever credentials the repository holds (a registry
+    # token, say), and toleo cannot know their names. The callee is this repository's own
+    # workflow, so no secret crosses a trust boundary that `inherit` does not already sit inside.
+    # nosemgrep: yaml.github-actions.security.secrets-inherit.secrets-inherit
+    secrets: inherit
+  announce-source-sdk-js:
+    needs: [plan, ship-source-sdk-js, announce-source-packages-document, announce-source-packages-expressions, announce-source-packages-model, announce-source-packages-schema]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.ship-source-sdk-js.result == 'success' && (needs.announce-source-packages-document.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/document')) && (needs.announce-source-packages-expressions.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/expressions')) && (needs.announce-source-packages-model.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/model')) && (needs.announce-source-packages-schema.result == 'success' || !contains(fromJSON(needs.plan.outputs.modules), 'source/packages/schema')) && !contains(needs.*.result, 'failure') && contains(fromJSON(needs.plan.outputs.modules), 'source/sdk/js') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/toleo
+      - name: Check the pipeline is up to date
+        run: toleo repo check
+      # publish moves floating major tags, which are annotated and need a tagger, and force-pushes
+      # them with git. The checkout keeps no credentials, so git asks gh for them, and gh answers
+      # with the GH_TOKEN of the step that publishes.
+      - name: Configure git for publishing
+        run: |
+          git config --local user.name 'github-actions[bot]'
+          git config --local user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git config --local "credential.${GITHUB_SERVER_URL}.helper" '!gh auth git-credential'
+      - name: Publish and verify the release
+        env:
+          GH_TOKEN: ${{ secrets.TOLEO_TOKEN || github.token }}
+          DEFAULT_BRANCH: main
+          MODULE: source/sdk/js
         run: toleo publish --finalize --verify --module "$MODULE" --branch "$DEFAULT_BRANCH"
