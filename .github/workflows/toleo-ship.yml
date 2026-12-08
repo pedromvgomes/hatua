@@ -45,7 +45,9 @@
 # - `npm` runs only for an npm package, in environment `npm-release`, holding `id-token: write`
 #   and `contents: read`. It checks out nothing and installs nothing: it publishes the tarballs
 #   toleo-build.yml packed and checked, so no code of this repository or its dependencies runs
-#   while the OIDC token can be minted.
+#   while the OIDC token can be minted. Each tarball's manifest is compared with the package's
+#   manifest at the tagged commit, read through the API, because the build that packed it ran
+#   dependency code.
 # - `ship` concludes the stage. A module ships through one of `go` and `npm` and the other is
 #   skipped, so this job, which always runs, is what makes the stage conclude `success` exactly
 #   when the module's own job succeeded.
@@ -71,7 +73,8 @@
 # `npm-release`, whose deployment policy admits the default branch alone. Each version is published
 # from the artifact toleo-build.yml uploaded for it in the same run, named `npm-` and the tag with
 # every `/` made a `-` and holding one tarball, and only after the tarball's manifest is checked to
-# be the @hatua/* package at the entry's version. A version npm already holds is skipped, so a run
+# be the @hatua/* package at the entry's version and to be, field for field, what `pnpm pack` makes
+# of the package's manifest at the entry's commit. A version npm already holds is skipped, so a run
 # repeated after a partial publish converges.
 name: toleo-ship
 
@@ -347,7 +350,8 @@ jobs:
       # npm exchanges this OIDC token for a short-lived publish credential and signs the provenance
       # attestation with it. Without it `--provenance` has nothing to sign.
       id-token: write
-      # Reading the tags, which say a version was built and tagged by this release.
+      # Reading the tags, which say a version was built and tagged by this release, and the
+      # manifests at the tagged commit, which say what its tarball may contain.
       contents: read
     # The environment is part of what npm checks: a trusted publisher names it alongside the
     # repository and toleo.yml, so a publish from anywhere else is refused rather than merely
@@ -406,6 +410,12 @@ jobs:
       # again, so a version a concurrent run published in between counts as published, and any
       # other failure ends the run.
       #
+      # The tarball is packed in toleo-build.yml, where dependency code runs, and anything that
+      # code wrote into its manifest would be published under this repository's provenance: an
+      # install script, a dependency, a `bin`. So before it is published its manifest is checked
+      # field by field against the one at the tagged commit, read from the API rather than a
+      # checkout, as `pnpm pack` transforms it, and any difference refuses the version.
+      #
       # The tarball is given as an absolute path: npm reads a bare `name.tgz` as a git shorthand.
       # --provenance signs the tarball with this job's identity. --access public, because a scoped
       # package without publishConfig.access is restricted and fails to publish. --ignore-scripts,
@@ -436,9 +446,47 @@ jobs:
               "https://registry.npmjs.org/${1//\//%2F}/${2}" || true
           }
 
+          # Prints a file of this repository as it is at a commit.
+          raw() {
+            gh api -H 'Accept: application/vnd.github.raw+json' "repos/${REPO}/contents/${1}?ref=${2}"
+          }
+
+          # Prints the top-level fields in which the packed manifest is not the one `pnpm pack`
+          # makes of the source's, comma-separated, and nothing when it is. pnpm moves every
+          # publishConfig field but access, registry and tag over the top-level one of the same
+          # name, and rewrites a `workspace:` range to the version the sibling's manifest carries
+          # at the same commit: `*` to that version, `^` and `~` to it with that prefix, and any
+          # other range to the range itself. Every field is compared, so a script, a dependency,
+          # a `bin` or a field the source does not have is refused whatever its name.
+          # shellcheck disable=SC2016
+          packed_differs='
+            def released($dependency):
+              if startswith("workspace:") then
+                ltrimstr("workspace:") as $range
+                | ($versions[$dependency] // "") as $sibling
+                | if $range == "*" then $sibling
+                  elif $range == "^" or $range == "~" then $range + $sibling
+                  else $range
+                  end
+              else .
+              end;
+
+            def kept: IN("access", "registry", "tag");
+
+            ($source.publishConfig // {}) as $config
+            | ($config | with_entries(select(.key | kept))) as $stays
+            | $source + ($config | with_entries(select(.key | kept | not)))
+            | .version = $want
+            | if $stays == {} then del(.publishConfig) else .publishConfig = $stays end
+            | reduce ("dependencies", "devDependencies", "peerDependencies", "optionalDependencies") as $field (.;
+                if has($field) then .[$field] |= with_entries(.key as $dependency | .value |= released($dependency)) else . end)
+            | . as $expected
+            | [($expected + $packed) | keys[] | select($expected[.] != $packed[.])]
+            | join(", ")'
+
           # The versions are read from descriptor 3, so nothing the loop runs can consume them
           # from stdin.
-          while IFS=$'\t' read -r -u 3 tag version commit; do
+          while IFS=$'\t' read -r -u 3 tag path version commit; do
             want="${version#v}"
 
             # The chain can reach this stage with its tag job skipped, since a failure two jobs
@@ -476,6 +524,24 @@ jobs:
               exit 1
             fi
 
+            # A `workspace:` range packs as its sibling's version, so every workspace manifest at
+            # the commit is read for the version it carries.
+            source_manifest="$(raw "${path}/package.json" "$commit")"
+            tree="$(gh api "repos/${REPO}/git/trees/${commit}?recursive=1")"
+            if [[ "$(jq -r .truncated <<< "$tree")" != false ]]; then
+              echo "::error::the tree of ${commit} is too large to list in one request, so the workspace's versions cannot be read"
+              exit 1
+            fi
+            versions="$(jq -r '.tree[] | select(.type == "blob" and (.path | test("^source/(.+/)?package\\.json$"))) | .path' <<< "$tree" \
+              | while IFS= read -r manifest_path; do raw "$manifest_path" "$commit"; done \
+              | jq -c -s 'map(select(.name) | {(.name): .version}) | add')"
+            differs="$(jq -r -n --argjson source "$source_manifest" --argjson packed "$manifest" \
+              --argjson versions "$versions" --arg want "$want" "$packed_differs")"
+            if [ -n "$differs" ]; then
+              echo "::error::$(basename "$tarball") is not what pnpm packs of ${path}/package.json at ${commit}: it differs in ${differs}"
+              exit 1
+            fi
+
             status="$(probe "$name" "$want")"
             case "$status" in
               200)
@@ -500,7 +566,7 @@ jobs:
                 exit 1
               fi
             fi
-          done 3< <(jq -r '.[] | [.tag, .version, .commit] | @tsv' <<< "$entries")
+          done 3< <(jq -r '.[] | [.tag, .path, .version, .commit] | @tsv' <<< "$entries")
 
   ship:
     needs: [kind, go, npm]
