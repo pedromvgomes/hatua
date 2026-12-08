@@ -226,8 +226,16 @@ steps:
     use: crm.lookup
     with:
       name: "{{triggers.start.name}}"
-  - id: stop
-    use: core.end
+  - id: decide
+    use: core.fork
+    branches:
+      - label: Found
+        when: "{{steps.lookup.customer == 'cust-Ada'}}"
+        steps:
+          - id: stop
+            use: core.end
+      - label: Otherwise
+        steps: []
   - id: notify
     use: mail.send
     with:
@@ -1785,8 +1793,16 @@ func TestEngineCoreEndInsideALoopStopsTheRun(t *testing.T) {
 	rec := &recorder{}
 	engine := loopEngine(t, rec)
 	def := loadDefinition(t, strings.Replace(forEachDefinition, `      - id: send
-        use: mail.send`, `      - id: stop
-        use: core.end
+        use: mail.send`, `      - id: decide
+        use: core.fork
+        branches:
+          - label: First
+            when: "{{var.seen == 1}}"
+            steps:
+              - id: stop
+                use: core.end
+          - label: Otherwise
+            steps: []
       - id: send
         use: mail.send`, 1))
 
@@ -2228,7 +2244,15 @@ func TestEngineTryPassesACoreEndThrough(t *testing.T) {
 			if tc.name == "in the handler" {
 				def = strings.Replace(def, `    handler:
 `, `    handler:
-      - { id: stop, use: core.end }
+      - id: decide
+        use: core.fork
+        branches:
+          - label: Exhausted
+            when: "{{var.tries == 3}}"
+            steps:
+              - { id: stop, use: core.end }
+          - label: Otherwise
+            steps: []
 `, 1)
 			}
 

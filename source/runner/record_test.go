@@ -104,8 +104,16 @@ steps:
     use: crm.lookup
     with:
       name: "{{triggers.start.name}}"
-  - id: stop
-    use: core.end
+  - id: decide
+    use: core.fork
+    branches:
+      - label: Found
+        when: "{{steps.lookup.customer == 'cust-Ada'}}"
+        steps:
+          - id: stop
+            use: core.end
+      - label: Otherwise
+        steps: []
   - id: notify
     use: mail.send
     with:
@@ -121,12 +129,14 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 	want := []string{
-		"running: lookup=pending stop=pending notify=pending",
-		"running: lookup=running stop=pending notify=pending",
-		"running: lookup=succeeded stop=pending notify=pending",
-		"running: lookup=succeeded stop=running notify=pending",
-		"running: lookup=succeeded stop=succeeded notify=pending",
-		"succeeded: lookup=succeeded stop=succeeded notify=skipped",
+		"running: lookup=pending decide=pending stop=pending notify=pending",
+		"running: lookup=running decide=pending stop=pending notify=pending",
+		"running: lookup=succeeded decide=pending stop=pending notify=pending",
+		"running: lookup=succeeded decide=running stop=pending notify=pending",
+		"running: lookup=succeeded decide=running stop=running notify=pending",
+		"running: lookup=succeeded decide=running stop=succeeded notify=pending",
+		"running: lookup=succeeded decide=succeeded stop=succeeded notify=pending",
+		"succeeded: lookup=succeeded decide=succeeded stop=succeeded notify=skipped",
 	}
 	if got := seen.outlines(); !slices.Equal(got, want) {
 		t.Fatalf("emissions =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -142,8 +152,8 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 	if want := (hatua.TriggerFired{ID: "start", Payload: map[string]any{"name": "Ada"}}); final.Trigger == nil || !reflect.DeepEqual(*final.Trigger, want) {
 		t.Fatalf("trigger = %+v, want %+v", final.Trigger, want)
 	}
-	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.006Z" || final.DurationMS != 5 {
-		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.006 and 5ms", final.StartedAt, final.FinishedAt, final.DurationMS)
+	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.008Z" || final.DurationMS != 7 {
+		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.008 and 7ms", final.StartedAt, final.FinishedAt, final.DurationMS)
 	}
 	if running := seen.got[0]; running.FinishedAt != "" || running.DurationMS != 0 {
 		t.Fatalf("a running record finished at %q after %vms, want neither", running.FinishedAt, running.DurationMS)
@@ -170,7 +180,7 @@ func TestRecordIsBuiltWithoutARecorder(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if got, want := outline(result.Execution.Steps), "lookup=succeeded stop=succeeded notify=skipped"; got != want {
+	if got, want := outline(result.Execution.Steps), "lookup=succeeded decide=succeeded stop=succeeded notify=skipped"; got != want {
 		t.Fatalf("steps = %s, want %s", got, want)
 	}
 	if result.Execution.Status != hatua.RunSucceeded || result.Execution.StartedAt == "" || result.Execution.FinishedAt == "" {

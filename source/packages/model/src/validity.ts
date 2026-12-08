@@ -15,7 +15,14 @@ import type {
   Step,
   WorkflowDefinition,
 } from '@hatua/schema'
-import { blockIdOf, blockOf, cyclicBlocks, RETURN_VERB } from './blocks'
+import {
+  blockIdOf,
+  blockOf,
+  cyclicBlocks,
+  PATH_TERMINATORS,
+  RETURN_VERB,
+  RUN_TERMINATORS,
+} from './blocks'
 import {
   type ConnectionTypes,
   mismatchedConnections,
@@ -399,7 +406,12 @@ function loopListType(
 }
 
 /**
- * Whether a step list, read from its own root level, always reaches a return.
+ * Whether a step list, read from its own root level, always reaches a path
+ * terminator — a return, or a Step that ends the run, which discharges a
+ * Block's obligation to return as surely as a return does.
+ *
+ * A call to a Block never terminates the caller's path, even when every path
+ * through the Block ends the run: validation reads one Board at a time.
  *
  * A `core.fork` discharges the obligation only when EVERY branch does, which is
  * the same all-paths reasoning `scopeFor` applies to what a Step can read.
@@ -413,18 +425,26 @@ function loopListType(
  * time rather than to paths.
  */
 function alwaysReturns(steps: readonly Step[]): boolean {
+  return alwaysEnds(steps, PATH_TERMINATORS)
+}
+
+/** Whether a step list always reaches one of `terminators`, by the rules `alwaysReturns` states. */
+function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): boolean {
   return steps.some((step) => {
-    if (step.use === RETURN_VERB) return true
+    if (terminators.has(step.use)) return true
 
     // A repeat tests its `until` AFTER the body, so the body always runs — and
     // a region guaranteed to run discharges what it guarantees. This is the one
     // line separating the two loop verbs, and it is the same question asked of
     // both: a `core.for_each`'s list may be empty, a repeat's first pass is
     // unconditional.
-    if (step.use === REPEAT_VERB) return alwaysReturns(step.steps ?? [])
+    if (step.use === REPEAT_VERB) return alwaysEnds(step.steps ?? [], terminators)
 
     /*
-     * A `core.try` discharges the obligation only when BOTH regions do.
+     * A `core.try` discharges the obligation only when BOTH regions do,
+     * whichever terminator each ends in. A body ending in `core.fail` hands the
+     * path to the handler, so it is the handler that decides whether the path
+     * stays open.
      *
      * The body always runs, so on its own it would look like a repeat. But a
      * failure part-way through the body is exactly what a try exists to admit,
@@ -435,7 +455,9 @@ function alwaysReturns(steps: readonly Step[]): boolean {
      * asked of two regions where one of them is conditional.
      */
     if (step.use === TRY_VERB) {
-      return alwaysReturns(step.steps ?? []) && alwaysReturns(step.handler ?? [])
+      return (
+        alwaysEnds(step.steps ?? [], terminators) && alwaysEnds(step.handler ?? [], terminators)
+      )
     }
 
     if (step.use !== FORK_VERB) return false
@@ -465,7 +487,7 @@ function alwaysReturns(steps: readonly Step[]): boolean {
       if (branches.at(-1)?.when !== undefined) return false
 
       // Exactly one branch runs, so every one of them has to carry a return.
-      return branches.every((branch) => alwaysReturns(branch.steps))
+      return branches.every((branch) => alwaysEnds(branch.steps, terminators))
     }
 
     /*
@@ -475,7 +497,7 @@ function alwaysReturns(steps: readonly Step[]): boolean {
      * that does return on every path, and leaves a Step placed after such a
      * fork unreported when it can never run.
      */
-    return branches.some((branch) => alwaysReturns(branch.steps))
+    return branches.some((branch) => alwaysEnds(branch.steps, terminators))
   })
 }
 
@@ -545,7 +567,7 @@ export function blockRules(doc: WorkflowDefinition): Diagnostic[] {
       }
     }
 
-    for (const list of stepLists(board.steps)) unreachableAfterReturn(list, board.id, out)
+    for (const list of stepLists(board.steps)) unreachableAfterTerminator(list, board.id, out)
 
     // A block that declares nothing publishes nothing and needs no return at
     // all: blocks used for their effects alone are the ordinary case.
@@ -622,9 +644,9 @@ function malformedInputs(
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *
- * A region missing from here is a region STEP_AFTER_RETURN never looks at, so a
- * Step sitting after a `core.return` inside a handler would be reported by
- * neither language and published by both.
+ * A region missing from here is a region the unreachable-step rule never looks
+ * at, so a Step sitting after a terminator inside a handler would be reported
+ * by neither language and published by both.
  */
 function* stepLists(steps: readonly Step[]): Generator<readonly Step[]> {
   yield steps
@@ -633,12 +655,21 @@ function* stepLists(steps: readonly Step[]): Generator<readonly Step[]> {
   }
 }
 
-/** Steps sitting after one that always returns can never run. */
-function unreachableAfterReturn(steps: readonly Step[], board: BoardId, out: Diagnostic[]) {
+/**
+ * Steps sitting after one that always terminates the path can never run.
+ *
+ * The Step that stops the list names the failure: one that ends the run on
+ * every path finishes the workflow, and any other — a return, or a Fork mixing
+ * a return with an end — hands back a Block.
+ */
+function unreachableAfterTerminator(steps: readonly Step[], board: BoardId, out: Diagnostic[]) {
   const stops = steps.findIndex((step) => alwaysReturns([step]))
   if (stops === -1) return
+  const code = alwaysEnds(steps.slice(stops, stops + 1), RUN_TERMINATORS)
+    ? 'STEP_AFTER_END'
+    : 'STEP_AFTER_RETURN'
   for (const step of steps.slice(stops + 1)) {
-    out.push(raise('STEP_AFTER_RETURN', { stepId: step.id, ...boardOn(board) }))
+    out.push(raise(code, { stepId: step.id, ...boardOn(board) }))
   }
 }
 

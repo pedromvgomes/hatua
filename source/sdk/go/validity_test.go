@@ -44,9 +44,41 @@ func everyCoreVerb() Definition {
 			}},
 			{ID: "decide", Use: ForkVerb, Branches: []Branch{
 				{Label: "Busy", When: "{{ var.count > 1 }}", Steps: []Step{{ID: "stop", Use: EndVerb}}},
+				{Label: "Broken", When: "{{ var.count < 0 }}", Steps: []Step{{ID: "broken", Use: FailVerb, With: map[string]any{
+					"message": "The count went negative",
+					"outcome": []any{
+						map[string]any{"key": "count", "value": "{{ var.count }}", "type": "number"},
+					},
+				}}}},
+				{Label: "Runaway", When: "{{ var.count > 100 }}", Steps: []Step{
+					{ID: "runaway", Use: StopVerb, With: map[string]any{"message": "The count ran away"}},
+				}},
 				{Label: "Otherwise", Steps: []Step{}},
 			}},
 		},
+	}
+}
+
+// Each verb that ends the run ends the path it sits on, so a Step after one in
+// the same list is unreachable and refuses publish.
+func TestAStepAfterAVerbThatEndsTheRunIsUnreachable(t *testing.T) {
+	for _, verb := range []string{EndVerb, FailVerb, StopVerb} {
+		doc := Definition{
+			ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+			Steps: []Step{
+				{ID: "last", Use: verb, With: map[string]any{"message": "Done"}},
+				{ID: "later", Use: SetVarVerb},
+			},
+		}
+		var after []Diagnostic
+		for _, found := range BlockRules(doc) {
+			if found.Code == CodeStepAfterEnd {
+				after = append(after, found)
+			}
+		}
+		if len(after) != 1 || after[0].StepID != "later" || after[0].Blocks != BlocksPublish {
+			t.Fatalf("%s: expected one publish-blocking STEP_AFTER_END on later, got %+v", verb, after)
+		}
 	}
 }
 

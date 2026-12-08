@@ -19,6 +19,15 @@ export const BLOCK_PREFIX = 'block.'
 /** The verb that publishes a Block's declared outputs and ends it. */
 export const RETURN_VERB = 'core.return'
 
+/** The verbs that end the run — succeeded, failed and catchable, failed and not. */
+export const RUN_TERMINATORS: ReadonlySet<string> = new Set(['core.end', 'core.fail', 'core.stop'])
+
+/**
+ * The verbs after which nothing in the same list runs: `core.return` ends a
+ * Block, and the run terminators end the run.
+ */
+export const PATH_TERMINATORS: ReadonlySet<string> = new Set([RETURN_VERB, ...RUN_TERMINATORS])
+
 /** The Block a verb names, or null when it names something else. */
 export const blockIdOf = (use: string): string | null =>
   use.startsWith(BLOCK_PREFIX) ? use.slice(BLOCK_PREFIX.length) : null

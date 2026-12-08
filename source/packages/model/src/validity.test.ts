@@ -608,6 +608,18 @@ describe('the core verbs’ manifests', () => {
     validateDefinition(everyCoreVerb(), host)
     expect([...host.keys()]).toEqual(['component.email.send'])
   })
+
+  // Each verb that ends the run ends the path it sits on, so a Step after one
+  // in the same list is unreachable and refuses publish.
+  it.each(['core.end', 'core.fail', 'core.stop'])('end the path at %s', (verb) => {
+    const doc = workflow([
+      { id: 'last', use: verb, with: { message: 'Done' } },
+      { id: 'later', use: 'core.set_var' },
+    ])
+    const after = validateDefinition(doc, new Map()).all.filter((d) => d.code === 'STEP_AFTER_END')
+    expect(after).toHaveLength(1)
+    expect(after[0]).toMatchObject({ stepId: 'later', blocks: 'publish' })
+  })
 })
 
 describe('a core.manual trigger’s inputs', () => {

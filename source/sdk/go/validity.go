@@ -491,8 +491,19 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 	return out
 }
 
+// pathTerminators are the verbs after which nothing in the same list runs:
+// core.return ends a block, and the other three end the run.
+var pathTerminators = map[string]bool{ReturnVerb: true, EndVerb: true, FailVerb: true, StopVerb: true}
+
+// runTerminators are the path terminators that end the run rather than a block.
+var runTerminators = map[string]bool{EndVerb: true, FailVerb: true, StopVerb: true}
+
 // alwaysReturns says whether a step list, read from its own root level, always
-// reaches a return.
+// reaches a path terminator — a return, or a step that ends the run, which
+// discharges a block's obligation to return as surely as a return does.
+//
+// A call to a block never terminates the caller's path, even when every path
+// through the block ends the run: validation reads one Board at a time.
 //
 // A fork discharges the obligation only when EVERY branch does and the fork is
 // exhaustive — a falsy `when` on the last branch, matching how
@@ -505,17 +516,25 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 // at all — which is the sibling-branch argument applied to time rather than to
 // paths.
 func alwaysReturns(steps []Step) bool {
+	return alwaysEnds(steps, pathTerminators)
+}
+
+// alwaysEnds says whether a step list always reaches one of terminators, by the
+// rules alwaysReturns states.
+func alwaysEnds(steps []Step, terminators map[string]bool) bool {
 	for _, step := range steps {
-		if step.Use == ReturnVerb {
+		if terminators[step.Use] {
 			return true
 		}
 		if step.Use == RepeatVerb {
-			if alwaysReturns(step.Steps) {
+			if alwaysEnds(step.Steps, terminators) {
 				return true
 			}
 			continue
 		}
-		// A core.try discharges the obligation only when BOTH regions do.
+		// A core.try discharges the obligation only when BOTH regions do, whichever
+		// terminator each ends in. A body ending in core.fail hands the path to the
+		// handler, so it is the handler that decides whether the path stays open.
 		//
 		// The body always runs, so on its own it would look like a repeat. But a
 		// failure part-way through the body is exactly what a try exists to admit,
@@ -525,7 +544,7 @@ func alwaysReturns(steps []Step) bool {
 		// its return leaves one of them open. That is the fork's all-branches
 		// reasoning, asked of two regions where one of them is conditional.
 		if step.Use == TryVerb {
-			if alwaysReturns(step.Steps) && alwaysReturns(step.Handler) {
+			if alwaysEnds(step.Steps, terminators) && alwaysEnds(step.Handler, terminators) {
 				return true
 			}
 			continue
@@ -553,7 +572,7 @@ func alwaysReturns(steps []Step) bool {
 			// that does return on every path, and leaves a Step placed after such
 			// a fork unreported when it can never run.
 			for _, branch := range step.Branches {
-				if alwaysReturns(branch.Steps) {
+				if alwaysEnds(branch.Steps, terminators) {
 					return true
 				}
 			}
@@ -569,7 +588,7 @@ func alwaysReturns(steps []Step) bool {
 		}
 		every := true
 		for _, branch := range step.Branches {
-			if !alwaysReturns(branch.Steps) {
+			if !alwaysEnds(branch.Steps, terminators) {
 				every = false
 				break
 			}
@@ -584,9 +603,9 @@ func alwaysReturns(steps []Step) bool {
 // stepLists yields every step list in a tree — the root, each branch's, each
 // loop body's, and each core.try's handler.
 //
-// A region missing from here is a region CodeStepAfterReturn never looks at, so
-// a step sitting after a core.return inside a handler would be reported by
-// neither language and published by both.
+// A region missing from here is a region the unreachable-step rule never looks
+// at, so a step sitting after a terminator inside a handler would be reported
+// by neither language and published by both.
 func stepLists(steps []Step, visit func([]Step)) {
 	visit(steps)
 	for _, step := range steps {
@@ -682,9 +701,16 @@ func BlockRules(doc Definition) []Diagnostic {
 			if stops == -1 {
 				return
 			}
+			// The step that stops the list names the failure: one that ends the
+			// run on every path finishes the workflow, and any other — a return,
+			// or a fork mixing a return with an end — hands back a block.
+			code := CodeStepAfterReturn
+			if alwaysEnds(list[stops:stops+1], runTerminators) {
+				code = CodeStepAfterEnd
+			}
 			for _, step := range list[stops+1:] {
 				out = append(out, raise(
-					CodeStepAfterReturn,
+					code,
 					Diagnostic{StepID: step.ID, BlockID: board.ID},
 					nil,
 				))
