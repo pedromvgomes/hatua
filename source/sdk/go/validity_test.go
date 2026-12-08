@@ -58,7 +58,7 @@ func TestEveryCoreVerbValidatesWithNoHostManifests(t *testing.T) {
 }
 
 func TestExpressionRulesReadTheCoreOutputsWithNoHostManifests(t *testing.T) {
-	if found := ExpressionRules(everyCoreVerb(), nil, nil); len(found) != 0 {
+	if found := ExpressionRules(everyCoreVerb(), nil, nil, nil); len(found) != 0 {
 		t.Fatalf("expected no diagnostics, got %+v", found)
 	}
 }
@@ -101,7 +101,7 @@ func TestAHostsCoreManifestWinsOverTheSDKs(t *testing.T) {
 	if found := ValidateDefinition(doc, []Manifest{host}); len(found.All) != 0 {
 		t.Fatalf("expected the Host's core.for_each to be the one read, got %+v", found.All)
 	}
-	if found := ExpressionRules(doc, []Manifest{host}, nil); len(found) != 0 {
+	if found := ExpressionRules(doc, []Manifest{host}, nil, nil); len(found) != 0 {
 		t.Fatalf("expected the Host's core.for_each to scope `entry`, got %+v", found)
 	}
 }
@@ -230,4 +230,134 @@ func TestAManualInputWithABadTypeIsReportedOnce(t *testing.T) {
 	if len(found) != 1 || found[0].Code != CodeTriggerInputTypeInvalid || found[0].TriggerID != "by_hand" {
 		t.Fatalf("expected only the input's own diagnostic, got %+v", found)
 	}
+}
+
+// crmScore is a Host function: a text and a number in, a number out.
+var crmScore = expressions.FunctionSpec{
+	Namespace: "crm", Name: "score", Summary: "Scores a customer.",
+	Params: []expressions.ParamSpec{
+		{Name: "email", Type: expressions.TypeText},
+		{Name: "weight", Type: expressions.TypeNumber},
+	},
+	Returns: expressions.TypeNumber,
+}
+
+// mapsOneEntry is a core.map whose one entry is the Template given, held to the
+// type given.
+func mapsOneEntry(value, valueType string) Definition {
+	return Definition{
+		ID: "wf", Name: "Host functions", Version: 1, Status: StatusDraft,
+		Steps: []Step{
+			{ID: "shape", Use: MappingVerb, With: map[string]any{"entries": []any{
+				map[string]any{"key": "out", "value": value, "type": valueType},
+			}}},
+		},
+	}
+}
+
+func onlyCode(t *testing.T, found []Diagnostic, code expressions.Code) Diagnostic {
+	t.Helper()
+	if len(found) != 1 || found[0].Code != DefinitionCode(code) {
+		t.Fatalf("expected one %s, got %+v", code, found)
+	}
+	return found[0]
+}
+
+func TestAHostFunctionCallChecksCleanAgainstItsDeclaration(t *testing.T) {
+	doc := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "number")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{crmScore}})
+	if len(found.All) != 0 {
+		t.Fatalf("expected no diagnostics, got %+v", found.All)
+	}
+}
+
+func TestAHostFunctionCallIsHeldToItsArity(t *testing.T) {
+	doc := mapsOneEntry(`{{ crm.score("a@b.c") }}`, "number")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{crmScore}}).All
+	got := onlyCode(t, found, expressions.CodeExprArityMismatch)
+	if got.StepID != "shape" || got.Blocks != BlocksPublish {
+		t.Fatalf("expected the arity mismatch on shape, blocking publish, got %+v", got)
+	}
+}
+
+func TestAHostFunctionCallIsHeldToItsArgumentTypes(t *testing.T) {
+	doc := mapsOneEntry(`{{ crm.score("a@b.c", true) }}`, "number")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{crmScore}}).All
+	onlyCode(t, found, expressions.CodeExprArgumentType)
+}
+
+func TestAHostFunctionsReturnTypeIsHeldToTheSlotItFeeds(t *testing.T) {
+	doc := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "boolean")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{crmScore}}).All
+	onlyCode(t, found, expressions.CodeExprTypeMismatch)
+}
+
+func TestAHostFunctionsQualifiedNameIsDerivedFromNamespaceAndName(t *testing.T) {
+	spec := crmScore
+	spec.Qualified = "crm.elsewhere"
+	doc := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "number")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{spec}})
+	if len(found.All) != 0 {
+		t.Fatalf("expected crm.score to resolve by namespace and name, got %+v", found.All)
+	}
+}
+
+func TestACallToAnUndeclaredFunctionIsReportedBesideHostFunctions(t *testing.T) {
+	doc := mapsOneEntry(`{{ crm.rank("a@b.c") }}`, "number")
+	found := ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{crmScore}}).All
+	got := onlyCode(t, found, expressions.CodeExprUnknownFunction)
+	if got.StepID != "shape" || got.Blocks != BlocksPublish {
+		t.Fatalf("expected the undeclared call reported on shape, got %+v", got)
+	}
+}
+
+func TestWithNoHostFunctionsOnlyCoreFunctionsAreCallable(t *testing.T) {
+	core := mapsOneEntry(`{{ text.upper("a") }}`, "text")
+	if found := ValidateDefinition(core, nil, Inputs{}); len(found.All) != 0 {
+		t.Fatalf("expected a core call to check clean, got %+v", found.All)
+	}
+	host := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "number")
+	// With no Host function in `crm`, the namespace itself names nothing.
+	withNone := ValidateDefinition(host, nil).All
+	if got := onlyCode(t, withNone, expressions.CodeExprUnknownReference); got.StepID != "shape" {
+		t.Fatalf("expected an undeclared Host call reported on shape, got %+v", got)
+	}
+	withEmpty := ExpressionRules(host, nil, nil, []expressions.FunctionSpec{})
+	if len(withEmpty) != 1 || withEmpty[0].Code != withNone[0].Code {
+		t.Fatalf("expected an empty declaration list to read as none, got %+v", withEmpty)
+	}
+}
+
+// A collision is reported once, under All only: it belongs to no step, trigger,
+// block or connection.
+func assertOneCollision(t *testing.T, found Validity, name string) {
+	t.Helper()
+	got := onlyCode(t, found.All, expressions.CodeExprFunctionCollision)
+	message := expressions.NewDiagnostic(expressions.CodeExprFunctionCollision, 0,
+		map[string]string{"name": name}).Message
+	if got.Message != message || got.Blocks != BlocksPublish ||
+		got.StepID != "" || got.TriggerID != "" || got.BlockID != "" || got.ConnectionID != "" {
+		t.Fatalf("expected a subjectless collision on %s, got %+v", name, got)
+	}
+	if len(found.ByStep)+len(found.ByTrigger)+len(found.ByBlock)+len(found.ByConnection) != 0 {
+		t.Fatalf("expected the collision filed under All only, got %+v", found)
+	}
+}
+
+func TestAHostFunctionNamedLikeACoreFunctionIsACollision(t *testing.T) {
+	upper := expressions.FunctionSpec{
+		Namespace: "text", Name: "upper",
+		Params:  []expressions.ParamSpec{{Name: "n", Type: expressions.TypeNumber}},
+		Returns: expressions.TypeNumber,
+	}
+	doc := mapsOneEntry(`{{ text.upper("a") }}`, "text")
+	assertOneCollision(t, ValidateDefinition(doc, nil, Inputs{Functions: []expressions.FunctionSpec{upper}}), "text.upper")
+}
+
+func TestTwoHostFunctionsWithOneNameAreACollision(t *testing.T) {
+	again := crmScore
+	again.Returns = expressions.TypeText
+	doc := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "number")
+	assertOneCollision(t, ValidateDefinition(doc, nil,
+		Inputs{Functions: []expressions.FunctionSpec{crmScore, again}}), "crm.score")
 }
