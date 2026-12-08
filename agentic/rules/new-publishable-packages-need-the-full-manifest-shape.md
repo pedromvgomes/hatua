@@ -9,8 +9,14 @@ and each of the following is load-bearing, not boilerplate:
 - `"publishConfig": { "access": "public" }` — a scoped package (`@hatua/*`) defaults to
   restricted; without this it fails to publish.
 - `"repository"` naming this repository and the package's `directory` — `npm publish
-  --provenance` fails with `ENEEDREPO` without it, and provenance is how trusted
-  publishing in `.github/workflows/release.yml` proves where a package came from.
+  --provenance` fails with `ENEEDREPO` without it, and provenance is how the ship stage
+  (`.github/workflows/toleo-ship.yml`, whose `npm` job publishes with `--provenance`) proves where a
+  package came from.
+
+A package is released only if `.toleo.yaml` lists it. A new publishable package is added there with
+a `tag_prefix` of `npm/<name>`, and with `bump_on` naming each of its direct `@hatua/*`
+dependencies, so a release of a dependency releases it too. A package not listed is never
+released.
 
 ## Applies to
 

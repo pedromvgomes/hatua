@@ -1,5 +1,8 @@
 # A release is the merge of its notes
 
+**Status: superseded** by [ADR-0036](0036-the-npm-packages-are-released-by-toleo.md), which releases
+the npm packages with toleo.
+
 A version is released when a pull request that adds `docs/release-notes/vX.Y.Z.md` merges to
 `main`. `.github/workflows/release.yml` runs on every push to `main`, finds the version whose notes
 exist and whose tag does not, and releases it from that merge commit: it tags the commit `vX.Y.Z`,

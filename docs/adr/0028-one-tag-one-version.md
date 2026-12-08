@@ -1,5 +1,8 @@
 # One tag sets one version
 
+**Status: superseded** by [ADR-0036](0036-the-npm-packages-are-released-by-toleo.md), which versions
+the packages independently and keeps their dependents released with them by a declared cascade.
+
 Eight packages go to npm — `@hatua/document`, `@hatua/expressions`, `@hatua/layout`,
 `@hatua/model`, `@hatua/react`, `@hatua/schema`, `@hatua/services` and `@hatua/sdk`. A single tag
 sets the same version across all of them, and only **`@hatua/react`** and
