@@ -213,7 +213,33 @@ export const MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
     [
       { kind: 'component', use: 'core.fork', name: 'Branch', fields: [], outputs: [] },
       { kind: 'component', use: 'core.try', name: 'Try', fields: [], outputs: [] },
-      { kind: 'component', use: 'core.end', name: 'End', fields: [], outputs: [] },
+      {
+        kind: 'component',
+        use: 'core.end',
+        name: 'End',
+        fields: [{ k: 'outcome', label: 'Outcome', kind: 'map' }],
+        outputs: [],
+      },
+      {
+        kind: 'component',
+        use: 'core.fail',
+        name: 'Fail',
+        fields: [
+          { k: 'message', label: 'Message', kind: 'text', req: true },
+          { k: 'outcome', label: 'Details', kind: 'map' },
+        ],
+        outputs: [],
+      },
+      {
+        kind: 'component',
+        use: 'core.stop',
+        name: 'Stop',
+        fields: [
+          { k: 'message', label: 'Message', kind: 'text', req: true },
+          { k: 'outcome', label: 'Details', kind: 'map' },
+        ],
+        outputs: [],
+      },
       { kind: 'component', use: 'core.return', name: 'Return', fields: [], outputs: [] },
       {
         kind: 'component',

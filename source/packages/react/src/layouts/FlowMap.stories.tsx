@@ -96,6 +96,54 @@ blocks:
         with: { url: "{{ steps.put.location }}" }
 `
 
+const OUTCOMES = `id: wf_outcomes
+name: "Ways to finish"
+version: 1
+status: draft
+triggers:
+  - id: nightly
+    use: core.schedule
+    name: "Every night"
+    with: { cron: "0 2 * * *" }
+steps:
+  - id: s1
+    use: component.email.fetch
+    name: "Fetch mail"
+  - id: s2
+    use: core.try
+    name: "Check the mailbox"
+    with: {}
+    steps:
+      - id: s3
+        use: core.fail
+        name: "Mailbox is empty"
+        with: { message: "Nothing to process" }
+    handler:
+      - id: s4
+        use: component.email.send
+        name: "Tell the owner"
+  - id: s6
+    use: core.fork
+    name: "Worth going on?"
+    with: { mode: condition }
+    branches:
+      - label: Broken
+        when: "{{ steps.s1.count < 0 }}"
+        steps:
+          - id: s7
+            use: core.stop
+            name: "Give up"
+            with: { message: "The count made no sense" }
+      - label: Otherwise
+        steps: []
+  - id: s5
+    use: core.end
+    name: "Done"
+    with:
+      outcome:
+        - { key: fetched, value: "{{ steps.s1.count }}", type: number }
+`
+
 const EMPTY = `id: wf_empty
 name: "Nothing yet"
 version: 1
@@ -209,6 +257,13 @@ export const BlockBoard: Story = {
   parameters: wired(serving(DEEP)),
   args: { defaultBoardId: 'archive_entry' },
 }
+
+/**
+ * The three terminators on one Board: a `core.fail` inside a `core.try`'s body,
+ * where the fallback catches it, a `core.stop` closing one Branch of a Fork, which
+ * nothing catches, and a closing `core.end` carrying an outcome through its `map` field.
+ */
+export const Outcomes: Story = { parameters: wired(serving(OUTCOMES)) }
 
 /** A workflow a user has started and not filled in: the root node and nothing under it. */
 export const NoSteps: Story = { parameters: wired(serving(EMPTY)) }
