@@ -3538,8 +3538,14 @@ func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(
 			rec := &recorder{}
 			runs := 0
 			var caught map[string]any
+			var nested error
 			handlers := standardHandlers(rec)
-			handlers["crm.lookup"] = nestedRunLookup(t, verb, &runs)
+			lookup := nestedRunLookup(t, verb, &runs)
+			handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+				out, err := lookup(ctx, f)
+				nested = err
+				return out, err
+			}
 			handlers["data.shape"] = func(_ context.Context, f map[string]any) (map[string]any, error) {
 				caught = f
 				return map[string]any{}, nil
@@ -3559,7 +3565,7 @@ func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(
         with: { entries: "{{steps.guard.error.payload}}" }
       - id: what
         use: mail.send
-        with: { to: "{{steps.guard.error.type}}" }
+        with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}" }
   - { id: after, use: mail.send, with: { to: done } }`))
 
 			result, err := engine.Run(context.Background(), def, startInput())
@@ -3572,8 +3578,15 @@ func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(
 			if got := caught["entries"]; !reflect.DeepEqual(got, map[string]any{}) {
 				t.Fatalf("error.payload = %#v, want an empty object, not the nested run's outcome", got)
 			}
-			if got := sentTo(rec); !slices.Equal(got, []string{ErrorTypeError, "done"}) {
-				t.Fatalf("sent to %v, want the handler to read type error, then the Step after the try", got)
+			if nested == nil {
+				t.Fatal("the nested run returned no error")
+			}
+			// error.step is the Step whose Handler returned the nested run's
+			// error, and error.message that error's whole text, never the
+			// nested run's Step or its message.
+			handled := ErrorTypeError + "|lookup|" + nested.Error()
+			if got := sentTo(rec); !slices.Equal(got, []string{handled, "done"}) {
+				t.Fatalf("sent to %q, want the handler to read %q, then the Step after the try", got, handled)
 			}
 		})
 	}

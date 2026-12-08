@@ -734,9 +734,12 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 }
 
 // failureOf is the `error` a try's handler reads for err: the cause's text,
-// its type, the id of the innermost Step that failed, and its payload. An
-// error carrying no *StepError names no Step, and its message is its whole
-// text.
+// its type, the id of the innermost Step of this run's own chain that failed,
+// and its payload. An error carrying no *StepError names no Step, and its
+// message is its whole text. Another run's `core.fail` or `core.stop` a
+// Handler returned names the Step that called the Handler and that Step's
+// whole error text, never the other run's Step or message (see
+// innermostStepError).
 //
 // The payload is the `outcome` entries of the `core.fail` that owner, the
 // run the try is in, raised as err, and an empty object for any other failure
@@ -749,7 +752,7 @@ func failureOf(err error, owner *runOwner) map[string]any {
 		payload = copyMap(entries)
 	}
 	failure := map[string]any{"message": err.Error(), "type": errorType(err, owner), "step": "", "payload": payload}
-	if stepErr := innermostStepError(err); stepErr != nil {
+	if stepErr := innermostStepError(err, owner); stepErr != nil {
 		failure["step"] = stepErr.StepID
 		if stepErr.Err != nil {
 			failure["message"] = stepErr.Err.Error()
@@ -758,18 +761,41 @@ func failureOf(err error, owner *runOwner) map[string]any {
 	return failure
 }
 
-// innermostStepError is the deepest *StepError in err's chain, or nil when
-// there is none.
-func innermostStepError(err error) *StepError {
+// innermostStepError is the deepest *StepError in err's chain that owner's
+// run can name, or nil when there is none. It does not descend into a
+// *StepError whose chain holds a `core.fail` or `core.stop` another run
+// raised: that Step and its message belong to the run a Handler started, so
+// the deepest one owner can name is the Step whose Handler returned it.
+// Without the check, a try's handler reads the other run's Step id as
+// `error.step`. Any other failure a nested run returns is descended into, so
+// its innermost Step is named.
+func innermostStepError(err error, owner *runOwner) *StepError {
 	var found *StepError
 	for {
 		var stepErr *StepError
 		if !errors.As(err, &stepErr) {
 			return found
 		}
+		if found != nil && raisedByAnotherRun(stepErr, owner) {
+			return found
+		}
 		found = stepErr
 		err = stepErr.Err
 	}
+}
+
+// raisedByAnotherRun reports whether err's chain holds a `core.fail` or
+// `core.stop` that a run other than owner's raised.
+func raisedByAnotherRun(err error, owner *runOwner) bool {
+	return inChain(err, func(e error) bool {
+		switch outcome := e.(type) {
+		case *failError:
+			return outcome.owner != owner
+		case *stopError:
+			return outcome.owner != owner
+		}
+		return false
+	})
 }
 
 // condition resolves a boolean Slot against scope. A Template that does not
