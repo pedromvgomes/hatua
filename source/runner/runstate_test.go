@@ -408,6 +408,7 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		"a fork's Branch":        func(p *persister, path Path) { p.forked(path, 0) },
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
 		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, path, 1) },
+		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, path, 1) },
 		"a try's handling":       func(p *persister, path Path) { p.handling(path, map[string]any{"message": "x"}) },
 		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
 	} {
@@ -425,6 +426,19 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 				t.Errorf("index = %v, want %v", got, want)
 			}
 		})
+	}
+}
+
+func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *testing.T) {
+	paths := []Path{"rep", "rep#1.a", "rep#1.inner#0.x", "rep#1.call.block/y", "next"}
+	p := indexedPersister(paths)
+	if err := p.untilHeld(context.Background(), "rep", 2); err != nil {
+		t.Fatalf("untilHeld: %v", err)
+	}
+	kept := []Path{"next", "rep"}
+	checkHeld(t, p.state, kept, kept)
+	if got, want := p.state.Loops["rep"], (LoopState{Next: 2, Done: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("repeat's loop state = %#v, want %#v", got, want)
 	}
 }
 
