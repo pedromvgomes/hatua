@@ -2,9 +2,10 @@ import {
   type ConnectionTypes,
   type Diagnostic,
   indexManifests,
+  toFunctionSpecs,
   validateDefinition,
 } from '@hatua/model'
-import { contextKeysIn, manifestsIn } from '@hatua/schema'
+import { contextKeysIn, functionsIn, manifestsIn } from '@hatua/schema'
 import type { ConnectionStore } from './connections'
 import { type EditingStore, PublishBlocked } from './editing'
 import type { ManifestStore } from './manifests'
@@ -399,6 +400,9 @@ export function createValidationStore(
         // `run.*` is on every Board, and a checker that was not given the keys
         // would report every one of them as naming nothing.
         context: contextKeysIn(catalogue.manifests),
+        // The Host's Function Manifests, so a call to one is held to its
+        // declared arity and types instead of reported as an unknown function.
+        functions: toFunctionSpecs(functionsIn(catalogue.manifests)),
         // Absent while the port is loading, has failed, or was never wired. The
         // two codes that need a type are then unreported, and every other
         // family still runs.
