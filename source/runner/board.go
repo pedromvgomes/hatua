@@ -445,17 +445,24 @@ func (b *boardRun) chooseBranch(scope *Scope, step hatua.Step) (int, error) {
 //
 // Each pass is one iteration in the record, indexed from 0, holding its
 // body's own values. A pass after which `until` does not hold commits the
-// number of passes run, which the ceiling is held against.
+// number of passes run, which the ceiling is held against; the pass after
+// which it holds commits that it held, before the repeat completes.
 //
 // A repeat the Run State holds progress for at path continues at the pass it
 // stored, still counting the passes before it against the ceiling; one that
-// has already run the ceiling's passes fails at once.
+// has already run the ceiling's passes fails at once. One whose `until` the
+// Run State holds as having held completes at once, running no pass and
+// evaluating nothing: `until` may call an impure function, which need not
+// hold a second time.
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	ceiling := b.engine.repeatCeiling
 	progress, _ := b.persist.loopAt(path)
 	// Resume refuses a Next below 0 before the walk; the floor keeps any that
 	// reaches here from numbering a pass below 0.
 	ran := max(progress.Next, 0)
+	if progress.Done {
+		return flowNext, b.complete(ctx, step, path, nil)
+	}
 	if ran >= ceiling {
 		return flowNext, &RepeatCeilingError{StepID: step.ID, Board: b.board, Ceiling: ceiling}
 	}
@@ -471,6 +478,9 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 			return flowNext, b.fail(step, err)
 		}
 		if done {
+			if err := b.persist.untilHeld(ctx, path, pass); err != nil {
+				return flowNext, b.fail(step, err)
+			}
 			break
 		}
 		if err := b.persist.passed(ctx, path, pass); err != nil {
