@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -267,6 +268,10 @@ type Engine struct {
 	// host merged with the core functions, the registry every Scope calls.
 	host      expressions.Registry
 	functions expressions.Registry
+	// hostSpecs are the declarations of host's functions, handed to the
+	// validator so a Template calling one names something in scope. The core
+	// declarations are not among them; the validator adds those itself.
+	hostSpecs []expressions.FunctionSpec
 	context   []hatua.ContextKey
 	// repeatCeiling is the most body passes per entry into a `core.repeat`.
 	repeatCeiling int
@@ -333,6 +338,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		return nil, err
 	}
 	e.functions = functions
+	for _, name := range slices.Sorted(maps.Keys(e.host)) {
+		e.hostSpecs = append(e.hostSpecs, e.host[name].Spec)
+	}
 	return e, nil
 }
 
@@ -696,7 +704,7 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 // It returns the Handler for every Host verb on those Boards, looked up once,
 // so the run executes exactly the Handlers it checked.
 func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
-	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context})
+	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context, Functions: e.hostSpecs})
 	if len(validity.All) > 0 {
 		return nil, &InvalidDefinitionError{Diagnostics: validity.All}
 	}

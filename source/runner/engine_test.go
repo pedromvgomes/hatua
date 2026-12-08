@@ -793,12 +793,9 @@ steps:
 	}
 }
 
-// The SDK's validator checks a Step's Templates against the core functions
-// alone, since no manifest kind declares a Host function, so a Step field
-// calling one names nothing in scope and is refused before the run starts. A
-// variable's value is not checked, which is why a Host function is reachable
-// from there.
-func TestEngineRefusesAHostFunctionCalledFromAStepField(t *testing.T) {
+// A Host function's declaration is handed to the validator, so a Step field
+// calling it is in scope and the run reaches the Handler.
+func TestEngineCallsAHostFunctionFromAStepField(t *testing.T) {
 	var got map[string]any
 	engine := greetEngine(t, &got)
 	def := loadDefinition(t, `
@@ -816,28 +813,17 @@ steps:
       label: "{{ crm.greet(triggers.start.name) }}"
 `)
 
-	_, err := engine.Run(context.Background(), def, startInput())
-	var invalid *InvalidDefinitionError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("err = %v, want *InvalidDefinitionError", err)
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-	found := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
-		return d.Code == hatua.DefinitionCode(expressions.CodeExprUnknownReference) &&
-			d.StepID == "shape" && d.FieldKey == "label"
-	})
-	if !found {
-		t.Fatalf("diagnostics = %+v, want EXPR_UNKNOWN_REFERENCE on shape.label", invalid.Diagnostics)
-	}
-	if got != nil {
-		t.Fatalf("data.shape ran with %#v, want no Handler called", got)
+	if got["label"] != "Hello, Ada" {
+		t.Fatalf("label = %#v, want %q", got["label"], "Hello, Ada")
 	}
 }
 
-// A repeat's `until` is checked as a Step field is, so no Host function is
-// reachable from it: every call it can make is a core function, which reads
-// only the Scope, and so it holds the same way when a resumed run evaluates it
-// again over the committed state.
-func TestEngineRefusesAHostFunctionCalledFromARepeatsUntil(t *testing.T) {
+// A repeat's `until` is checked against the Host's declarations as a Step
+// field is, so a Host function is callable from it.
+func TestEngineCallsAHostFunctionFromARepeatsUntil(t *testing.T) {
 	var got map[string]any
 	engine := greetEngine(t, &got)
 	def := loadDefinition(t, `
@@ -859,20 +845,11 @@ steps:
           label: Ada
 `)
 
-	_, err := engine.Run(context.Background(), def, startInput())
-	var invalid *InvalidDefinitionError
-	if !errors.As(err, &invalid) {
-		t.Fatalf("err = %v, want *InvalidDefinitionError", err)
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
 	}
-	found := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
-		return d.Code == hatua.DefinitionCode(expressions.CodeExprUnknownReference) &&
-			d.StepID == "loop" && d.FieldKey == "until"
-	})
-	if !found {
-		t.Fatalf("diagnostics = %+v, want EXPR_UNKNOWN_REFERENCE on loop.until", invalid.Diagnostics)
-	}
-	if got != nil {
-		t.Fatalf("data.shape ran with %#v, want no Handler called", got)
+	if got["label"] != "Ada" {
+		t.Fatalf("label = %#v, want %q", got["label"], "Ada")
 	}
 }
 
