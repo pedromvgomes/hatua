@@ -71,6 +71,9 @@ type record struct {
 	trigger  string
 	payload  map[string]any
 	status   hatua.RunStatus
+	// outcome is the entries of the `core.end` that stopped the run, set as
+	// the record ends.
+	outcome  map[string]any
 	started  time.Time
 	finished time.Time
 	root     *frame
@@ -311,10 +314,11 @@ func (r *record) endPass(err error) {
 	r.changed()
 }
 
-// end closes the record: the run's status, when it finished, and every Step
-// still pending skipped.
-func (r *record) end(status Status) {
+// end closes the record: the run's status, its outcome, when it finished, and
+// every Step still pending skipped.
+func (r *record) end(status Status, outcome map[string]any) {
 	r.finished = r.clock()
+	r.outcome = copyMap(outcome)
 	r.status = hatua.RunFailed
 	if status == StatusSucceeded {
 		r.status = hatua.RunSucceeded
@@ -352,6 +356,7 @@ func (r *record) execution() hatua.Execution {
 		Trigger:   &hatua.TriggerFired{ID: r.trigger, Payload: copyMap(r.payload)},
 		StartedAt: stamp(r.started),
 		Steps:     r.root.runs(),
+		Outcome:   copyMap(r.outcome),
 	}
 	if r.status != hatua.RunRunning {
 		x.FinishedAt = stamp(r.finished)

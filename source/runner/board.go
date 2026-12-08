@@ -18,7 +18,8 @@ type flow int
 const (
 	// flowNext continues with the next Step.
 	flowNext flow = iota
-	// flowEnd stops the run: a `core.end` was reached, however deeply nested.
+	// flowEnd stops the run as succeeded: a `core.end` was reached, however
+	// deeply nested, and its outcome entered in the Run State.
 	flowEnd
 	// flowReturn ends the Block call it was reached in: a `core.return` was
 	// reached, however deeply nested on the Block's Board. It is not an error,
@@ -102,11 +103,9 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // its error. The journal is told the same, at path.
 //
 // A Step whose success the Run State holds at path does not run: it is
-// replayed instead. A `core.end` and a `core.return` always run: neither
-// reaches outside the run, and a replay would hand back flowNext where one
-// stops the run or the call.
+// replayed instead, unless alwaysRuns holds for it.
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	if output, done := b.persist.committedOutput(path); done && step.Use != EndVerb && step.Use != hatua.ReturnVerb {
+	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
@@ -118,6 +117,22 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	return next, err
 }
 
+// outcomeField is the `map` field of `core.end`, `core.fail` and `core.stop`
+// holding the entries the run ends with.
+const outcomeField = "outcome"
+
+// alwaysRuns is the verbs a re-walk runs again even where the Run State holds
+// their success: `core.end`, `core.fail`, `core.stop` and `core.return`. None
+// reaches outside the run, each evaluates what it carries from the variables
+// as restored, and a replay would hand back flowNext where each stops the run
+// or the call.
+var alwaysRuns = map[string]bool{
+	EndVerb:          true,
+	hatua.FailVerb:   true,
+	hatua.StopVerb:   true,
+	hatua.ReturnVerb: true,
+}
+
 // execute runs step, at path, by its verb.
 func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	if blockID, ok := hatua.BlockIDOf(step.Use); ok {
@@ -125,11 +140,7 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 	}
 	switch step.Use {
 	case EndVerb:
-		// The run's final commit carries the end; a re-walk that reaches it
-		// uncommitted only ends the run again.
-		b.persist.succeeded(step, path, nil)
-		b.traced(step, nil)
-		return flowEnd, nil
+		return b.end(scope, step, path)
 	case hatua.ReturnVerb:
 		return b.ret(scope, step, path)
 	case hatua.ForkVerb:
@@ -268,6 +279,27 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	}
 	scope.RecordOutput(step.ID, output)
 	return flowNext, b.complete(ctx, step, path, output)
+}
+
+// end runs a `core.end`: it resolves its `outcome` entries against scope, each
+// typed by the type it declares, enters them in the Run State as the run's
+// outcome, and stops the run. It is traced with no output: nothing after it
+// runs to read one. The run's final commit carries the end; a re-walk that
+// reaches it uncommitted resolves the outcome again and ends the run again.
+//
+// An entry that does not resolve fails the end with a *StepError whose Err is
+// a *TemplateError naming `outcome.<key>`, and the run fails.
+func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
+	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+	if err != nil {
+		return flowNext, b.fail(step, err)
+	}
+	b.record.input(step, fields)
+	outcome, _ := fields[outcomeField].(map[string]any)
+	b.persist.outcome(outcome)
+	b.persist.succeeded(step, path, nil)
+	b.traced(step, nil)
+	return flowEnd, nil
 }
 
 // ret runs a `core.return`: it binds the Block's declared outputs from its

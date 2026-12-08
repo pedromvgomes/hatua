@@ -1094,3 +1094,131 @@ func TestResumeRunsALoopFromItsFirstPassWhenStoredProgressIsZero(t *testing.T) {
 		})
 	}
 }
+
+// outcomeDefinition ends the run with an outcome read from a variable, a Step
+// output and a value a Step inside a loop wrote, so a resumed run reaches the
+// same outcome only when it restores each.
+const outcomeDefinition = `
+id: wf_outcome
+name: Outcome
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: trail, t: text, value: "" }
+  - { key: items, t: list, value: [a, b] }
+steps:
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - id: each
+    use: core.for_each
+    with: { list: "{{var.items}}" }
+    steps:
+      - id: item
+        use: mail.send
+        with: { to: "{{steps.each.item}}" }
+      - id: tally
+        use: core.set_var
+        with: { key: trail, value: "{{var.trail}}|{{steps.item.sent}}" }
+  - id: notify
+    use: mail.send
+    with: { to: "{{steps.lookup.customer}}" }
+  - id: done
+    use: core.end
+    with:
+      outcome:
+        - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+        - { key: trail, value: "{{var.trail}}", type: text }
+        - { key: sent, value: "{{steps.notify.sent}}", type: text }
+`
+
+func TestResumeEndsWithTheOutcomeOfAnUninterruptedRun(t *testing.T) {
+	def := loadDefinition(t, outcomeDefinition)
+	want, _ := reference(t, def)
+	wantOutcome := map[string]any{"customer": "cust-Ada", "trail": "|to a|to b", "sent": "to cust-Ada"}
+	if want.Status != StatusSucceeded || !reflect.DeepEqual(want.Outcome, wantOutcome) {
+		t.Fatalf("reference run = %s with outcome %#v, want succeeded with %#v", want.Status, want.Outcome, wantOutcome)
+	}
+
+	for _, stopAt := range []Path{"lookup", "each#1.item", "notify"} {
+		t.Run(string(stopAt), func(t *testing.T) {
+			h := newResumeHarness(stopAt)
+			engine, store := interrupt(t, h, def)
+			if state := loadStored(t, store, "run_1"); state.Outcome != nil {
+				t.Fatalf("interrupted run stored outcome %#v, want none", state.Outcome)
+			}
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil || result.Status != StatusSucceeded || !result.Ended {
+				t.Fatalf("Resume = %s, ended %t, %v; want succeeded at the end", result.Status, result.Ended, err)
+			}
+			if !reflect.DeepEqual(result.Outcome, want.Outcome) {
+				t.Errorf("resumed outcome = %#v, want the uninterrupted run's %#v", result.Outcome, want.Outcome)
+			}
+			if !reflect.DeepEqual(result.Execution.Outcome, want.Outcome) {
+				t.Errorf("resumed record outcome = %#v, want %#v", result.Execution.Outcome, want.Outcome)
+			}
+			state := loadStored(t, store, "run_1")
+			if state.Status != StatusSucceeded || !reflect.DeepEqual(state.Outcome, want.Outcome) {
+				t.Errorf("stored run state = %q with outcome %#v, want succeeded with %#v", state.Status, state.Outcome, want.Outcome)
+			}
+		})
+	}
+}
+
+func TestAFinishedRunStoresItsOutcomeAndIsNotResumed(t *testing.T) {
+	def := loadDefinition(t, outcomeDefinition)
+	h := newResumeHarness("")
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, h.handlers(), store)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	state := loadStored(t, store, "run_1")
+	if state.Status != StatusSucceeded || !reflect.DeepEqual(state.Outcome, result.Outcome) || state.Outcome == nil {
+		t.Fatalf("stored run state = %q with outcome %#v, want succeeded with %#v", state.Status, state.Outcome, result.Outcome)
+	}
+	if _, err := engine.Resume(context.Background(), def, "run_1"); !errors.Is(err, ErrRunFinished) {
+		t.Fatalf("Resume = %v, want ErrRunFinished", err)
+	}
+}
+
+func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
+	engine := newEngine(t, standardHandlers(&recorder{}))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: done
+    use: core.end
+    with:
+      outcome:
+        - { key: from, value: "{{var.root}}", type: text }`))
+	scope := newScope(engine.functions)
+	scope.SetVar("root", "restored")
+	persist := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist.state.Outputs = map[Path]map[string]any{"done": nil}
+	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+
+	next, err := run.steps(context.Background(), scope, def.Steps)
+	if err != nil || next != flowEnd {
+		t.Fatalf("steps = %v, %v; want the end run again, stopping the run", next, err)
+	}
+	if got, want := persist.endedWith(), map[string]any{"from": "restored"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("outcome = %#v, want %#v resolved from the restored variables", got, want)
+	}
+}
+
+func TestTheTerminatorsAndReturnAlwaysRunOnAReWalk(t *testing.T) {
+	for _, verb := range []string{EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.ReturnVerb} {
+		if !alwaysRuns[verb] {
+			t.Errorf("%s is replayed from the Run State, want it run again", verb)
+		}
+	}
+	for _, verb := range []string{hatua.MappingVerb, hatua.SetVarVerb, "mail.send", "block.greet"} {
+		if alwaysRuns[verb] {
+			t.Errorf("%s is run again, want it replayed from the Run State", verb)
+		}
+	}
+}

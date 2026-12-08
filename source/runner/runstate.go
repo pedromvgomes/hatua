@@ -95,6 +95,10 @@ type RunState struct {
 	// Status is empty while the run is unfinished, and how it finished once
 	// it has. A finished run is never resumed.
 	Status Status `json:"status,omitempty"`
+	// Outcome is the entries of the `core.end` that finished the run, keyed by
+	// their keys. It is empty while the run is unfinished, and for a run that
+	// ended by running out of Steps or at a `core.end` declaring no entries.
+	Outcome map[string]any `json:"outcome,omitempty"`
 
 	// Trigger and Payload are the Trigger that fired and what it delivered.
 	Trigger string         `json:"trigger"`
@@ -194,6 +198,7 @@ type JournalEntry struct {
 // clone is a deep copy of s, sharing no map or slice with it.
 func (s RunState) clone() RunState {
 	out := s
+	out.Outcome = copyMap(s.Outcome)
 	out.Payload = copyMap(s.Payload)
 	out.Run = copyMap(s.Run)
 	out.Vars = copyMap(s.Vars)
@@ -771,6 +776,27 @@ func (p *persister) enterFrame(path Path, block string, params map[string]any, v
 	// The Frame holds no snapshot of vars yet, whatever vars has taken.
 	delete(p.snapped, vars)
 	p.track(path)
+}
+
+// outcome enters entries, what the `core.end` stopping the run resolved, as
+// the run's outcome, for the final commit; none when entries is empty.
+func (p *persister) outcome(entries map[string]any) {
+	if p == nil {
+		return
+	}
+	p.state.Outcome = nil
+	if len(entries) > 0 {
+		p.state.Outcome = copyMap(normalizeMap(entries))
+	}
+}
+
+// endedWith is the outcome the run's `core.end` entered, nil when it entered
+// none.
+func (p *persister) endedWith() map[string]any {
+	if p == nil {
+		return nil
+	}
+	return copyMap(p.state.Outcome)
 }
 
 // finish ends the run's persistence with its final commit, flushing the

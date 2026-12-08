@@ -188,6 +188,72 @@ func TestRecordIsBuiltWithoutARecorder(t *testing.T) {
 	}
 }
 
+func TestRecordCarriesTheOutcomeOfTheCoreEndThatStoppedTheRun(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
+	def := loadDefinition(t, strings.Replace(endEarlyDefinition, `
+          - id: stop
+            use: core.end`, `
+          - id: stop
+            use: core.end
+            with:
+              outcome:
+                - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+                - { key: found, value: "{{true}}", type: boolean }`, 1))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := map[string]any{"customer": "cust-Ada", "found": true}
+	final := seen.got[len(seen.got)-1]
+	if !reflect.DeepEqual(final.Outcome, want) || !reflect.DeepEqual(result.Execution.Outcome, want) {
+		t.Fatalf("record outcome = %#v, returned %#v; want %#v", final.Outcome, result.Execution.Outcome, want)
+	}
+	for i, x := range seen.got[:len(seen.got)-1] {
+		if x.Outcome != nil {
+			t.Fatalf("emission %d (%s) carries outcome %#v, want none before the run ends", i, x.Status, x.Outcome)
+		}
+	}
+	result.Execution.Outcome["customer"] = "changed"
+	if final.Outcome["customer"] != "cust-Ada" {
+		t.Fatalf("an emitted outcome changed with the returned one: %#v", final.Outcome)
+	}
+
+	text, err := yaml.Marshal(final)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	var read struct {
+		Outcome map[string]any `yaml:"outcome"`
+	}
+	if err := yaml.Unmarshal(text, &read); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if !reflect.DeepEqual(read.Outcome, want) {
+		t.Fatalf("record writes outcome %#v, want %#v", read.Outcome, want)
+	}
+}
+
+func TestRecordCarriesNoOutcomeForACoreEndDeclaringNone(t *testing.T) {
+	engine := recordEngine(t, standardHandlers(&recorder{}))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, endEarlyDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Execution.Outcome != nil {
+		t.Fatalf("record outcome = %#v, want none", result.Execution.Outcome)
+	}
+	text, err := yaml.Marshal(result.Execution)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(text), "\noutcome:") {
+		t.Fatalf("record writes an outcome:\n%s", text)
+	}
+}
+
 func TestRecordRefusesARunWithoutARunID(t *testing.T) {
 	seen := &emissions{}
 	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))

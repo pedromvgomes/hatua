@@ -393,7 +393,9 @@ type RunInput struct {
 // `attempts`, waiting `backoff_ms` between them, and when the last attempt
 // fails runs its handler with the failure bound as `steps.<id>.error`; a
 // `core.set_var` writes a Board variable; a `core.map` records its entries as
-// its output; a `core.end`, at any depth and on any Board, stops the run.
+// its output; a `core.end`, at any depth and on any Board, resolves its
+// `outcome` entries, each typed by the type it declares, and stops the run as
+// succeeded with them as Result.Outcome.
 //
 // A Block call runs the Block's Steps in a Scope of their own: the call's
 // `with:` map resolved against the caller's Scope and typed by the Block's
@@ -428,7 +430,8 @@ type RunInput struct {
 // with in.Payload. Its `started_at`, `finished_at` and every `duration_ms`
 // read the clock WithClock gives, time.Now otherwise — never in.Now. Its
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
-// run that failed or was cancelled; a cancelled one names the code
+// run that failed or was cancelled. A run a `core.end` stopped carries that
+// Step's entries as its `outcome`. A cancelled run names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
 // it, with a message naming that Step and whether the run was cancelled or its
 // deadline passed, never the context's cause, which the returned error still
@@ -448,7 +451,8 @@ type RunInput struct {
 // loop's pass boundary, and the start of each attempt of a Host Step. Each
 // commit appends the journal entries of the Steps that ended since the last,
 // failures included, and deletes the Checkpoint of each Step it records
-// succeeding. The run's final commit marks a run that succeeded as finished.
+// succeeding. The run's final commit marks a run that succeeded as finished,
+// with the outcome of the `core.end` that stopped it, if one did.
 // A final commit that fails fails the run, whether it had succeeded, failed or
 // been cancelled, with an error matching ErrSessionLost that also wraps the
 // run's own error, if any: its end was never durably recorded.
@@ -567,7 +571,10 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		result.FailedStep = ceiling.StepID
 	}
 	result.Err = err
-	rec.end(result.Status)
+	if result.Status == StatusSucceeded && result.Ended {
+		result.Outcome = persist.endedWith()
+	}
+	rec.end(result.Status, result.Outcome)
 	result.Execution = rec.execution()
 	return result, err
 }

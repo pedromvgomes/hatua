@@ -7,7 +7,7 @@ type Status string
 
 const (
 	// StatusSucceeded is a run that ran out of Steps on the root Board, or
-	// stopped at a `core.end`.
+	// stopped at a `core.end`, which carries its outcome.
 	StatusSucceeded Status = "succeeded"
 	// StatusFailed is a run stopped by a Step whose fields or condition did
 	// not resolve, or whose Handler returned an error.
@@ -58,4 +58,9 @@ type Result struct {
 	// Ended reports that the run stopped at a `core.end` rather than by
 	// running out of Steps.
 	Ended bool
+	// Outcome is the entries of the `core.end` that stopped the run, keyed by
+	// their keys and each resolved against the type it declares, with every
+	// number a float64. It is nil when the run did not succeed, ran out of
+	// Steps, or stopped at a `core.end` declaring no entries.
+	Outcome map[string]any
 }

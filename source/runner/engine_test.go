@@ -254,6 +254,134 @@ steps:
 	}
 }
 
+func TestEngineCoreEndCarriesItsOutcomeIntoTheResult(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - id: done
+    use: core.end
+    with:
+      outcome:
+        - { key: customer, value: "{{steps.lookup.customer}}", type: text }
+        - { key: total, value: "{{1 + 2}}", type: number }
+        - { key: from, value: "{{var.root}}", type: text }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	want := map[string]any{"customer": "cust-Ada", "total": 3.0, "from": "workflow"}
+	if result.Status != StatusSucceeded || !result.Ended || !reflect.DeepEqual(result.Outcome, want) {
+		t.Fatalf("result = %s, ended %t, outcome %#v; want succeeded, ended, outcome %#v", result.Status, result.Ended, result.Outcome, want)
+	}
+	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+		t.Fatalf("handlers called = %v, want only crm.lookup", got)
+	}
+	if done := result.Steps[1]; done.ID != "done" || done.Output != nil {
+		t.Fatalf("end traced as %+v, want done with no output", done)
+	}
+	if input := stepRun(t, result.Execution.Steps, "done").ResolvedInput; !reflect.DeepEqual(input, map[string]any{"outcome": want}) {
+		t.Fatalf("end resolved_input = %#v, want the resolved outcome", input)
+	}
+}
+
+func TestEngineCoreEndWithoutAnOutcomeEndsWithNone(t *testing.T) {
+	for name, with := range map[string]string{
+		"no outcome field": ``,
+		"an outcome of none": `
+    with: { outcome: [] }`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := newEngine(t, standardHandlers(rec))
+			def := loadDefinition(t, blockDefinition(` []`, `
+  - id: done
+    use: core.end`+with))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if result.Status != StatusSucceeded || !result.Ended || result.Outcome != nil {
+				t.Fatalf("result = %s, ended %t, outcome %#v; want succeeded, ended, no outcome", result.Status, result.Ended, result.Outcome)
+			}
+			if result.Execution.Outcome != nil {
+				t.Fatalf("record outcome = %#v, want none", result.Execution.Outcome)
+			}
+		})
+	}
+}
+
+func TestEngineRunThatRunsOutOfStepsHasNoOutcome(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, flowDefinition)
+	def.Steps = def.Steps[:2]
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if result.Ended || result.Outcome != nil || result.Execution.Outcome != nil {
+		t.Fatalf("result ended %t with outcome %#v, record outcome %#v; want neither", result.Ended, result.Outcome, result.Execution.Outcome)
+	}
+}
+
+func TestEngineCoreEndInABlockCarriesItsOutcomeOutOfTheRun(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(`
+  - id: finish
+    name: Finish
+    params:
+      - { k: who, label: Who, t: text }
+    outputs: []
+    steps:
+      - id: done
+        use: core.end
+        with:
+          outcome:
+            - { key: who, value: "{{params.who}}", type: text }`, `
+  - id: call
+    use: block.finish
+    with: { who: "{{triggers.start.name}}" }
+  - { id: after, use: mail.send, with: { to: never } }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := map[string]any{"who": "Ada"}; !result.Ended || !reflect.DeepEqual(result.Outcome, want) || !reflect.DeepEqual(result.Execution.Outcome, want) {
+		t.Fatalf("ended %t, outcome %#v, record outcome %#v; want ended with %#v", result.Ended, result.Outcome, result.Execution.Outcome, want)
+	}
+	if len(sentTo(rec)) != 0 {
+		t.Fatalf("sent to %v, want nothing after the call", sentTo(rec))
+	}
+}
+
+func TestEngineCoreEndWhoseOutcomeDoesNotResolveFailsTheRun(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: done
+    use: core.end
+    with:
+      outcome:
+        - { key: n, value: "{{1 / 0}}", type: number }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	var templateErr *TemplateError
+	if result.Status != StatusFailed || result.FailedStep != "done" || !errors.As(err, &templateErr) || templateErr.Field != "outcome.n" {
+		t.Fatalf("result = %s at %q, %v; want failed at done with a *TemplateError at outcome.n", result.Status, result.FailedStep, err)
+	}
+	if result.Ended || result.Outcome != nil || result.Execution.Outcome != nil {
+		t.Fatalf("ended %t, outcome %#v, record outcome %#v; want none", result.Ended, result.Outcome, result.Execution.Outcome)
+	}
+}
+
 func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
