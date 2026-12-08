@@ -10,6 +10,8 @@
 #   make ci                  what a pull request is held to: ci-build, then ci-test
 #   make go-check            format, vet and test every Go module
 #   make go-check MODULE=source/runner COVERAGE=1
+#   make npm-check           build, test, pack and install-check every npm package
+#   make npm-check MODULE=source/packages/react RELEASE=1 TARBALL_DIR=/tmp/out
 #
 # GNU make 4.3 or newer: on macOS, `brew install make` provides `gmake`.
 
@@ -27,14 +29,20 @@ SHELL := bash
 .DEFAULT_GOAL := help
 
 # Inputs a caller sets on the command line or in the environment.
-#   MODULE          one Go module, by directory; every Go module when empty
+#   MODULE          one module of the kind the target takes, by directory: a Go module for the
+#                   go-* targets, an npm package for npm-check; every module of that kind when empty
 #   COVERAGE        non-empty: the tests write coverage reports
 #   COVERAGE_STAGE  a directory to gather the coverage reports into, for CI to upload
 #   INSTALL_FLAGS   extra flags for `pnpm install`
+#   RELEASE         non-empty: npm-check also refuses a packed manifest still at the unreleased 0.0.0
+#   TARBALL_DIR     a directory npm-check copies each checked package's own tarball into, under the
+#                   name `pnpm pack` gives it (hatua-react-0.2.0.tgz); nothing is kept when empty
 MODULE ?=
 COVERAGE ?=
 COVERAGE_STAGE ?=
 INSTALL_FLAGS ?=
+RELEASE ?=
+TARBALL_DIR ?=
 
 # Gathering coverage reports the tests did not just write would stage whatever an earlier run left
 # on disk, so a stage without COVERAGE is refused.
@@ -47,6 +55,12 @@ endif
 # The Go modules, each built from its own go.mod: toleo releases them as modules of their own.
 GO_MODULES := source/sdk/go source/runner
 go_selected := $(if $(MODULE),$(MODULE),$(GO_MODULES))
+
+# The npm packages, each released by toleo as a module of its own.
+NPM_MODULES := source/packages/schema source/packages/expressions source/packages/document \
+  source/packages/model source/packages/layout source/packages/services source/packages/react \
+  source/sdk/js
+npm_selected := $(if $(MODULE),$(MODULE),$(NPM_MODULES))
 
 # What `pnpm codegen` writes, relative to source/.
 GENERATED := packages/schema/src/generated packages/model/src/generated sdk/go/core.gen.go sdk/go/diagnostics.gen.go
@@ -62,7 +76,7 @@ ci: ci-build ci-test ## Everything a pull request is held to
 
 ci-build: lint codegen-check expression-lint typecheck build check-stylesheet storybook ## The build stage of CI
 
-ci-test: test-js go-check go-tidy go-siblings release-plan-test expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
+ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-siblings release-plan-test expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
 
 # ---- packages -----------------------------------------------------------------------------------
 
@@ -148,6 +162,87 @@ storybook: ## Build the Storybook
 apex-deploy: ## Deploy the apex Worker
 	cd source
 	pnpm --filter @hatua/apex run deploy
+
+# ---- npm packages -------------------------------------------------------------------------------
+
+.PHONY: npm-check
+
+# What a release of one package ships, checked as a consumer receives it. The package is built,
+# typechecked and tested together with the @hatua/* packages it depends on (turbo's `<name>...`),
+# then packed with them: `pnpm pack` rewrites each `workspace:*` to the exact version in the
+# sibling's manifest, so the tarballs are the published form, not the workspace's. The tests run
+# the same task test-js does, so in CI the two share turbo's cache rather than running twice.
+npm-check: $(addprefix npm-check/,$(npm_selected)) ## Build, test, pack and install-check the npm packages (MODULE=, RELEASE=, TARBALL_DIR=)
+
+# The install runs outside the workspace, from the tarballs alone, so a sibling pinned at a version
+# no tarball carries is fetched from the registry instead. The lockfile is what tells the two
+# apart: every @hatua/* package in it has to resolve to one of the tarballs, at any depth.
+npm-check/%:
+	if [ ! -f "$*/package.json" ]; then
+	  echo "::error::$* is not an npm package: it has no package.json" >&2
+	  exit 2
+	fi
+	name="$$(jq -r .name "$*/package.json")"
+	scratch="$$(mktemp -d)"
+	trap 'rm -rf "$$scratch"' EXIT
+	mkdir "$$scratch/own" "$$scratch/siblings" "$$scratch/consumer"
+	(
+	  cd source
+	  pnpm turbo run build typecheck $(if $(COVERAGE),test:coverage,test) --filter="$$name..."
+	  pnpm --filter "$$name" pack --pack-destination "$$scratch/own" > /dev/null
+	  pnpm --filter "$$name^..." pack --pack-destination "$$scratch/siblings" > /dev/null
+	)
+	own=("$$scratch"/own/*.tgz)
+	if [ "$${#own[@]}" -ne 1 ] || [ ! -f "$${own[0]}" ]; then
+	  echo "::error::packing $$name did not write exactly one tarball" >&2
+	  exit 1
+	fi
+	tarballs=("$${own[0]}")
+	shopt -s nullglob
+	tarballs+=("$$scratch"/siblings/*.tgz)
+	shopt -u nullglob
+	# 0.0.0 is the version every manifest carries between releases, and the registry holds it as a
+	# bootstrap, so a release that ships it, or pins a sibling at it, installs and is still wrong.
+	if [ -n "$(RELEASE)" ]; then
+	  unreleased=0
+	  for tarball in "$${tarballs[@]}"; do
+	    found="$$(tar -xOzf "$$tarball" package/package.json | jq -r '
+	      (select(.version == "0.0.0") | "\(.name) is versioned 0.0.0"),
+	      (.name as $$package
+	       | (.dependencies // {}) + (.peerDependencies // {}) + (.optionalDependencies // {})
+	       | to_entries[]
+	       | select((.key | startswith("@hatua/")) and (.value | test("^[~^=]?0\\.0\\.0$$")))
+	       | "\($$package) pins \(.key) at \(.value)")')"
+	    if [ -n "$$found" ]; then
+	      while IFS= read -r line; do echo "::error::$$line, the unreleased version" >&2; done <<< "$$found"
+	      unreleased=1
+	    fi
+	  done
+	  if [ "$$unreleased" -ne 0 ]; then
+	    echo "a release packs every @hatua/* package at the version its release stamps into the manifest" >&2
+	    exit 1
+	  fi
+	fi
+	# A dry run checks the tarball, not the registry: --force skips the registry's refusal of a
+	# version it already holds, which is 0.0.0 on every pull request, and a release whose publish
+	# succeeded and whose run did not finish is rebuilt the same way.
+	npm publish --dry-run --force "$${own[0]}"
+	cd "$$scratch/consumer"
+	echo '{"name":"consumer","private":true}' > package.json
+	npm install --ignore-scripts --no-audit --no-fund "$${tarballs[@]}"
+	stray="$$(jq -r '.packages | to_entries[]
+	  | select((.key | test("(^|/)node_modules/@hatua/")) and ((.value.resolved // "") | startswith("file:") | not))
+	  | "\(.key) from \(.value.resolved // "nowhere")"' package-lock.json)"
+	if [ -n "$$stray" ]; then
+	  echo "::error::installing $$name resolved @hatua/* packages from somewhere other than its tarballs:" >&2
+	  echo "$$stray" >&2
+	  exit 1
+	fi
+	if [ -n "$(TARBALL_DIR)" ]; then
+	  mkdir -p "$(abspath $(TARBALL_DIR))"
+	  cp "$${own[0]}" "$(abspath $(TARBALL_DIR))/"
+	fi
+	echo "$$name: $$(basename "$${own[0]}") packs, publishes (dry run) and installs from its tarballs"
 
 # ---- expression toolchain -----------------------------------------------------------------------
 
