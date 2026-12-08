@@ -1,6 +1,9 @@
 import {
   CORE_FUNCTIONS,
+  diagnostic,
   type FunctionDeclarations,
+  type FunctionSpec,
+  type ParamSpec,
   type ScopeEntry,
   type Slot,
   sourceReference,
@@ -722,15 +725,20 @@ export interface Validity {
  * The manifests are read with the core set behind them, as `validateDefinition`
  * reads them, so a `core.for_each`'s `item` and a `core.try`'s `error` are in
  * scope whether or not the caller declares those verbs.
+ *
+ * The functions are the Host's declarations, laid over Hatua's own; with none, a
+ * Template may call only Hatua's. A collision between them is reported here,
+ * once, beside the Templates checked against the declarations it leaves.
  */
 export function expressionRules(
   doc: WorkflowDefinition,
   manifests: ManifestIndex,
   context: readonly ContextKey[] = [],
-  functions: FunctionDeclarations = CORE_DECLARATIONS,
+  hostFunctions: readonly FunctionSpec[] = [],
 ): Diagnostic[] {
   manifests = withCoreManifests(manifests)
-  const out: Diagnostic[] = []
+  const { functions, collisions } = functionDeclarations(hostFunctions)
+  const out: Diagnostic[] = [...collisions]
   const catalogue = [...manifests.values()]
   // One memo for the whole document. A scope is positional, so every Step's
   // names each Step upstream of it — recomputing those per Step is what makes a
@@ -783,6 +791,34 @@ export function expressionRules(
 }
 
 /**
+ * What `validateDefinition` reads besides the document and its manifests.
+ *
+ * Each comes from the caller's environment rather than from the document, and
+ * each may legitimately be absent.
+ */
+export interface ValidationInputs {
+  /**
+   * The Run Context keys. Scope rather than a verb: `run.*` is on every Board,
+   * and a checker that was not given them would report every one as naming
+   * nothing.
+   */
+  context?: readonly ContextKey[]
+  /**
+   * What the Host says each established Connection is. Absent, the two
+   * connection codes that need a type go unreported; every other rule runs
+   * either way.
+   */
+  connections?: ConnectionTypes
+  /**
+   * The Host's own function declarations, checked beside Hatua's: a call to one
+   * gets arity and argument-type checking and its declared return type.
+   * Declarations only — validation never runs a function, so no implementation
+   * is asked for (ADR-0010).
+   */
+  functions?: readonly FunctionSpec[]
+}
+
+/**
  * Every rule family over every Board, filed by the subject each one names.
  *
  * Manifests are read with the schema's manifest for every core verb the caller
@@ -791,10 +827,12 @@ export function expressionRules(
  * Steps and Triggers; for a Host verb it holds no manifest for, the rules that
  * read a manifest report nothing rather than guessing.
  *
- * `connectionTypes` is the one input that is not the document or a manifest. A
- * Connection stores an opaque `ref` and nothing more (ADR-0007), so its type
- * comes from the Host, asynchronously, and may never come at all — a Host that
- * wires no `ConnectionSource` is correctly configured, not broken.
+ * `inputs` is everything that is not the document or a manifest. A Connection
+ * stores an opaque `ref` and nothing more (ADR-0007), so its type comes from the
+ * Host, asynchronously, and may never come at all — a Host that wires no
+ * `ConnectionSource` is correctly configured, not broken. The Run Context keys
+ * and the Host's functions are the same kind of input: the caller's to supply,
+ * and correct to leave out.
  *
  * **Absence narrows this pass; it never stops it.** Handed no types, the two
  * connection codes that need one go unreported and every other family runs
@@ -806,8 +844,7 @@ export function expressionRules(
 export function validateDefinition(
   doc: WorkflowDefinition,
   manifests: ManifestIndex,
-  context: readonly ContextKey[] = [],
-  connectionTypes?: ConnectionTypes,
+  inputs: ValidationInputs = {},
 ): Validity {
   manifests = withCoreManifests(manifests)
   const all = [
@@ -816,9 +853,9 @@ export function validateDefinition(
     ...malformedContainers(doc, manifests),
     ...blockRules(doc),
     ...malformedTriggerInputs(doc),
-    ...expressionRules(doc, manifests, context),
+    ...expressionRules(doc, manifests, inputs.context, inputs.functions),
     ...unresolvedConnections(doc),
-    ...mismatchedConnections(doc, manifests, connectionTypes),
+    ...mismatchedConnections(doc, manifests, inputs.connections),
   ]
 
   const byStep = new Map<string, Diagnostic[]>()
@@ -850,20 +887,90 @@ export function validateDefinition(
 }
 
 /**
- * Hatua's own functions, as declarations without implementations.
+ * Hatua's own functions, as declarations without implementations: the base
+ * `functionDeclarations` lays a Host's declarations over.
  *
- * The default a checker uses when the caller supplies none. Built from
- * `CORE_FUNCTIONS` rather than `coreFunctions()`, which pairs each declaration
- * with the code that runs it: a builder validating a document never calls one,
- * and reaching for the registry would put all thirty-four implementations in
- * every Host's bundle to answer questions about arity.
- *
- * A **Host's** functions are absent because there is nowhere to declare one —
- * `ManifestEntry` is a Component, a Trigger or a Run Context, and no manifest
- * kind carries a function signature. So no Host-declared call can reach here to
- * be reported unknown, and the parameter is what the port will thread through
- * when it exists.
+ * Built from `CORE_FUNCTIONS` rather than `coreFunctions()`, which pairs each
+ * declaration with the code that runs it: a builder validating a document never
+ * calls one, and reaching for the registry would put all thirty-four
+ * implementations in every Host's bundle to answer questions about arity.
  */
 const CORE_DECLARATIONS: FunctionDeclarations = new Map(
   CORE_FUNCTIONS.map((spec) => [spec.qualified, { spec }]),
 )
+
+/**
+ * Every function a Template may call: Hatua's, and the Host's laid over them.
+ *
+ * A Host spec is keyed by its `namespace` and `name`, and its `qualified` is
+ * derived from the two rather than read — a `qualified` that disagreed with them
+ * would check a call under one name and run it under another.
+ *
+ * A key declared twice, against a core function or between two Host specs, is a
+ * collision, reported rather than settled: either answer is a workflow that
+ * checks differently depending on which declaration came first, and neither is
+ * discoverable from the workflow itself. The first declaration stays the one
+ * calls are checked against, so a collision is one diagnostic and not one more
+ * at every call. It has no Step to sit on, so it carries no subject. The Go
+ * SDK's `functionDeclarations` is the same rule.
+ */
+function functionDeclarations(host: readonly FunctionSpec[]): {
+  functions: FunctionDeclarations
+  collisions: Diagnostic[]
+} {
+  if (host.length === 0) return { functions: CORE_DECLARATIONS, collisions: [] }
+  const functions = new Map(CORE_DECLARATIONS)
+  const collisions: Diagnostic[] = []
+  for (const declared of host) {
+    const spec: FunctionSpec = { ...declared, qualified: `${declared.namespace}.${declared.name}` }
+    if (functions.has(spec.qualified)) {
+      const found = diagnostic('EXPR_FUNCTION_COLLISION', 0, { name: spec.qualified })
+      collisions.push({ code: found.code, message: found.message, blocks: 'publish' })
+      continue
+    }
+    functions.set(spec.qualified, { spec })
+  }
+  return { functions, collisions }
+}
+
+/**
+ * One function as a Function Manifest declares it: its namespace beside it,
+ * and every field the manifest leaves optional still optional.
+ */
+export interface NamespacedFunction {
+  readonly namespace: string
+  readonly name: string
+  readonly summary?: string
+  readonly params?: readonly {
+    readonly name: string
+    readonly type: ParamSpec['type']
+    readonly description?: string
+    readonly optional?: boolean
+    readonly variadic?: boolean
+  }[]
+  readonly returns: FunctionSpec['returns']
+}
+
+/**
+ * Function Manifest declarations as the checker reads them.
+ *
+ * `qualified` is `namespace.name`; an absent summary or description is empty,
+ * an absent parameter list is no parameters, and a parameter that does not say
+ * it is optional or variadic is neither — which is what the manifest means by
+ * leaving them out.
+ */
+export const toFunctionSpecs = (functions: readonly NamespacedFunction[]): FunctionSpec[] =>
+  functions.map((fn) => ({
+    namespace: fn.namespace,
+    name: fn.name,
+    qualified: `${fn.namespace}.${fn.name}`,
+    summary: fn.summary ?? '',
+    params: (fn.params ?? []).map((param) => ({
+      name: param.name,
+      type: param.type,
+      description: param.description ?? '',
+      optional: param.optional ?? false,
+      variadic: param.variadic ?? false,
+    })),
+    returns: fn.returns,
+  }))

@@ -83,7 +83,9 @@ describe('conformance · definition rules', () => {
           const types = scenario.connections
             ? new Map(scenario.connections.map((one) => [one.ref, one.type]))
             : undefined
-          const found = validateDefinition(scenario.definition, manifests, [], types).all
+          const found = validateDefinition(scenario.definition, manifests, {
+            connections: types,
+          }).all
 
           // Codes first: when the sets differ, that is the readable failure.
           expect(found.map((one) => one.code).sort()).toEqual(

@@ -394,14 +394,16 @@ export function createValidationStore(
       // indexing it would file it under `undefined` and make every Step whose
       // verb is missing resolve to it.
       indexManifests(manifestsIn(catalogue.manifests)),
-      // The Run Context separately, because it is scope rather than a verb:
-      // `run.*` is on every Board, and a checker that was not given the keys
-      // would report every one of them as naming nothing.
-      contextKeysIn(catalogue.manifests),
-      // Absent while the port is loading, has failed, or was never wired. The
-      // two codes that need a type are then unreported, and every other family
-      // still runs.
-      types,
+      {
+        // The Run Context separately, because it is scope rather than a verb:
+        // `run.*` is on every Board, and a checker that was not given the keys
+        // would report every one of them as naming nothing.
+        context: contextKeysIn(catalogue.manifests),
+        // Absent while the port is loading, has failed, or was never wired. The
+        // two codes that need a type are then unreported, and every other
+        // family still runs.
+        connections: types,
+      },
     )
     return { ...validity, ready: true, connections: status }
   }
