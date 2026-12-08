@@ -87,11 +87,13 @@ the top down.
 
 ## The fixtures, and what is faked
 
-Every page serves `conformance/manifest/*.yaml` — the corpus both SDKs are held
-to, rather than a copy that could drift from it. `vite.config.ts` reads and
-validates it in Node, so a fixture that stops parsing fails the build, and so
-that `loadManifests()`'s YAML parser and zod never reach the browser. A real
-Host validates where it publishes and serves the result.
+Every page serves `conformance/manifest/*.yaml` — Component, Trigger, Function
+and Run Context manifests through the one `ManifestSource`, and the corpus both
+SDKs are held to, rather than a copy that could drift from it.
+`vite.config.ts` reads and validates it in Node, so a fixture that stops
+parsing fails the build, and so that `loadManifests()`'s YAML parser and zod
+never reach the browser. A real Host validates where it publishes and serves
+the result.
 
 Two things here are stand-ins, and both say so where they are written:
 

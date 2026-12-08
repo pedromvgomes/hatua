@@ -1277,9 +1277,13 @@ case; render it as an empty state, not a crash.
 list runs and cannot load one has a broken implementation rather than a reduced one, and pushing that
 into the type would make every reader ask twice for an answer no Host has a reason to give.
 
-Function Manifests have a format and no port. The first surface to read Host-declared Functions is
-the completion list, and that is when the port becomes justified — a port with no reader is a shape
-guessed at rather than one a screen forced.
+Function Manifests (`kind: function`, one namespace of functions each) are served through
+`ManifestSource` in the one catalogue (ADR-0012), and they have no port of their own. Validation is
+the first reader: `createValidationStore` passes the catalogue's function declarations to
+`validateDefinition` as `inputs.functions` (Go: `Inputs.Functions`), so a call to a Host function
+gets arity and argument-type checking. The completion list reads core functions only and is the
+remaining reader of Host-declared Functions; it reads them from the same catalogue, so a second port
+would add a store and a failure state for a payload the catalogue already carries.
 
 ---
 
@@ -1318,9 +1322,9 @@ Recorded here so the two documents cannot disagree quietly. ADR-0011 already lis
 
 ## Open
 
-- **Host-declared Functions** need a port. The completion list ships reading `CORE_FUNCTIONS` and
-  `CORE_NAMESPACES`; a Host's own namespaces have no route in yet, and that is the PR that justifies
-  the port's shape.
+- **Host-declared Functions in the completion list.** Validation reads them from `ManifestSource`;
+  the completion list reads `CORE_FUNCTIONS` and `CORE_NAMESPACES` only, so a Host's own namespaces
+  are not offered. No port is needed: the list reads the same catalogue validation does.
 - **`Ctrl`+`Space`** conflicts with input-source switching for multilingual macOS users. `Ctrl`+`.` is
   the fallback if it bites.
 - **`WorkflowStore.publish` carries no typed conflict.** ADR-0005 makes publish the one moment

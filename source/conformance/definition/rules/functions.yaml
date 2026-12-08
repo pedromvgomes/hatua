@@ -40,7 +40,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+              - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: number }
     expect: []
 
   - name: a Host call with too few arguments is an arity mismatch
@@ -62,7 +62,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.score(\"a@b.c\") }}", type: number }
+              - { key: out, value: '{{ crm.score("a@b.c") }}', type: number }
     expect:
       - { code: EXPR_ARITY_MISMATCH, blocks: publish, stepId: shape, fieldKey: entries.out }
 
@@ -85,7 +85,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.score(\"a@b.c\", true) }}", type: number }
+              - { key: out, value: '{{ crm.score("a@b.c", true) }}', type: number }
     expect:
       - { code: EXPR_ARGUMENT_TYPE, blocks: publish, stepId: shape, fieldKey: entries.out }
 
@@ -108,7 +108,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: boolean }
+              - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: boolean }
     expect:
       - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: shape, fieldKey: entries.out }
 
@@ -131,7 +131,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.rank(\"a@b.c\") }}", type: number }
+              - { key: out, value: '{{ crm.rank("a@b.c") }}', type: number }
     expect:
       - { code: EXPR_UNKNOWN_FUNCTION, blocks: publish, stepId: shape, fieldKey: entries.out }
 
@@ -157,7 +157,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ text.upper(\"a\") }}", type: text }
+              - { key: out, value: '{{ text.upper("a") }}', type: text }
     expect:
       - { code: EXPR_FUNCTION_COLLISION, blocks: publish }
 
@@ -189,7 +189,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: out, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+              - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: number }
     expect:
       - { code: EXPR_FUNCTION_COLLISION, blocks: publish }
 
@@ -208,7 +208,7 @@ scenarios:
           use: core.map
           with:
             entries:
-              - { key: core, value: "{{ text.upper(\"a\") }}", type: text }
-              - { key: host, value: "{{ crm.score(\"a@b.c\", 2) }}", type: number }
+              - { key: core, value: '{{ text.upper("a") }}', type: text }
+              - { key: host, value: '{{ crm.score("a@b.c", 2) }}', type: number }
     expect:
       - { code: EXPR_UNKNOWN_REFERENCE, blocks: publish, stepId: shape, fieldKey: entries.host }
