@@ -3617,6 +3617,95 @@ func TestEngineRecordsAnotherRunsUncaughtFailOrStopAsAnOrdinaryFailure(t *testin
 	}
 }
 
+func TestEngineCoreTryNamesItsOwnStepWhenAHandlerReturnsAStopRelayedThroughAnotherRun(t *testing.T) {
+	// The innermost run stops; the middle run's Handler returns that stop, an
+	// ordinary failure of the middle run's relay Step; and the outer run's
+	// Handler returns the middle run's error.
+	innermost := newEngine(t, standardHandlers(&recorder{}))
+	stopDef := loadDefinition(t, blockDefinition(` []`, `
+  - { id: halt, use: core.stop, with: { message: halted inside } }`))
+	middleHandlers := standardHandlers(&recorder{})
+	middleHandlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		_, err := innermost.Run(ctx, stopDef, startInput())
+		return nil, err
+	}
+	middle := newEngine(t, middleHandlers)
+	relayDef := loadDefinition(t, blockDefinition(` []`, `
+  - { id: relay, use: crm.lookup, with: { name: "{{triggers.start.name}}" } }`))
+
+	rec := &recorder{}
+	var nested error
+	handlers := standardHandlers(rec)
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		_, nested = middle.Run(ctx, relayDef, startInput())
+		return nil, nested
+	}
+	engine := newEngine(t, handlers)
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: what
+        use: mail.send
+        with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}" }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the try to handle the relayed stop", result.Status, err)
+	}
+	var relay *StepError
+	if !errors.As(nested, &relay) || relay.StepID != "relay" {
+		t.Fatalf("middle run's err = %v, want the stop inside its relay Step's error", nested)
+	}
+	// The relay Step belongs to the middle run, whose chain holds a stop this
+	// run did not raise: error.step is the Step whose Handler returned it, and
+	// error.message that Handler's whole error text.
+	handled := ErrorTypeError + "|lookup|" + nested.Error()
+	if got := sentTo(rec); !slices.Equal(got, []string{handled}) {
+		t.Fatalf("sent to %q, want the handler to read %q", got, handled)
+	}
+}
+
+func TestEngineCoreTryReadsAHostTypeJoinedPastAnotherRunsFail(t *testing.T) {
+	rec := &recorder{}
+	runs := 0
+	nestedLookup := nestedRunLookup(t, hatua.FailVerb, &runs)
+	handlers := standardHandlers(rec)
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		_, err := nestedLookup(ctx, f)
+		return nil, errors.Join(err, &typedTestError{kind: "timeout"})
+	}
+	engine := newEngine(t, handlers)
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: guard
+    use: core.try
+    steps:
+      - id: lookup
+        use: crm.lookup
+        with: { name: "{{triggers.start.name}}" }
+    handler:
+      - id: what
+        use: mail.send
+        with: { to: "{{steps.guard.error.type}}" }`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want the try to handle the Handler's error", result.Status, err)
+	}
+	if runs != 1 {
+		t.Fatalf("nested runs = %d, want one", runs)
+	}
+	// Another run's core.fail names no type of this run's, so the type is the
+	// next TypedError in the chain: the Host's own.
+	if got := sentTo(rec); !slices.Equal(got, []string{"timeout"}) {
+		t.Fatalf("sent to %q, want the handler to read the Host's type timeout", got)
+	}
+}
+
 func TestEngineOutcomeErrorWhoseMessageDoesNotResolveFailsTheRun(t *testing.T) {
 	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
 		t.Run(verb, func(t *testing.T) {
