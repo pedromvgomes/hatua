@@ -76,7 +76,7 @@ ci: ci-build ci-test ## Everything a pull request is held to
 
 ci-build: lint codegen-check expression-lint typecheck build check-stylesheet storybook ## The build stage of CI
 
-ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-siblings expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
+ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-siblings npm-ship expression-drift expression-test $(if $(COVERAGE_STAGE),coverage-collect) ## The test stage of CI
 
 # ---- packages -----------------------------------------------------------------------------------
 
@@ -165,7 +165,7 @@ apex-deploy: ## Deploy the apex Worker
 
 # ---- npm packages -------------------------------------------------------------------------------
 
-.PHONY: npm-check
+.PHONY: npm-check npm-ship
 
 # What a release of one package ships, checked as a consumer receives it. The package is built,
 # typechecked and tested together with the @hatua/* packages it depends on (turbo's `<name>...`),
@@ -243,6 +243,12 @@ npm-check/%:
 	  cp "$${own[0]}" "$(abspath $(TARBALL_DIR))/"
 	fi
 	echo "$$name: $$(basename "$${own[0]}") packs, publishes (dry run) and installs from its tarballs"
+
+# The checks a tarball is held to before toleo-ship.yml publishes it live inline in the workflow,
+# whose npm job checks out nothing, so the test reads the step out of the workflow and runs it
+# offline, against tarballs it builds and with gh, curl and npm stubbed.
+npm-ship: ## Test the npm ship job's publish step offline
+	.github/scripts/npm-ship/test/ship_test.sh
 
 # ---- expression toolchain -----------------------------------------------------------------------
 

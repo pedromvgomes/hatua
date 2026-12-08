@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Answers a registry probe with the status the fixture registry/NAME/VERSION names, NAME as the
+# step encodes it (@hatua%2Fdocument), and 404 when there is none. A fixture of several lines
+# answers one line a probe, and its last line every probe after. Any URL but the registry's is
+# refused. Every probe is appended to STUB_LOG.
+set -euo pipefail
+url="${*: -1}"
+echo "curl ${url}" >> "$STUB_LOG"
+
+registry="https://registry.npmjs.org/"
+if [[ "$url" != "$registry"* ]]; then
+  echo "curl stub: ${url} is not on the registry" >&2
+  exit 9
+fi
+
+fixture="${STUB_FIXTURES}/registry/${url#"$registry"}"
+status=404
+if [ -f "$fixture" ]; then
+  status="$(head -n 1 "$fixture")"
+  if [ "$(wc -l < "$fixture")" -gt 1 ]; then
+    tail -n +2 "$fixture" > "${fixture}.rest"
+    mv "${fixture}.rest" "$fixture"
+  fi
+fi
+printf '%s' "$status"

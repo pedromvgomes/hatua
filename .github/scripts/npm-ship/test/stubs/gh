@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+# Answers the `gh api` calls the publish step makes from the fixtures under STUB_FIXTURES, and
+# refuses any other call, so nothing reaches the network:
+#
+#   repos/$REPO/git/matching-refs/tags/TAG   refs/TAG, a JSON array of refs
+#   repos/$REPO/git/tags/SHA                 tags/SHA, a tag object
+#   repos/$REPO/git/trees/COMMIT?recursive=1 trees/COMMIT.json
+#   repos/$REPO/contents/PATH?ref=COMMIT     contents/COMMIT/PATH, the raw file
+#
+# A missing fixture answers as GitHub does, Not Found and a failing exit. `--jq` is applied to
+# the answer. Every call is appended to STUB_LOG.
+set -euo pipefail
+echo "gh $*" >> "$STUB_LOG"
+
+endpoint="" filter=""
+while (($# > 0)); do
+  case "$1" in
+    api) ;;
+    -H) shift ;;
+    --jq) filter="$2"; shift ;;
+    repos/*) endpoint="$1" ;;
+    *) echo "gh stub: unexpected argument $1" >&2; exit 9 ;;
+  esac
+  shift
+done
+
+if [[ "$endpoint" != "repos/${REPO}/"* ]]; then
+  echo "gh stub: ${endpoint} is not an endpoint of ${REPO}" >&2
+  exit 9
+fi
+endpoint="${endpoint#"repos/${REPO}/"}"
+
+case "$endpoint" in
+  git/matching-refs/tags/*) file="refs/${endpoint#git/matching-refs/tags/}" ;;
+  git/tags/*) file="tags/${endpoint#git/tags/}" ;;
+  git/trees/*'?recursive=1') file="${endpoint#git/trees/}"; file="trees/${file%%\?*}.json" ;;
+  contents/*'?ref='*) file="${endpoint#contents/}"; file="contents/${file##*\?ref=}/${file%%\?ref=*}" ;;
+  *) echo "gh stub: no fixture answers ${endpoint}" >&2; exit 9 ;;
+esac
+
+if [ ! -f "${STUB_FIXTURES}/${file}" ]; then
+  echo "gh: Not Found (HTTP 404)" >&2
+  exit 1
+fi
+if [ -n "$filter" ]; then
+  jq -r "$filter" "${STUB_FIXTURES}/${file}"
+else
+  cat "${STUB_FIXTURES}/${file}"
+fi

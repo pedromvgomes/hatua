@@ -432,6 +432,11 @@ jobs:
       # A pre-release version (v1.2.0-rc.1) goes out under the `next` dist-tag. npm moves `latest`
       # to whatever is published without one, so without it every Host installing an unpinned
       # @hatua/react would get the candidate.
+      #
+      # The checks in this step are tested offline by `make npm-ship`
+      # (.github/scripts/npm-ship/test/ship_test.sh), which reads this step's `run:` and `env:` out
+      # of this file and runs it against built tarballs with `gh`, `curl` and `npm` stubbed, so an
+      # edit to the step is exercised by that test, and a new `env:` key must be mirrored there.
       - name: Publish each version
         env:
           REPO: ${{ github.repository }}
