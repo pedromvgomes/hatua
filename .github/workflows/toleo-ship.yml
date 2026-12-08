@@ -418,7 +418,10 @@ jobs:
       # script, a dependency, a `bin`, a file npm acts on at install. So before it is published
       # its members are held to what `pnpm pack` puts in a tarball, and its manifest is checked
       # field by field against the one at the tagged commit, read from the API rather than a
-      # checkout, as `pnpm pack` transforms it. Any difference refuses the version.
+      # checkout, as `pnpm pack` transforms it. Any difference refuses the version. The checks
+      # read the tarball with GNU tar and npm reads it with node-tar, which do not parse a
+      # tarball identically, so the checks run on the tree GNU tar extracts and the tarball
+      # published is packed from that tree, never the artifact's own bytes.
       #
       # The tarball is given as an absolute path: npm reads a bare `name.tgz` as a git shorthand.
       # --provenance signs the tarball with this job's identity. --access public, because a scoped
@@ -455,7 +458,7 @@ jobs:
             gh api -H 'Accept: application/vnd.github.raw+json' "repos/${REPO}/contents/${1}?ref=${2}"
           }
 
-          # Refuses a tarball holding anything but what `pnpm pack` puts in one. Every
+          # Refuses a listing of anything but what `pnpm pack` puts in a tarball. Every
           # publishable manifest declares `files: ["dist"]`, so a tarball holds package.json, a
           # top-level README and LICENSE, which npm always includes, and dist/, and nothing else:
           # a root binding.gyp, which npm builds at install with no script declared, is shut out
@@ -464,23 +467,18 @@ jobs:
           # package/ (z/package.json) or a second package/package.json would replace the manifest
           # this step checks; every member is under package/ and every name is unique, compared
           # without case, since a case-insensitive file system collides those too. A name with
-          # an empty, `.` or `..` segment is refused, as is any member but a regular file or a
-          # directory: what a link points at is not what was checked. `tar -t` and `tar -tv`
-          # list the members in the same order, a line each, so the first character of each long
-          # line, the member's type, pairs with the name on the same line of the short listing.
-          check_members() {
-            local names types line name type key unexpected=() duplicated=()
+          # an empty, `.` or `..` segment is refused, as is any entry but a regular file or a
+          # directory: what a link points at is not what was checked.
+          # The listing is read from stdin, a NUL-terminated record an entry: its type, `d` for a
+          # directory and `-` for a regular file, a space, and its name, a directory's ending in
+          # `/`. The first argument names what is listed, for the error.
+          vet() {
+            local record name type key unexpected=() duplicated=()
             local -A seen=()
-            names="$(tar -tzf "$1")"
-            types="$(tar -tvzf "$1" | cut -c 1)"
-            if [ "$(wc -l <<< "$names")" -ne "$(wc -l <<< "$types")" ]; then
-              echo "::error::$(basename "$1") lists a different number of members by name and by type"
-              exit 1
-            fi
-            # A line is split by position, not by IFS, which would strip a name's leading space.
-            while IFS= read -r line; do
-              type="${line:0:1}"
-              name="${line:2}"
+            # A record is split by position, not by IFS, which would strip a name's leading space.
+            while IFS= read -r -d '' record; do
+              type="${record:0:1}"
+              name="${record:2}"
               key="${name%/}"
               key="${key,,}"
               if [ -n "${seen[$key]:-}" ]; then duplicated+=("$name"); fi
@@ -496,15 +494,39 @@ jobs:
                   ;;
                 *) unexpected+=("$name") ;;
               esac
-            done < <(paste -d ' ' <(printf '%s\n' "$types") <(printf '%s\n' "$names"))
+            done
             if [ "${#unexpected[@]}" -ne 0 ]; then
-              echo "::error::$(basename "$1") holds members pnpm does not pack: ${unexpected[*]}"
+              echo "::error::$1 holds members pnpm does not pack: ${unexpected[*]}"
               exit 1
             fi
             if [ "${#duplicated[@]}" -ne 0 ]; then
-              echo "::error::$(basename "$1") holds more than one member named ${duplicated[*]}"
+              echo "::error::$1 holds more than one member named ${duplicated[*]}"
               exit 1
             fi
+          }
+
+          # Vets a tarball's members as GNU tar lists them. `tar -t` and `tar -tv` list the
+          # members in the same order, a line each, so the first character of each long line,
+          # the member's type, pairs with the name on the same line of the short listing.
+          check_members() {
+            local names types
+            names="$(tar -tzf "$1")"
+            types="$(tar -tvzf "$1" | cut -c 1)"
+            if [ "$(wc -l <<< "$names")" -ne "$(wc -l <<< "$types")" ]; then
+              echo "::error::$(basename "$1") lists a different number of members by name and by type"
+              exit 1
+            fi
+            vet "$(basename "$1")" < <(paste -d ' ' <(printf '%s\n' "$types") <(printf '%s\n' "$names") | tr '\n' '\0')
+          }
+
+          # Vets the tree a tarball was extracted into, entry by entry as it lies on disk, named
+          # relative to it. An entry that is neither a directory nor a regular file is listed by
+          # find's letter for its type, which vet refuses. The listing is written to a file
+          # beside the tree, so a find that fails ends the step rather than vetting a part.
+          check_tree() {
+            find "$1" -mindepth 1 \( -type d -printf 'd %P/\0' \) -o \( -type f -printf '- %P\0' \) \
+              -o -printf '%y %P\0' > "${1}.list"
+            vet "$2" < "${1}.list"
           }
 
           # Prints the top-level fields in which the packed manifest is not the one `pnpm pack`
@@ -619,8 +641,28 @@ jobs:
                 ;;
             esac
 
+            # GNU tar, which the checks read with, and node-tar, which npm publishes with, do not
+            # parse a tarball identically: GNU tar ends the archive at a lone zero block, and
+            # node-tar reads on past it. So the tarball's members are vetted as GNU tar lists
+            # them, the tarball is extracted with GNU tar into an empty directory, that tree is
+            # vetted again as it lies on disk and its manifest is the one checked, and what is
+            # published is a tarball packed from the tree. A member only one parser sees can be
+            # left out of what is published, never added to it.
             check_members "$tarball"
-            manifest="$(tar -xOzf "$tarball" package/package.json)"
+            work="$(mktemp -d "${RUNNER_TEMP}/npm-verify.XXXXXX")"
+            if ! tar -xzf "$tarball" -C "$work" --no-same-owner --no-same-permissions --no-overwrite-dir; then
+              echo "::error::$(basename "$tarball") cannot be extracted"
+              exit 1
+            fi
+            # An entry whose mode shuts this job out could be neither listed nor packed. chmod -R
+            # follows no link it meets in the tree.
+            chmod -R u+rwX "$work"
+            check_tree "$work" "$(basename "$tarball")"
+            if [ ! -f "${work}/package/package.json" ]; then
+              echo "::error::$(basename "$tarball") holds no package/package.json"
+              exit 1
+            fi
+            manifest="$(cat "${work}/package/package.json")"
             packed_name="$(jq -r .name <<< "$manifest")"
             packed="$(jq -r .version <<< "$manifest")"
             if [[ "$packed_name" != "$name" || "$packed" != "$want" ]]; then
@@ -648,10 +690,25 @@ jobs:
               exit 1
             fi
 
+            # Packed as npm packs: regular files only, in name order, with no directory entries,
+            # owned by root, dated npm's fixed 1985-10-26 08:15 and readable by all, writable by
+            # the owner alone, with no setuid, setgid or sticky bit; gzip -n keeps a name and a
+            # time out of the gzip header. pax, because ustar cannot hold a name over 100 bytes
+            # that splits at no `/` into its 155-byte prefix and 100-byte name.
+            fresh="${RUNNER_TEMP}/npm-publish/$(basename "$tarball")"
+            mkdir -p "${fresh%/*}"
+            rm -f "$fresh"
+            (cd "$work" && find package -type f -print0 | LC_ALL=C sort -z) \
+              | tar -C "$work" --create --file=- --null --no-recursion --files-from=- \
+                  --format=pax --pax-option=delete=atime,delete=ctime \
+                  --owner=0 --group=0 --numeric-owner --mtime='1985-10-26 08:15:00Z' \
+                  --mode='a-st,u+rw,go-w,a+rX' \
+              | gzip -n > "$fresh"
+
             dist_tag=()
             if [[ "$want" == *-* ]]; then dist_tag=(--tag next); fi
 
-            if ! npm publish "$tarball" --provenance --access public --ignore-scripts "${dist_tag[@]}"; then
+            if ! npm publish "$fresh" --provenance --access public --ignore-scripts "${dist_tag[@]}"; then
               if [ "$(probe "$name" "$want")" == 200 ]; then
                 echo "${name}@${want} was published by another run"
               else
@@ -659,6 +716,7 @@ jobs:
                 exit 1
               fi
             fi
+            rm -rf "$work" "${work}.list"
           done 3< <(jq -r '.[] | [.tag, .path, .version, .commit] | @tsv' <<< "$entries")
 
   ship:
