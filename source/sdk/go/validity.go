@@ -98,6 +98,11 @@ type Inputs struct {
 	// Known field decides whether the two connection codes that need a type are
 	// reported at all; every other rule runs either way.
 	Connections ConnectionTypes
+	// Functions are the Host's own function declarations, checked beside
+	// Hatua's: a call to one gets arity and argument-type checking and its
+	// declared return type. Declarations only — validation never runs a
+	// function, so no implementation is asked for (ADR-0010).
+	Functions []expressions.FunctionSpec
 }
 
 // ValidateDefinition runs every rule over every Board.
@@ -129,7 +134,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, MalformedContainers(doc, manifests)...)
 	all = append(all, BlockRules(doc)...)
 	all = append(all, MalformedTriggerInputs(doc)...)
-	all = append(all, ExpressionRules(doc, manifests, in.Context)...)
+	all = append(all, ExpressionRules(doc, manifests, in.Context, in.Functions)...)
 	all = append(all, UnresolvedConnections(doc)...)
 	all = append(all, MismatchedConnections(doc, byUse, in.Connections)...)
 
@@ -783,22 +788,50 @@ func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix str
 // coreDeclarations is Hatua's own functions, as declarations without
 // implementations.
 //
-// The default a checker uses when the caller supplies none. Built from
-// CoreFunctionSpecs rather than CoreFunctions(), which pairs each declaration
-// with the code that runs it: checking reads a spec for arity and argument
-// types and never calls one, so a builder validating a document has no use for
-// the implementations.
-//
-// A HOST's functions are absent because there is nowhere to declare one — a
-// manifest is a component, a trigger or a run context, and no kind carries a
-// function signature. So no Host-declared call can reach here to be reported
-// unknown.
+// Built from CoreFunctionSpecs rather than CoreFunctions(), which pairs each
+// declaration with the code that runs it: checking reads a spec for arity and
+// argument types and never calls one, so a builder validating a document has no
+// use for the implementations. It is the base functionDeclarations lays a Host's
+// declarations over.
 func coreDeclarations() expressions.Registry {
 	registry := expressions.Registry{}
 	for _, spec := range expressions.CoreFunctionSpecs {
 		registry[spec.Qualified] = expressions.RegisteredFunction{Spec: spec}
 	}
 	return registry
+}
+
+// functionDeclarations is every function a Template may call: Hatua's, and the
+// Host's laid over them.
+//
+// A Host spec is keyed by its Namespace and Name, and its Qualified is derived
+// from the two rather than read — a Qualified that disagreed with them would
+// check a call under one name and run it under another.
+//
+// A key declared twice, against a core function or between two Host specs, is a
+// collision, reported rather than settled: either answer is a workflow that
+// checks differently depending on which declaration came first, and neither is
+// discoverable from the workflow itself. The first declaration stays the one
+// calls are checked against, so a collision is one diagnostic and not one more
+// at every call. It has no step to sit on, so it carries no subject.
+func functionDeclarations(host []expressions.FunctionSpec) (expressions.Registry, []Diagnostic) {
+	registry := coreDeclarations()
+	collisions := []Diagnostic{}
+	for _, spec := range host {
+		spec.Qualified = spec.Namespace + "." + spec.Name
+		if _, clash := registry[spec.Qualified]; clash {
+			found := expressions.NewDiagnostic(expressions.CodeExprFunctionCollision, 0,
+				map[string]string{"name": spec.Qualified})
+			collisions = append(collisions, Diagnostic{
+				Code:    DefinitionCode(found.Code),
+				Message: found.Message,
+				Blocks:  BlocksPublish,
+			})
+			continue
+		}
+		registry[spec.Qualified] = expressions.RegisteredFunction{Spec: spec}
+	}
+	return registry, collisions
 }
 
 // ExpressionRules checks every Template on every Board against the type its
@@ -821,12 +854,19 @@ func coreDeclarations() expressions.Registry {
 // The manifests are read with the SDK's core set behind them, as
 // ValidateDefinition reads them, so a core.for_each's `item` and a core.try's
 // `error` are in scope whether or not the caller declares those verbs.
-func ExpressionRules(doc Definition, manifests []Manifest, context []ContextKey) []Diagnostic {
+//
+// The functions are the Host's declarations, laid over Hatua's own; with none,
+// a Template may call only Hatua's.
+func ExpressionRules(
+	doc Definition,
+	manifests []Manifest,
+	context []ContextKey,
+	hostFunctions []expressions.FunctionSpec,
+) []Diagnostic {
 	manifests = withCoreManifests(manifests)
 	byUse := indexByUse(manifests)
-	functions := coreDeclarations()
+	functions, out := functionDeclarations(hostFunctions)
 
-	out := []Diagnostic{}
 	WalkDocument(doc, func(ref StepRef, step Step) {
 		var scope []expressions.ScopeEntry
 		built := false

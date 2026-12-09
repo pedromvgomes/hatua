@@ -15,8 +15,9 @@ const (
 	KindTrigger   ManifestKind = "trigger"
 	// KindContext marks a Run Context Manifest, which is a different file and a
 	// different struct — see RunContextManifest. It is named here because the
-	// flat array a Host serves carries all three kinds, and a reader deciding
-	// what it is holding needs every value the discriminant can take.
+	// flat array a Host serves carries all four kinds (component, trigger,
+	// context and function), and a reader deciding what it is holding needs
+	// every value the discriminant can take.
 	KindContext ManifestKind = "context"
 )
 

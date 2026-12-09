@@ -13,6 +13,7 @@ import (
 	"time"
 
 	hatua "hatua.dev/go"
+	"hatua.dev/go/expressions"
 )
 
 // spyStore is a MemoryStore whose Sessions record every Commit that succeeds,
@@ -1559,5 +1560,166 @@ func TestARunWithoutAStoreIteratesTheListItResolvedAndCallsABlockWithItsParams(t
 	// written from its params.
 	if want := []string{"cust-Ada", "ping 1", "ping 2", "ping 3", "a", "b", "inside", "cust-Ada!"}; !slices.Equal(sent, want) {
 		t.Errorf("mail.send called with %v, want %v", sent, want)
+	}
+}
+
+// completionRefusingStore is a Store whose Sessions refuse, while refusing is
+// set, every Commit whose Run State records an output at path: the run stops
+// as a worker crashing just before the Step there completes would.
+type completionRefusingStore struct {
+	Store
+	path      Path
+	refusing  atomic.Bool
+	refusedAt atomic.Int32
+}
+
+func (s *completionRefusingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &completionRefusingSession{Session: session, store: s}, nil
+}
+
+type completionRefusingSession struct {
+	Session
+	store *completionRefusingStore
+}
+
+func (s *completionRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	if _, completes := state.Outputs[s.store.path]; completes && s.store.refusing.Load() {
+		s.store.refusedAt.Add(1)
+		return errors.New("the backend is unreachable")
+	}
+	return s.Session.Commit(ctx, expected, state, entries)
+}
+
+// settledFunctions declares ops.settled, which holds on its first call and
+// never again, counting its calls into calls.
+func settledFunctions(t *testing.T, calls *atomic.Int32) expressions.Registry {
+	t.Helper()
+	host, err := expressions.HostFunctions(
+		[]expressions.FunctionSpec{{
+			Namespace: "ops",
+			Name:      "settled",
+			Qualified: "ops.settled",
+			Returns:   expressions.TypeBoolean,
+		}},
+		map[string]expressions.FunctionImpl{
+			"ops.settled": func([]expressions.Value, expressions.Context) expressions.Value {
+				return calls.Add(1) == 1
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("HostFunctions: %v", err)
+	}
+	return host
+}
+
+func TestAResumedRepeatWhoseUntilHeldCompletesWithoutAnotherPass(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_settle
+name: Settle
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: loop
+    use: core.repeat
+    until: "{{ ops.settled() }}"
+    steps:
+      - id: ping
+        use: mail.send
+        with: { to: ops }
+`)
+	spy, _ := newSpyStore()
+	store := &completionRefusingStore{Store: spy, path: "loop"}
+	store.refusing.Store(true)
+	h := newResumeHarness("")
+	var until atomic.Int32
+	engine, _ := storeEngine(t, h.handlers(), store, WithFunctions(settledFunctions(t, &until)))
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrSessionLost) || store.refusedAt.Load() != 1 {
+		t.Fatalf("Run = %v after %d refused commits, want a lost Session at loop's completion", err, store.refusedAt.Load())
+	}
+	if until.Load() != 1 {
+		t.Fatalf("until evaluated %d times before the stop, want 1", until.Load())
+	}
+
+	store.refusing.Store(false)
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if until.Load() != 1 {
+		t.Errorf("until evaluated %d times across the resume, want 1: the held outcome is read back", until.Load())
+	}
+	want := map[Path]int{"loop#0.ping": 1}
+	if !reflect.DeepEqual(h.calls, want) {
+		t.Errorf("handler calls by path = %v, want %v: no pass runs after until held", h.calls, want)
+	}
+}
+
+// untilRefusingStore is a Store whose Sessions refuse every Commit whose Run
+// State records the repeat at path as having held its until.
+type untilRefusingStore struct {
+	Store
+	path Path
+}
+
+func (s *untilRefusingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &untilRefusingSession{Session: session, store: s}, nil
+}
+
+type untilRefusingSession struct {
+	Session
+	store *untilRefusingStore
+}
+
+func (s *untilRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	if state.Loops[s.store.path].Done {
+		return errors.New("the backend is unreachable")
+	}
+	return s.Session.Commit(ctx, expected, state, entries)
+}
+
+func TestARefusedUntilHeldCommitFailsTheRepeatAsALostSession(t *testing.T) {
+	spy, _ := newSpyStore()
+	store := &untilRefusingStore{Store: spy, path: "loop"}
+	var until atomic.Int32
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithFunctions(settledFunctions(t, &until)))
+	def := loadDefinition(t, `
+id: wf_settle
+name: Settle
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+steps:
+  - id: loop
+    use: core.repeat
+    until: "{{ ops.settled() }}"
+    steps:
+      - id: ping
+        use: core.set_var
+        with: { key: count, value: 1 }
+vars:
+  - { key: count, t: number, value: 0 }
+`)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "loop" {
+		t.Fatalf("Run = %s at %q, %v; want failed at loop with a lost Session", result.Status, result.FailedStep, err)
+	}
+	if run := stepRun(t, result.Execution.Steps, "loop"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
+		t.Errorf("record of loop = %+v, want code %s", run.Error, ErrorCodeSessionLost)
 	}
 }

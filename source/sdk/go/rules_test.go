@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"gopkg.in/yaml.v3"
+
+	"hatua.dev/go/expressions"
 )
 
 // The definition rules, held against the corpus TypeScript runs.
@@ -35,6 +37,48 @@ type establishedConnection struct {
 	Type string `yaml:"type"`
 }
 
+// declaredParam is one parameter of a `functions:` entry. Description,
+// optional and variadic may each be left out, and read as their zero values.
+type declaredParam struct {
+	Name        string `yaml:"name"`
+	Type        string `yaml:"type"`
+	Description string `yaml:"description"`
+	Optional    bool   `yaml:"optional"`
+	Variadic    bool   `yaml:"variadic"`
+}
+
+// declaredFunction is one entry of a scenario's `functions:` — a Host function
+// declaration in the checker's shape. It states no qualified name: that is
+// derived from namespace and name, as every implementation derives it.
+type declaredFunction struct {
+	Namespace string          `yaml:"namespace"`
+	Name      string          `yaml:"name"`
+	Summary   string          `yaml:"summary"`
+	Params    []declaredParam `yaml:"params"`
+	Returns   string          `yaml:"returns"`
+}
+
+func (f declaredFunction) spec() expressions.FunctionSpec {
+	params := make([]expressions.ParamSpec, 0, len(f.Params))
+	for _, p := range f.Params {
+		params = append(params, expressions.ParamSpec{
+			Name:        p.Name,
+			Type:        expressions.ValueType(p.Type),
+			Description: p.Description,
+			Optional:    p.Optional,
+			Variadic:    p.Variadic,
+		})
+	}
+	return expressions.FunctionSpec{
+		Namespace: f.Namespace,
+		Name:      f.Name,
+		Qualified: f.Namespace + "." + f.Name,
+		Summary:   f.Summary,
+		Params:    params,
+		Returns:   expressions.ValueType(f.Returns),
+	}
+}
+
 type ruleScenario struct {
 	Name       string     `yaml:"name"`
 	Definition Definition `yaml:"definition"`
@@ -45,7 +89,10 @@ type ruleScenario struct {
 	// unreported; empty is a Host answering that it has established none, where a
 	// ref it does not hold genuinely no longer resolves.
 	Connections *[]establishedConnection `yaml:"connections"`
-	Expect      []ruleExpectation        `yaml:"expect"`
+	// Functions absent and empty read the same: a caller with no Host
+	// functions, where a Template may call only Hatua's.
+	Functions []declaredFunction `yaml:"functions"`
+	Expect    []ruleExpectation  `yaml:"expect"`
 }
 
 type ruleCorpus struct {
@@ -101,10 +148,15 @@ func TestDefinitionRules(t *testing.T) {
 						}
 					}
 
+					var functions []expressions.FunctionSpec
+					for _, declared := range scenario.Functions {
+						functions = append(functions, declared.spec())
+					}
+
 					found := ValidateDefinition(
 						scenario.Definition,
 						manifests,
-						Inputs{Connections: types},
+						Inputs{Connections: types, Functions: functions},
 					).All
 
 					got := make([]string, 0, len(found))

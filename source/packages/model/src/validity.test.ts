@@ -1,4 +1,4 @@
-import { validate } from '@hatua/expressions'
+import { diagnostic, type FunctionSpec, validate } from '@hatua/expressions'
 import { coreManifests, type Manifest, type WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { indexManifests } from './connections'
@@ -10,7 +10,10 @@ import {
   malformedContainers,
   malformedTriggerInputs,
   missingRequiredFields,
+  type NamespacedFunction,
+  toFunctionSpecs,
   unknownComponents,
+  type Validity,
   validateDefinition,
 } from './validity'
 
@@ -802,5 +805,177 @@ describe('a core.manual trigger’s inputs', () => {
     expect(
       validateDefinition(doc, new Map()).all.map(({ code, triggerId }) => ({ code, triggerId })),
     ).toEqual([{ code: 'TRIGGER_INPUT_TYPE_INVALID', triggerId: 'by_hand' }])
+  })
+})
+
+describe('a Host’s functions', () => {
+  /** A Host function: a text and a number in, a number out. */
+  const crmScore: FunctionSpec = {
+    namespace: 'crm',
+    name: 'score',
+    qualified: 'crm.score',
+    summary: 'Scores a customer.',
+    params: [
+      { name: 'email', type: 'text', description: '', optional: false, variadic: false },
+      { name: 'weight', type: 'number', description: '', optional: false, variadic: false },
+    ],
+    returns: 'number',
+  }
+
+  /** A `core.map` whose one entry is the Template given, held to the type given. */
+  const mapsOneEntry = (value: string, type: string): WorkflowDefinition =>
+    workflow([{ id: 'shape', use: 'core.map', with: { entries: [{ key: 'out', value, type }] } }])
+
+  const found = (doc: WorkflowDefinition, functions?: readonly FunctionSpec[]) =>
+    validateDefinition(doc, new Map(), functions ? { functions } : {}).all
+
+  const onlyCode = (all: readonly { code: string }[], code: string) => {
+    expect(all.map((one) => one.code)).toEqual([code])
+    return all[0]
+  }
+
+  it('check a call clean against its declaration', () => {
+    expect(found(mapsOneEntry('{{ crm.score("a@b.c", 2) }}', 'number'), [crmScore])).toEqual([])
+  })
+
+  it('hold a call to its arity', () => {
+    const all = found(mapsOneEntry('{{ crm.score("a@b.c") }}', 'number'), [crmScore])
+    expect(onlyCode(all, 'EXPR_ARITY_MISMATCH')).toMatchObject({
+      stepId: 'shape',
+      blocks: 'publish',
+    })
+  })
+
+  it('hold a call to its argument types', () => {
+    const all = found(mapsOneEntry('{{ crm.score("a@b.c", true) }}', 'number'), [crmScore])
+    onlyCode(all, 'EXPR_ARGUMENT_TYPE')
+  })
+
+  it('hold a call’s return type to the slot it feeds', () => {
+    const all = found(mapsOneEntry('{{ crm.score("a@b.c", 2) }}', 'boolean'), [crmScore])
+    onlyCode(all, 'EXPR_TYPE_MISMATCH')
+  })
+
+  it('resolve a call by namespace and name, whatever qualified name the caller supplies', () => {
+    const elsewhere = { ...crmScore, qualified: 'crm.elsewhere' }
+    expect(found(mapsOneEntry('{{ crm.score("a@b.c", 2) }}', 'number'), [elsewhere])).toEqual([])
+  })
+
+  it('leave a call to an undeclared function in a declared namespace reported', () => {
+    const all = found(mapsOneEntry('{{ crm.rank("a@b.c") }}', 'number'), [crmScore])
+    expect(onlyCode(all, 'EXPR_UNKNOWN_FUNCTION')).toMatchObject({
+      stepId: 'shape',
+      blocks: 'publish',
+    })
+  })
+
+  it('leave only the core functions callable when none are given', () => {
+    expect(found(mapsOneEntry('{{ text.upper("a") }}', 'text'))).toEqual([])
+    const host = mapsOneEntry('{{ crm.score("a@b.c", 2) }}', 'number')
+    // With no Host function in `crm`, the namespace itself names nothing.
+    const withNone = found(host)
+    expect(onlyCode(withNone, 'EXPR_UNKNOWN_REFERENCE')).toMatchObject({ stepId: 'shape' })
+    expect(found(host, [])).toEqual(withNone)
+  })
+
+  /** A collision belongs to no Step, Trigger, Block or Connection, so it is in `all` only. */
+  const expectOneCollision = (validity: Validity, name: string) => {
+    expect(validity.all).toEqual([
+      {
+        code: 'EXPR_FUNCTION_COLLISION',
+        message: diagnostic('EXPR_FUNCTION_COLLISION', 0, { name }).message,
+        blocks: 'publish',
+      },
+    ])
+    expect(
+      validity.byStep.size +
+        validity.byTrigger.size +
+        validity.byBlock.size +
+        validity.byConnection.size,
+    ).toBe(0)
+  }
+
+  it('report one named like a core function as a collision', () => {
+    const upper: FunctionSpec = {
+      ...crmScore,
+      namespace: 'text',
+      name: 'upper',
+      qualified: 'text.upper',
+      params: [{ name: 'n', type: 'number', description: '', optional: false, variadic: false }],
+    }
+    const doc = mapsOneEntry('{{ text.upper("a") }}', 'text')
+    expectOneCollision(validateDefinition(doc, new Map(), { functions: [upper] }), 'text.upper')
+  })
+
+  it('report two declared under one name as a collision', () => {
+    const again: FunctionSpec = { ...crmScore, returns: 'text' }
+    const doc = mapsOneEntry('{{ crm.score("a@b.c", 2) }}', 'number')
+    expectOneCollision(
+      validateDefinition(doc, new Map(), { functions: [crmScore, again] }),
+      'crm.score',
+    )
+  })
+})
+
+describe('toFunctionSpecs', () => {
+  it('qualifies each function by its namespace and fills what the manifest leaves out', () => {
+    expect(
+      toFunctionSpecs([
+        { namespace: 'crm', name: 'today', returns: 'datetime' },
+        {
+          namespace: 'crm',
+          name: 'score',
+          summary: 'Scores a customer.',
+          params: [
+            { name: 'email', type: 'text', description: 'Who to score.' },
+            { name: 'weights', type: 'number', optional: true, variadic: true },
+          ],
+          returns: 'number',
+        },
+      ]),
+    ).toEqual([
+      {
+        namespace: 'crm',
+        name: 'today',
+        qualified: 'crm.today',
+        summary: '',
+        params: [],
+        returns: 'datetime',
+      },
+      {
+        namespace: 'crm',
+        name: 'score',
+        qualified: 'crm.score',
+        summary: 'Scores a customer.',
+        params: [
+          {
+            name: 'email',
+            type: 'text',
+            description: 'Who to score.',
+            optional: false,
+            variadic: false,
+          },
+          { name: 'weights', type: 'number', description: '', optional: true, variadic: true },
+        ],
+        returns: 'number',
+      },
+    ])
+  })
+
+  it('reads params that are not a list as no parameters', () => {
+    const served = { namespace: 'crm', name: 'score', params: { email: 'text' }, returns: 'number' }
+    expect(toFunctionSpecs([served] as unknown as NamespacedFunction[])[0]?.params).toEqual([])
+  })
+
+  it('skips a parameter that is not an object', () => {
+    const served = {
+      namespace: 'crm',
+      name: 'score',
+      params: [null, 'email', { name: 'email', type: 'text' }],
+      returns: 'number',
+    }
+    expect(toFunctionSpecs([served] as unknown as NamespacedFunction[])[0]?.params).toEqual([
+      { name: 'email', type: 'text', description: '', optional: false, variadic: false },
+    ])
   })
 })

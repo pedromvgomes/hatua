@@ -90,13 +90,13 @@ export interface WorkflowStore {
  * whole catalogue, so paging would break search — and a manifest set is bounded
  * by design in a way run history is not.
  *
- * ## One port, three kinds
+ * ## One port, four kinds
  *
- * Component Manifests, Trigger Manifests and the Host's Run Context all arrive
- * here, in one flat array whose entries carry `kind`. They answer the same
- * question — *what has this Host declared?* — and a port of its own for Run
- * Context would buy a second store, a second loading state and a second failure
- * state for a payload that is a handful of typed keys.
+ * Component Manifests, Trigger Manifests, Function Manifests and the Host's
+ * Run Context all arrive here, in one flat array whose entries carry `kind`.
+ * They answer the same question — *what has this Host declared?* — and a port
+ * of its own for Run Context would buy a second store, a second loading state
+ * and a second failure state for a payload that is a handful of typed keys.
  *
  * ## Why widening the element type does not reopen the hazard below
  *

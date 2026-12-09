@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -191,7 +192,9 @@ type Option func(*Engine)
 
 // WithFunctions makes the Host's expression functions callable from every
 // Template the engine resolves, alongside Hatua's core functions. A Host
-// builds host with expressions.HostFunctions.
+// builds host with expressions.HostFunctions, which refuses a name declared
+// twice: a registry is a map, so a duplicate would otherwise collapse before the
+// engine could report it.
 func WithFunctions(host expressions.Registry) Option {
 	return func(e *Engine) { e.host = host }
 }
@@ -267,6 +270,10 @@ type Engine struct {
 	// host merged with the core functions, the registry every Scope calls.
 	host      expressions.Registry
 	functions expressions.Registry
+	// hostSpecs are the declarations of host's functions, handed to the
+	// validator so a Template calling one names something in scope. The core
+	// declarations are not among them; the validator adds those itself.
+	hostSpecs []expressions.FunctionSpec
 	context   []hatua.ContextKey
 	// repeatCeiling is the most body passes per entry into a `core.repeat`.
 	repeatCeiling int
@@ -333,6 +340,18 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		return nil, err
 	}
 	e.functions = functions
+	for _, name := range slices.Sorted(maps.Keys(e.host)) {
+		spec := e.host[name].Spec
+		// The validator addresses a Host function as Namespace.Name while the
+		// registry and the evaluator address it by Qualified. When they differ, a
+		// call passes the check under one name and fails at run time under the
+		// other, after earlier Steps have already run.
+		if want := spec.Namespace + "." + spec.Name; name != spec.Qualified || spec.Qualified != want {
+			return nil, fmt.Errorf("runner: host function %q is registered as %q but declares namespace and name %q",
+				name, spec.Qualified, want)
+		}
+		e.hostSpecs = append(e.hostSpecs, spec)
+	}
 	return e, nil
 }
 
@@ -723,7 +742,7 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 // It returns the Handler for every Host verb on those Boards, looked up once,
 // so the run executes exactly the Handlers it checked.
 func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
-	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context})
+	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context, Functions: e.hostSpecs})
 	if len(validity.All) > 0 {
 		return nil, &InvalidDefinitionError{Diagnostics: validity.All}
 	}

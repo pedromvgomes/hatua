@@ -276,6 +276,43 @@ describe('the answer', () => {
   })
 })
 
+describe('Host functions', () => {
+  const CRM_SCORE: Manifest = {
+    kind: 'function',
+    namespace: 'crm',
+    functions: [
+      {
+        name: 'score',
+        params: [{ name: 'email', type: 'text' }],
+        returns: 'number',
+      },
+    ],
+  } as unknown as Manifest
+
+  const calling = (expression: string) =>
+    `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: shape\n    use: core.map\n    with:\n      entries:\n        - key: out\n          value: '{{ ${expression} }}'\n          type: number\n`
+
+  it('validates a definition as before when the catalogue declares no function manifests', async () => {
+    const { validation } = await opened(VALID)
+    const state = validation.getSnapshot()
+
+    expect(state.ready).toBe(true)
+    expect(state.all).toHaveLength(0)
+  })
+
+  it('checks a call to a Host function clean when the catalogue declares it', async () => {
+    const { validation } = await opened(calling('crm.score("a@b.c")'), [...CATALOGUE, CRM_SCORE])
+
+    expect(validation.getSnapshot().all).toEqual([])
+  })
+
+  it('reports a call to a Host function with the wrong number of arguments', async () => {
+    const { validation } = await opened(calling('crm.score("a@b.c", 2)'), [...CATALOGUE, CRM_SCORE])
+
+    expect(validation.getSnapshot().all.map((d) => d.code)).toEqual(['EXPR_ARITY_MISMATCH'])
+  })
+})
+
 describe('referential stability', () => {
   /*
    * `useSyncExternalStore` re-renders forever if getSnapshot builds a fresh

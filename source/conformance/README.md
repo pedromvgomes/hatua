@@ -47,3 +47,35 @@ runner/*.yaml               behaviour cases for the Go runner alone: a definitio
 
 Invalid fixtures carry their expectation inline rather than in a sidecar file, so
 a fixture and its expected result cannot drift apart.
+
+## Rule scenario inputs
+
+A scenario under `definition/rules/` carries a `definition`, the `expect`ed
+diagnostics, and optionally `manifests` (a file-level `manifests:` is the
+default for every scenario that states none). Two more inputs stand for what the
+Host supplies rather than what the document stores. Only the two harnesses —
+`sdk/go/rules_test.go` and `packages/model/src/rules.conformance.test.ts` —
+read these files, so no schema describes them; this section does.
+
+- **`connections:`** — what the Host reports for each established connection, as
+  `{ ref, type }` pairs. Absent and empty are different scenarios: absent is a
+  checker that cannot describe a connection and leaves the two type-dependent
+  codes unreported; empty is a Host answering that it has established none.
+- **`functions:`** — the Host's own function declarations, as flat specs in the
+  checker's shape:
+
+  ```yaml
+  functions:
+    - namespace: crm
+      name: score
+      summary: Scores a customer.
+      params:
+        - { name: email, type: text }
+        - { name: weight, type: number, description: How much it counts. }
+      returns: number
+  ```
+
+  A spec states no qualified name: both harnesses derive it as
+  `namespace.name`. A parameter's `description`, `optional` and `variadic` may
+  be left out and read as empty and false. Absent and empty read the same — a
+  caller with no Host functions, where a Template may call only Hatua's.

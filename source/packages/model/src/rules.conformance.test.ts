@@ -1,6 +1,7 @@
 /** biome-ignore-all lint/correctness/noNodejsModules: a Node test reading fixtures from disk; nothing here ships to a browser. */
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import type { FunctionSpec, ValueType } from '@hatua/expressions'
 import type { Manifest, WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
@@ -40,6 +41,41 @@ interface Established {
   type: string
 }
 
+/**
+ * One entry of a scenario's `functions:` — a Host function declaration in the
+ * checker's shape. It states no `qualified`: that is derived from `namespace`
+ * and `name`, as every implementation derives it. A parameter may leave out
+ * `description`, `optional` and `variadic`.
+ */
+interface Declared {
+  namespace: string
+  name: string
+  summary?: string
+  params?: {
+    name: string
+    type: ValueType
+    description?: string
+    optional?: boolean
+    variadic?: boolean
+  }[]
+  returns: ValueType
+}
+
+const toSpec = (one: Declared): FunctionSpec => ({
+  namespace: one.namespace,
+  name: one.name,
+  qualified: `${one.namespace}.${one.name}`,
+  summary: one.summary ?? '',
+  params: (one.params ?? []).map((param) => ({
+    name: param.name,
+    type: param.type,
+    description: param.description ?? '',
+    optional: param.optional ?? false,
+    variadic: param.variadic ?? false,
+  })),
+  returns: one.returns,
+})
+
 interface Scenario {
   name: string
   definition: WorkflowDefinition
@@ -53,6 +89,11 @@ interface Scenario {
    * resolves.
    */
   connections?: Established[]
+  /**
+   * Absent and empty read the same: a caller with no Host functions, where a
+   * Template may call only Hatua's.
+   */
+  functions?: Declared[]
   expect: Expected[]
 }
 
@@ -83,7 +124,10 @@ describe('conformance · definition rules', () => {
           const types = scenario.connections
             ? new Map(scenario.connections.map((one) => [one.ref, one.type]))
             : undefined
-          const found = validateDefinition(scenario.definition, manifests, [], types).all
+          const found = validateDefinition(scenario.definition, manifests, {
+            connections: types,
+            functions: scenario.functions?.map(toSpec),
+          }).all
 
           // Codes first: when the sets differ, that is the readable failure.
           expect(found.map((one) => one.code).sort()).toEqual(

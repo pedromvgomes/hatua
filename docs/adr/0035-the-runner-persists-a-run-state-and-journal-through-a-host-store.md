@@ -30,8 +30,13 @@ re-applies recorded events. No cursor is stored, and re-walking committed steps 
 
 **Decisions are persisted, not recomputed**, because host functions may be impure: `Now`, the
 **Branch** a **Fork** took, the resolved `core.for_each` list and next index, the `core.repeat` pass
-count (the ceiling is not reset by a resume), and each `core.try`'s handling state with the error it
-caught, so a **Try** whose handler has started resumes in the handler and never re-runs its body.
+count (the ceiling is not reset by a resume) and whether its `until` held, and each `core.try`'s
+handling state with the error it caught, so a **Try** whose handler has started resumes in the
+handler and never re-runs its body. A `core.repeat` commits that its `until` held before it commits
+its own completion, so a resume between the two completes the loop without evaluating `until` again:
+a host function there may not hold a second time, and the pass it would add re-runs the body's side
+effects. Refusing host functions in `until` instead was rejected: it would make `until` the one
+expression in a definition that cannot call what every other expression can.
 
 **Commit points.** A leaf (a **Host** step, `core.set_var`, `core.map`) commits right after its
 output is recorded. A loop pass boundary commits its counter, and a container or **Block** call

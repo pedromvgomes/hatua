@@ -143,7 +143,9 @@ describe('with nobody able to describe a connection', () => {
 
 describe('validateDefinition files a connection diagnostic where it can be drawn', () => {
   it('puts a connection nothing established in byConnection, under its own id', () => {
-    const { byConnection, byStep } = validateDefinition(DOC, index, [], CONNECTION_TYPES)
+    const { byConnection, byStep } = validateDefinition(DOC, index, {
+      connections: CONNECTION_TYPES,
+    })
     expect([...byConnection.keys()]).toEqual(['notifier'])
     expect(byConnection.get('notifier')?.[0]?.code).toBe('CONNECTION_NOT_ESTABLISHED')
     // It names no Step, so no Step's bucket may hold it.
@@ -156,7 +158,9 @@ describe('validateDefinition files a connection diagnostic where it can be drawn
     const bad = structuredClone(DOC)
     bad.steps[1]!.branches![0]!.steps![1]!.with = { connection: 'brain' }
 
-    const { byStep, byConnection } = validateDefinition(bad, index, [], CONNECTION_TYPES)
+    const { byStep, byConnection } = validateDefinition(bad, index, {
+      connections: CONNECTION_TYPES,
+    })
     const filed = [...byStep.values()].flat().map((d) => d.code)
     expect(filed).toContain('CONNECTION_TYPE_MISMATCH')
     expect(byConnection.has('brain')).toBe(false)

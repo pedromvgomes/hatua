@@ -71,8 +71,9 @@ func (p Path) key() string {
 //
 // It holds decisions, not only results. A host function may be impure, so
 // what a run decided — the instant it runs at, the Branch a fork took, the
-// list a `core.for_each` resolved, how many passes a `core.repeat` has run,
-// what a `core.try` caught — is read back as stored, never computed again.
+// list a `core.for_each` resolved, how many passes a `core.repeat` has run
+// and whether its `until` has held, what a `core.try` caught — is read back
+// as stored, never computed again.
 //
 // A Store treats a Run State as opaque beyond its Version: it keeps and
 // returns it whole. Every field round-trips through encoding/json, every
@@ -146,6 +147,13 @@ type LoopState struct {
 	// Items is the list a `core.for_each` resolved on entry, iterated as
 	// stored and never resolved again. A `core.repeat` has none.
 	Items []any `json:"items,omitempty"`
+	// Done reports that a `core.repeat`'s `until` held after its last pass,
+	// Next counting that pass. A resumed repeat that is Done completes
+	// without running its body or evaluating `until` again: an `until`
+	// calling an impure function may not hold the second time, and the pass
+	// it would add runs its body's Steps once more. A `core.for_each` is
+	// never Done.
+	Done bool `json:"done,omitempty"`
 }
 
 // TryState is how far one `core.try` has run.
@@ -727,6 +735,24 @@ func (p *persister) passed(ctx context.Context, path Path, n int) error {
 	loop := p.state.Loops[path]
 	loop.Next = n
 	p.state.Loops[path] = loop
+	p.track(path)
+	p.prune(path.pass(n-1), true)
+	return p.commit(ctx)
+}
+
+// untilHeld commits that the `core.repeat` at path has run n passes and its
+// `until` held after the last, dropping everything that pass's body entered.
+// It commits before the repeat's own completion, so a run that stops between
+// the two resumes into a repeat that completes without evaluating `until`
+// again.
+func (p *persister) untilHeld(ctx context.Context, path Path, n int) error {
+	if p == nil {
+		return nil
+	}
+	if p.state.Loops == nil {
+		p.state.Loops = map[Path]LoopState{}
+	}
+	p.state.Loops[path] = LoopState{Next: n, Done: true}
 	p.track(path)
 	p.prune(path.pass(n-1), true)
 	return p.commit(ctx)

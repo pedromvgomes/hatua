@@ -18,10 +18,12 @@ import type { Store } from './store'
  * deliberately not paged, so there is nothing to drain and no cursor to hold.
  *
  * Entries, not manifests: the array carries Component Manifests, Trigger
- * Manifests and the Host's Run Context declaration together, each carrying its
- * own `kind`. The store holds all of them and splits none, because which kinds
- * a reader wants is the reader's question — `manifestsIn()` for the Components
- * tab and the checker, `contextKeysIn()` for scope.
+ * Manifests, Function Manifests (one namespace of functions each) and the
+ * Host's Run Context declaration together, each carrying its own `kind`. The
+ * store holds all of them and splits none, because which kinds a reader wants
+ * is the reader's question — `manifestsIn()` for the Components tab and the
+ * checker, `contextKeysIn()` for scope, and the validation store for the
+ * function declarations it hands to `validateDefinition`.
  */
 
 /**

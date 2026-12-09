@@ -90,7 +90,13 @@ export function mergeRegistries(...registries: readonly FunctionRegistry[]): Fun
   return merged
 }
 
-/** Build a registry from Host-declared signatures and their implementations. */
+/**
+ * Build a registry from Host-declared signatures and their implementations.
+ *
+ * A qualified name declared twice is refused with EXPR_FUNCTION_COLLISION: the
+ * last declaration silently winning would make the designer accept a set of
+ * declarations the runner rejects.
+ */
 export function hostFunctions(
   specs: readonly FunctionSpec[],
   implementations: Readonly<Record<string, FunctionImpl>>,
@@ -98,6 +104,11 @@ export function hostFunctions(
   const registry = new Map<string, RegisteredFunction>()
 
   for (const spec of specs) {
+    if (registry.has(spec.qualified)) {
+      throw new ExpressionError([
+        diagnostic('EXPR_FUNCTION_COLLISION', 0, { name: spec.qualified }),
+      ])
+    }
     const impl = implementations[spec.qualified]
     if (!impl) throw new Error(`${spec.qualified} is declared but not implemented`)
     registry.set(spec.qualified, { spec, impl })
