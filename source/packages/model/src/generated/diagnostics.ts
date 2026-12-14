@@ -19,6 +19,7 @@ export type DefinitionCode =
   | 'LOOP_LIST_NOT_A_LIST'
   | 'REPEAT_HAS_NO_CONDITION'
   | 'VAR_UNKNOWN'
+  | 'POLICY_NOT_ALLOWED'
   | 'BLOCK_UNKNOWN'
   | 'BLOCK_RECURSION'
   | 'RETURN_OUTSIDE_BLOCK'
@@ -100,6 +101,12 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     code: 'VAR_UNKNOWN',
     blocks: 'publish',
     message: 'No variable called "{name}" is declared on this board.',
+  },
+  POLICY_NOT_ALLOWED: {
+    code: 'POLICY_NOT_ALLOWED',
+    blocks: 'publish',
+    message:
+      'This step cannot retry or time out on its own. Remove its policy, or put it inside a try.',
   },
   BLOCK_UNKNOWN: {
     code: 'BLOCK_UNKNOWN',

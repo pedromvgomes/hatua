@@ -132,6 +132,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, UnknownComponents(doc, byUse)...)
 	all = append(all, MissingRequiredFields(doc, byUse)...)
 	all = append(all, MalformedContainers(doc, manifests)...)
+	all = append(all, MisplacedPolicies(doc)...)
 	all = append(all, BlockRules(doc)...)
 	all = append(all, MalformedTriggerInputs(doc)...)
 	all = append(all, ExpressionRules(doc, manifests, in.Context, in.Functions)...)
@@ -493,6 +494,25 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		}
 	})
 
+	return out
+}
+
+// MisplacedPolicies reports a Policy on a Step that makes no handler call.
+//
+// A Policy retries one Host handler call in place, and a core.* or block.*
+// Step makes none: an outcome node or a container is control flow, and
+// retrying a region is core.try's (ADR-0038). Read from the verb's root alone,
+// so it needs no manifest and a caller holding none gets it too.
+func MisplacedPolicies(doc Definition) []Diagnostic {
+	out := []Diagnostic{}
+	WalkDocument(doc, func(ref StepRef, step Step) {
+		if step.Policy == nil {
+			return
+		}
+		if strings.HasPrefix(step.Use, CorePrefix) || strings.HasPrefix(step.Use, BlockPrefix) {
+			out = append(out, raise(CodePolicyNotAllowed, Diagnostic{StepID: step.ID, BlockID: ref.Board}, nil))
+		}
+	})
 	return out
 }
 

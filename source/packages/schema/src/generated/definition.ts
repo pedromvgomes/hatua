@@ -150,6 +150,7 @@ export const step = z.strictObject({
    * The manifest verb. Its root says who declares it and there are only three: `core.` is Hatua's, `component.` is the Host's, `block.` names a Block in this document. Nothing sits at the root itself, so a Host may declare `component.block.render` and collide with nothing — see ADR-0014.
    * Hatua treats most verbs as opaque, but interprets six structurally: `core.fork` creates branches, `core.for_each` nests and exposes `item`, `core.repeat` nests and carries an `until:` condition, `core.try` nests TWICE — a body under `steps:` and a fallback under `handler:` — `core.map` derives its outputs from its own `entries` field rather than from its manifest, and `core.set_var` writes one of the Board's `vars` and is typed by that var's declaration rather than by a manifest field.
    * The four nesting verbs drive reference scope and derived layout; `core.map` drives reference scope alone; `core.set_var` drives neither and is here because its `value` is a Slot no manifest can type.
+   * `core.try` retries its whole body under the `attempts` and `backoff_ms` in its own `with:`, then falls back to its handler. Retrying a single handler call is a Host Component Step's own `policy:`, spent before any enclosing try sees the failure — see ADR-0038.
    * Two of them BIND a name for the children they own, and both bind it the same way: as an output of the container Step itself, read as `{{steps.<container id>.<k>}}`. A loop's `item` and a try's `error` therefore cost no namespace root and no bare token — ADR-0014 closed the roots precisely so a structural idea could not take a word away from users — and two nested containers cannot shadow each other, because two Steps cannot share an id on one Board.
    * `core.map` is the one component whose outputs a manifest cannot declare, because they are whatever the user named. Its `with.entries` is a list of `{key, value, type}`, and a downstream step addresses them as `{{steps.<id>.<key>}}` with the declared type — which is what lets the type checker treat a mapping step exactly like any other.
    */
@@ -157,6 +158,13 @@ export const step = z.strictObject({
   name: z.string().optional(),
   get with() {
     return values.optional()
+  },
+  /**
+   * How many times a Host Component Step's handler is called, the delay between calls and a deadline on each. Absent, the handler is called once with no deadline.
+   * A structural key beside `with:` rather than a field under it: `with:` belongs to the Component Manifest, so a reserved field there would collide with one a Host declares, and a Policy belongs to every Component alike. Only a `component.*` Step carries one — a `core.*` or `block.*` Step is control flow, which is not retried in place. See ADR-0038.
+   */
+  get policy() {
+    return policy.optional()
   },
   /**
    * Fork children. Only meaningful on `core.fork`.
@@ -188,6 +196,25 @@ export const step = z.strictObject({
   until: z.string().optional(),
 })
 export type Step = z.infer<typeof step>
+
+/**
+ * The retry and timeout of one Host Component Step. Every field is optional, and the runner retries the handler call in place: a failure reaches an enclosing `core.try` only once the Policy is spent.
+ */
+export const policy = z.strictObject({
+  /**
+   * How many times the handler is called before the Step fails. Once, if absent. A handler ends the retrying early by marking its error non-retryable.
+   */
+  attempts: z.number().int().min(1).optional(),
+  /**
+   * Milliseconds to wait between attempts, the same constant delay as a `core.try`'s. No wait, if absent.
+   */
+  backoff_ms: z.number().int().min(0).optional(),
+  /**
+   * Milliseconds each attempt may take before it fails with a timeout. A deadline on one attempt rather than on the whole Step, so nothing about elapsed time is persisted across a resume. No deadline, if absent.
+   */
+  timeout_ms: z.number().int().min(1).optional(),
+})
+export type Policy = z.infer<typeof policy>
 
 export const branch = z.strictObject({
   label: z.string(),

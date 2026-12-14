@@ -1,6 +1,11 @@
 package hatua
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
 
 // Types mirroring schemas/workflow-definition.schema.yaml.
 //
@@ -132,6 +137,73 @@ type Step struct {
 	// When is one: FieldKindTypes has no mappable boolean, so under With the
 	// condition would type-check as text.
 	Until string `yaml:"until,omitempty"`
+	// Policy is a Host Component Step's retry and timeout, and nil when the
+	// handler is called once with no deadline. A structural key beside With
+	// rather than a field under it, because With belongs to the Component
+	// Manifest and a Policy belongs to every Component alike. A core.* or
+	// block.* Step carrying one is CodePolicyNotAllowed (ADR-0038).
+	Policy *Policy `yaml:"policy,omitempty"`
+}
+
+// Policy is how many times a Host Component Step's handler is called, the
+// delay between calls, and a deadline on each. A zero field is an absent one:
+// decoding holds Attempts and TimeoutMs to at least 1 when present, and a
+// BackoffMs of 0 is no wait either way.
+type Policy struct {
+	Attempts  int `yaml:"attempts,omitempty"`
+	BackoffMs int `yaml:"backoff_ms,omitempty"`
+	// TimeoutMs bounds each attempt rather than the whole Step, so nothing
+	// about elapsed time has to survive a resume.
+	TimeoutMs int `yaml:"timeout_ms,omitempty"`
+}
+
+// UnmarshalYAML holds a Policy to the schema's `policy`: three integer keys,
+// each with its minimum. Checked at decode because a zero field reads as an
+// absent one afterwards, so `attempts: 0` would otherwise load as one attempt.
+//
+// The keys are checked here rather than left to KnownFields: a Node's Decode
+// runs a fresh decoder that does not inherit it, so an unknown key would be
+// dropped silently.
+func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: policy must be a mapping", node.Line)
+	}
+	var decoded Policy
+	fields := []struct {
+		key     string
+		minimum int
+		into    *int
+	}{
+		{"attempts", 1, &decoded.Attempts},
+		{"backoff_ms", 0, &decoded.BackoffMs},
+		{"timeout_ms", 1, &decoded.TimeoutMs},
+	}
+	for i := 0; i+1 < len(node.Content); i += 2 {
+		key, value := node.Content[i], node.Content[i+1]
+		known := false
+		for _, field := range fields {
+			if field.key != key.Value {
+				continue
+			}
+			known = true
+			// Decode alone truncates a float into an int, so 1.5 would load as 1.
+			if value.ShortTag() != "!!int" {
+				return fmt.Errorf("line %d: policy %s must be an integer", value.Line, field.key)
+			}
+			if err := value.Decode(field.into); err != nil {
+				return err
+			}
+			if *field.into < field.minimum {
+				return fmt.Errorf("line %d: policy %s must be at least %d, got %d",
+					value.Line, field.key, field.minimum, *field.into)
+			}
+		}
+		if !known {
+			return fmt.Errorf("line %d: field %s not found in policy", key.Line, key.Value)
+		}
+	}
+	*p = decoded
+	return nil
 }
 
 // Branch is one labelled path of a fork. Order matters in a condition fork:
@@ -205,6 +277,9 @@ func WalkDocument(d Definition, visit func(StepRef, Step)) {
 // BlockPrefix is the verb root that says a step calls a block in this document.
 const BlockPrefix = "block."
 
+// CorePrefix is the verb root of Hatua's own verbs.
+const CorePrefix = "core."
+
 // The verbs Hatua reads structurally, because their shape is a position in the
 // document rather than a field under `with:` — so no manifest can describe them.
 //
@@ -223,7 +298,8 @@ const (
 	// with two child regions. Its retry policy sits in With as ordinary manifest
 	// fields rather than in a structural key: `until` had to leave With because
 	// FieldKindTypes has no mappable boolean, and an attempt count is a number,
-	// which IS a mappable kind — so that argument does not reach here.
+	// which IS a mappable kind — so that argument does not reach here. It
+	// retries the whole region; retrying one handler call is a Step's Policy.
 	TryVerb = "core.try"
 )
 

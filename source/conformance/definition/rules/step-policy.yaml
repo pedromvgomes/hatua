@@ -1,0 +1,122 @@
+about: >-
+  Where a Step's `policy:` may sit, as both languages must report it.
+
+  A Policy retries one Host handler call in place, so only a `component.*` Step
+  carries one. A `core.*` or `block.*` Step makes no handler call: an outcome
+  node or a container is control flow, and retrying a region is what `core.try`
+  does under its own `with:`. A Policy on one of them is POLICY_NOT_ALLOWED,
+  read from the verb's root alone — see ADR-0038.
+
+  Out-of-range values are not here. Each field's bound is a schema `minimum`,
+  so `attempts: 0` is a document neither language parses, and it sits in
+  `definition/invalid/` instead.
+
+manifests:
+  - kind: component
+    use: component.email.send
+    name: Send email
+    fields:
+      - { k: to, label: To, kind: text, req: true }
+    outputs: []
+
+scenarios:
+  - name: a policy on a host component step reports nothing
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: s1
+          use: component.email.send
+          with: { to: "me@dane.dev" }
+          policy: { attempts: 3, backoff_ms: 200, timeout_ms: 5000 }
+    expect: []
+
+  - name: an empty policy on a host component step reports nothing
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: s1
+          use: component.email.send
+          with: { to: "me@dane.dev" }
+          policy: {}
+    expect: []
+
+  - name: a policy on an outcome node is not allowed
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: done
+          use: core.end
+          policy: { attempts: 2 }
+    expect:
+      - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: done }
+
+  - name: a policy on a try is not allowed, because the try retries its own body
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: guard
+          use: core.try
+          with: { attempts: 2 }
+          policy: { attempts: 3 }
+          steps:
+            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+          handler:
+            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" } }
+    expect:
+      - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: guard }
+
+  - name: a policy on a block call is not allowed
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: notify
+          steps:
+            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+      steps:
+        - id: call
+          use: block.notify
+          policy: { timeout_ms: 1000 }
+    expect:
+      - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: call }
+
+  - name: a policy is checked inside a handler and inside a block
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: notify
+          steps:
+            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - id: done
+              use: core.end
+              policy: { attempts: 2 }
+      steps:
+        - id: guard
+          use: core.try
+          steps:
+            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+          handler:
+            - id: call
+              use: block.notify
+              policy: { backoff_ms: 100 }
+            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" }, policy: { attempts: 2 } }
+    expect:
+      - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: call }
+      - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: done, blockId: notify }

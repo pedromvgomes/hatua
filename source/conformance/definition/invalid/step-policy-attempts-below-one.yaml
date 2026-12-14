@@ -1,0 +1,13 @@
+# expect: SCHEMA_INVALID
+#
+# `attempts` counts calls of the handler, the first one included, so its minimum
+# is 1. Zero is not "no retry" — that is `attempts: 1`, or no Policy at all.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+    policy:
+      attempts: 0
