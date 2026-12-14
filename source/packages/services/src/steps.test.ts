@@ -489,6 +489,19 @@ steps:
     expect(doc.validate().success).toBe(true)
   })
 
+  it('keeps `policy:` in place, between `with:` and the regions, across an edit', () => {
+    const doc = parse(
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    policy:\n      attempts: 3\n      timeout_ms: 500\n    steps:\n      - id: s2\n        use: b\n',
+    )
+    setStepField({ board: null, id: 's1' }, 'to', 'x').apply(doc)
+
+    const text = doc.toString()
+    expect(text).toContain('policy:\n      attempts: 3\n      timeout_ms: 500')
+    expect(text.indexOf('use: a')).toBeLessThan(text.indexOf('with:'))
+    expect(text.indexOf('with:')).toBeLessThan(text.indexOf('policy:'))
+    expect(text.indexOf('policy:')).toBeLessThan(text.indexOf('steps:\n      - id: s2'))
+  })
+
   it('writes a number as a number and a boolean as a boolean', () => {
     const doc = parse(CONFIGURED)
     setStepField({ board: null, id: 's1' }, 'retries', 3).apply(doc)

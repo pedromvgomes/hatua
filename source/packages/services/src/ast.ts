@@ -209,7 +209,16 @@ export const TRIGGER_KEY_ORDER = ['id', 'use', 'name', 'with']
  * rest of the tree: a `with:` created after `branches:` puts one line of
  * configuration below the fifty lines of Steps it configures.
  */
-export const STEP_KEY_ORDER = ['id', 'use', 'name', 'with', 'branches', 'steps', 'handler']
+export const STEP_KEY_ORDER = [
+  'id',
+  'use',
+  'name',
+  'with',
+  'policy',
+  'branches',
+  'steps',
+  'handler',
+]
 
 /**
  * The key order `workflow-definition.schema.yaml` documents.
