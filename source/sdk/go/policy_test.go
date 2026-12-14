@@ -204,15 +204,26 @@ func TestAnIntegerSpelledDifferentlyInYAML12IsRefused(t *testing.T) {
 		"a policy value":                {string(policyDocument("{ attempts: 010 }")), 12},
 		"under a %YAML 1.1 directive":   {"%YAML 1.1\n---\nid: wf\nname: W\nversion: 010\nstatus: draft\nsteps: []\n", 5},
 		"an explicitly tagged int":      {"id: wf\nname: W\nversion: !!int 010\nstatus: draft\nsteps: []\n", 3},
+		"a version aliasing a key":      {"id: wf\nname: W\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { &v 010: k }\nversion: *v\n", 7},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			_, err := LoadDefinition([]byte(c.document))
-			want := fmt.Sprintf("line %d: integer", c.line)
-			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "reads differently in YAML 1.2") {
+			want := fmt.Sprintf("line %d column", c.line)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "integer reads differently in YAML 1.2") {
 				t.Fatalf("the integer was not refused with %q: %v", want, err)
 			}
 		})
+	}
+}
+
+func TestAnIntegerSpellingErrorDoesNotEchoTheValue(t *testing.T) {
+	_, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { pin: 0123 }\n"))
+	if err == nil || !strings.Contains(err.Error(), "reads differently in YAML 1.2") {
+		t.Fatalf("the integer was not refused: %v", err)
+	}
+	if strings.Contains(err.Error(), "0123") {
+		t.Fatalf("the error echoes the value: %v", err)
 	}
 }
 
@@ -258,6 +269,12 @@ steps:
     use: crm.lookup
     <<: *base
 `, 12},
+		"a binary-tagged policy key": {`
+steps:
+  - id: lookup
+    use: crm.lookup
+    !!binary cG9saWN5: ~
+`, 9},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

@@ -60,9 +60,10 @@ func LoadDefinition(data []byte) (*Definition, error) {
 // key inside a Step's `with` is input data, not a Policy.
 //
 // The walk finds `steps`, `blocks`, `branches`, `handler` and `policy` by a key's
-// Value, so a mapping on its path whose keys are not plain scalars is refused: an
-// alias key carries its anchor's name, and a `<<` merge key brings in keys the
-// typed decode sees and this walk does not.
+// Value, so a mapping on its path whose keys are not plain string scalars is
+// refused: an alias key carries its anchor's name, a `<<` merge key brings in keys
+// the typed decode sees and this walk does not, and a tagged key such as
+// `!!binary cG9saWN5` decodes to a spelling (`policy`) its Value does not show.
 func rejectNullPolicy(doc *yaml.Node) error {
 	if len(doc.Content) == 0 {
 		return nil
@@ -117,14 +118,16 @@ func nullPolicyIn(steps *yaml.Node) error {
 	return nil
 }
 
-// plainKeys refuses a mapping whose keys are not all plain scalars.
+// plainKeys refuses a mapping whose keys are not all string scalars. A key
+// tagged otherwise decodes to a spelling its Value does not show, and a `<<`
+// merge key is tagged !!merge.
 func plainKeys(node *yaml.Node) error {
 	node = deref(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
 	for i := 0; i < len(node.Content); i += 2 {
-		if key := node.Content[i]; key.Kind != yaml.ScalarNode || key.ShortTag() == "!!merge" {
+		if key := node.Content[i]; key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
 			return fmt.Errorf("line %d: step keys must be plain scalars", key.Line)
 		}
 	}
@@ -140,19 +143,24 @@ var yaml11Integer = regexp.MustCompile(`^[-+]?0[0-9]`)
 // core schema, so without this `version: 010` loads as 8 here and 10 there, and
 // `1_000`, `0b1` or `0X1A` load as numbers here and strings there. A quoted
 // scalar resolves to a string in both and is not checked; nor is a mapping key,
-// which decodes to its text.
+// which decodes to its text. An alias in a value position is followed, because it
+// decodes to its anchor's value: without that, `version: *v` escapes when the
+// anchor `&v 010` sits on a key. The typed decode has already run by now and
+// refuses an alias expansion too large to walk.
+//
+// The error names the position and not the value, which may be a secret in `with`.
 func rejectIntegerSpellings(node *yaml.Node) error {
 	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int" &&
 		(!yaml12Int.MatchString(node.Value) || yaml11Integer.MatchString(node.Value)) {
-		return fmt.Errorf("line %d: integer %s reads differently in YAML 1.2; "+
+		return fmt.Errorf("line %d column %d: integer reads differently in YAML 1.2; "+
 			"write it without a leading zero or underscore, in decimal, 0o octal or 0x hex",
-			node.Line, node.Value)
+			node.Line, node.Column)
 	}
 	for i, child := range node.Content {
 		if node.Kind == yaml.MappingNode && i%2 == 0 {
 			continue
 		}
-		if err := rejectIntegerSpellings(child); err != nil {
+		if err := rejectIntegerSpellings(deref(child)); err != nil {
 			return err
 		}
 	}

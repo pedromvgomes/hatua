@@ -253,9 +253,7 @@ func policyInteger(value *yaml.Node) (int, error) {
 			s = s[2:]
 		}
 		n, err := strconv.ParseInt(s, base, 64)
-		// The platform int bound matters only where int is 32 bits, and there int(n)
-		// would wrap a value the safe-integer bound lets through.
-		if err != nil || n > maxSafeInteger || n < -maxSafeInteger || n > math.MaxInt || n < math.MinInt {
+		if err != nil || n > maxSafeInteger || n < -maxSafeInteger || !fitsInt(n) {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(n), nil
@@ -270,12 +268,19 @@ func policyInteger(value *yaml.Node) (int, error) {
 		if math.Trunc(f) != f {
 			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
 		}
-		if f > maxSafeInteger || f < -maxSafeInteger || f > math.MaxInt || f < math.MinInt {
+		if f > maxSafeInteger || f < -maxSafeInteger || !fitsInt(int64(f)) {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(f), nil
 	}
 	return 0, fmt.Errorf("must be an integer")
+}
+
+// fitsInt reports whether n survives conversion to the platform int. It holds
+// for every safe integer where int is 64 bits; where int is 32 bits, int(n)
+// would wrap a value the safe-integer bound lets through.
+func fitsInt(n int64) bool {
+	return int64(int(n)) == n
 }
 
 // Branch is one labelled path of a fork. Order matters in a condition fork:
