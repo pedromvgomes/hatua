@@ -355,6 +355,81 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 	}
 }
 
+func TestCancellingTheRunWhileALaterAttemptIsBeingCommittedKeepsTheEarlierCount(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &policyHandler{answer: func(_ context.Context, attempt int) (map[string]any, error) {
+		if attempt == 1 {
+			return nil, errors.New("busy")
+		}
+		return map[string]any{"customer": "cust-Ada"}, nil
+	}}
+	engine, _, store := policyEngine(t, h)
+	committing := make(chan struct{})
+	cancelled := make(chan struct{})
+	// The second commit starts attempt 1 and the third starts attempt 2; the
+	// third returns only once the run is cancelled, and succeeds.
+	store.refuse = func(n int) error {
+		if n == 3 {
+			close(committing)
+			<-cancelled
+		}
+		return nil
+	}
+	go func() {
+		<-committing
+		cancel()
+		close(cancelled)
+	}()
+	def := policyDefinition(t, "{ attempts: 3 }")
+	result, err := engine.Run(ctx, def, startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
+	}
+	if attempts, _ := h.seen(); !reflect.DeepEqual(attempts, []int{1}) {
+		t.Fatalf("attempts = %v, want only [1]", attempts)
+	}
+	if got := loadStored(t, store, "run_1").Attempts["lookup"]; got != 1 {
+		t.Errorf("stored attempts = %d, want 1: only the first Handler call ran", got)
+	}
+
+	store.refuse = nil
+	result, err = engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if attempts, _ := h.seen(); !reflect.DeepEqual(attempts, []int{1, 2}) {
+		t.Errorf("attempts = %v, want [1 2]: the Handler's next call is attempt 2", attempts)
+	}
+}
+
+func TestEachAttemptReceivesItsOwnCopyOfTheResolvedFields(t *testing.T) {
+	var mu sync.Mutex
+	var present []bool
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	handlers["crm.lookup"] = func(ctx context.Context, in map[string]any) (map[string]any, error) {
+		_, ok := in["name"]
+		delete(in, "name")
+		mu.Lock()
+		present = append(present, ok)
+		mu.Unlock()
+		if Attempt(ctx) == 1 {
+			return nil, errors.New("busy")
+		}
+		return map[string]any{"customer": "cust-Ada"}, nil
+	}
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, handlers, store)
+	result, err := engine.Run(context.Background(), policyDefinition(t, "{ attempts: 2 }"), startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(present, []bool{true, true}) {
+		t.Errorf("name present per attempt = %v, want [true true]: a Handler's edits to its input are not seen by the next attempt", present)
+	}
+}
+
 func TestATryAroundAStepRetriesItsWholePolicyOnEachAttempt(t *testing.T) {
 	h := &policyHandler{answer: func(context.Context, int) (map[string]any, error) {
 		return nil, unavailable{}

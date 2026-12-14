@@ -462,7 +462,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
 			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
-		out, err := b.invoke(ctx, step, path, attempt, fields, timeout)
+		out, err := b.invoke(ctx, step, path, attempt, copyMap(fields), timeout)
 		if err == nil {
 			scope.RecordOutput(step.ID, out)
 			return b.complete(ctx, step, path, out)
