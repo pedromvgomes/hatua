@@ -205,6 +205,35 @@ describe('a document with a try and a loop', () => {
   })
 })
 
+/*
+ * A `%YAML 1.1` directive selects the YAML 1.1 schema in the yaml library,
+ * which reads `010` as octal 8. The Go SDK reads every document by the YAML 1.2
+ * core schema, so a builder that honoured the directive would hand the runner a
+ * different retry count from the one the builder showed.
+ */
+const UNDER_A_YAML_1_1_DIRECTIVE = `%YAML 1.1
+---
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: lookup
+    use: component.crm.lookup
+    policy: { attempts: 010 }
+`
+
+describe('the schema a document is read by', () => {
+  it('reads by the YAML 1.2 core schema whatever the %YAML directive says', () => {
+    const doc = parseWorkflow(UNDER_A_YAML_1_1_DIRECTIVE)
+    expect(doc.toJSON().steps[0]?.policy).toEqual({ attempts: 10 })
+  })
+
+  it('still reproduces the directive byte for byte', () => {
+    expect(parseWorkflow(UNDER_A_YAML_1_1_DIRECTIVE).toString()).toBe(UNDER_A_YAML_1_1_DIRECTIVE)
+  })
+})
+
 describe('yaml layer fidelity', () => {
   // Pins the reason @hatua/document keeps the CST rather than the Document API
   // alone. If a future yaml release makes the AST byte-exact, this test fails

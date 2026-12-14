@@ -191,6 +191,18 @@ func TestAPolicyValueReadsAsTheBuilderReadsIt(t *testing.T) {
 	}
 }
 
+// A `%YAML 1.1` directive does not change how a Policy value reads: both SDKs
+// read by the YAML 1.2 core schema, where `010` is decimal 10, not octal 8.
+func TestAPolicyValueUnderAYAML11DirectiveReadsByTheCoreSchema(t *testing.T) {
+	def, err := LoadDefinition([]byte("%YAML 1.1\n---" + string(policyDocument("{ attempts: 010 }"))))
+	if err != nil {
+		t.Fatalf("a document under a %%YAML 1.1 directive did not load: %v", err)
+	}
+	if got := def.Steps[0].Policy.Attempts; got != 10 {
+		t.Fatalf("attempts 010 decoded as %d, want 10", got)
+	}
+}
+
 func TestAPolicyAtEachMinimumLoads(t *testing.T) {
 	def, err := LoadDefinition(policyDocument("{ attempts: 1, backoff_ms: 0, timeout_ms: 1 }"))
 	if err != nil {
