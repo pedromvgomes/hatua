@@ -32,10 +32,6 @@
 # lists them in `depends_on` and builds them in `setup:` — `<pkg>^...` is turbo's
 # filter for every transitive dependency of <pkg>, excluding <pkg> itself.
 components:
-  - name: apex
-    dir: source/apps/apex
-    runner: vitest
-
   - name: playground
     dir: source/apps/playground
     runner: vitest

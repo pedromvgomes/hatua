@@ -80,7 +80,7 @@ ci-test: test-js $(addprefix npm-check/,$(NPM_MODULES)) go-check go-tidy go-sibl
 
 # ---- packages -----------------------------------------------------------------------------------
 
-.PHONY: install lint typecheck build test-js codegen codegen-check check-stylesheet check-coverage-scripts storybook apex-deploy
+.PHONY: install lint typecheck build test-js codegen codegen-check check-stylesheet check-coverage-scripts storybook
 
 install: ## Install the packages' dependencies from the lockfile
 	cd source
@@ -158,10 +158,6 @@ check-stylesheet: build ## Fail when the library ships a stylesheet
 storybook: ## Build the Storybook
 	cd source
 	pnpm --filter @hatua/react storybook:build
-
-apex-deploy: ## Deploy the apex Worker
-	cd source
-	pnpm --filter @hatua/apex run deploy
 
 # ---- npm packages -------------------------------------------------------------------------------
 

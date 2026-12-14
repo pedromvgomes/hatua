@@ -35,7 +35,7 @@
 # A release attaches no files to its Release, so `assets` is always `[]`. The modules are of two
 # kinds, told apart by what is at the module's path: a go.mod or a package.json.
 #
-# A Go module is served to the go command by a mirror. What it builds is what CI builds:
+# A Go module is served to the go command from its directory of this repository. What it builds is what CI builds:
 # `make go-check`, run from the module's own go.mod as a consumer of the release does.
 # `toleo init --release` sets GOWORK=off and serves the planned versions of the sibling modules
 # from a local proxy, so a sibling released in the same plan resolves before it is published.

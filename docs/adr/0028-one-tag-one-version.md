@@ -70,8 +70,8 @@ any release, because the only caller that matters shipped in the same tag.
 - **A partial publish is a broken release, not a reduced one.** Six of eight on the registry
   leaves `@hatua/react` naming two exact versions that do not exist, so the release workflow runs
   the publishes in one job and refuses to cancel one in flight.
-- **The Go modules share neither the version nor the mechanism.** They are tagged `go/vX.Y.Z` and
-  `runner/vX.Y.Z` by toleo, and nothing resolves them against the npm packages
+- **The Go modules share neither the version nor the mechanism.** They are tagged `source/sdk/go/vX.Y.Z` and
+  `source/runner/vX.Y.Z` by toleo, and nothing resolves them against the npm packages
   ([ADR-0034](0034-go-modules-are-released-by-toleo.md)).
 - **Revisit when a package acquires a caller outside this repository.** Independent versioning
   starts being worth its ranges when something Hatua does not build depends on one of the six —

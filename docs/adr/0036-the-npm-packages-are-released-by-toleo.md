@@ -43,9 +43,9 @@ only place a version is written.
   The build hands the tarball on as an artifact named `npm-` and the tag with `/` as `-`, not
   through toleo's `artifact` input, which is what the tag stage attaches to the draft GitHub
   Release.
-- **Two environments, one per credential.** `go-mirror` holds the mirror App's credentials and its
-  job has `contents: read`. `npm-release` holds no secret and its job has `id-token: write`, the
-  one permission trusted publishing needs. `pipeline.stages.ship.permissions` is a ceiling shared by
+- **One environment, and no credential in it.** `npm-release` holds no secret and its job has
+  `id-token: write`, the one permission trusted publishing needs. A Go module ships by its tag and
+  has no ship job. `pipeline.stages.ship.permissions` is a ceiling shared by
   every ship job, and each job declares the narrower grant it needs within it.
 - **Trusted publishers name `toleo.yml` and the environment `npm-release`.** The OIDC token of a
   reusable workflow names its caller, so the workflow file npm checks is `toleo.yml`, not
@@ -53,7 +53,7 @@ only place a version is written.
 - **There is no notes flow.** Neither `release.yml` nor `docs/release-notes/` exists. Each
   module's `CHANGELOG.md` and the GitHub Releases are the release notes, and merging toleo's
   release pull request is the release.
-- **Private workspace packages are not released.** `@hatua/apex`, the playground and `tools/*` are
+- **Private workspace packages are not released.** The playground and `tools/*` are
   not listed in `.toleo.yaml`, and no tag, version or tarball is made for them.
 
 ## Considered options
@@ -65,9 +65,6 @@ only place a version is written.
   file that configures it.
 - **Publishing from a second workflow beside toleo.** It is a second path to the registry, run
   against a commit toleo did not tag, with its own trusted publisher to keep in step.
-- **One environment for both kinds of shipping.** The mirror App's credentials would be readable
-  by the job that holds the OIDC token, and the other way round, so each job would hold a
-  credential it never uses.
 - **Publishing from a directory checked out in the ship job.** It runs the repository's code, a
   package's lifecycle scripts among it, while the OIDC token can be minted.
 
