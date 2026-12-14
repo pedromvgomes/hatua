@@ -310,6 +310,38 @@ func TestCancellingTheRunDuringTheBackoffEndsItWithTheWaitsCancellation(t *testi
 	}
 }
 
+func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &policyHandler{answer: func(context.Context, int) (map[string]any, error) {
+		return nil, errors.New("busy")
+	}}
+	engine, _, store := policyEngine(t, h)
+	committing := make(chan struct{})
+	cancelled := make(chan struct{})
+	// The third commit starts attempt 2; it returns only once the run is
+	// cancelled, and succeeds.
+	store.refuse = func(n int) error {
+		if n == 3 {
+			close(committing)
+			<-cancelled
+		}
+		return nil
+	}
+	go func() {
+		<-committing
+		cancel()
+		close(cancelled)
+	}()
+	result, err := engine.Run(ctx, policyDefinition(t, "{ attempts: 3 }"), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
+	}
+	if attempts, _ := h.seen(); !reflect.DeepEqual(attempts, []int{1}) {
+		t.Errorf("attempts = %v, want only [1]", attempts)
+	}
+}
+
 func TestATryAroundAStepRetriesItsWholePolicyOnEachAttempt(t *testing.T) {
 	h := &policyHandler{answer: func(context.Context, int) (map[string]any, error) {
 		return nil, unavailable{}
