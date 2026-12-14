@@ -1,5 +1,8 @@
 # The Go module resolves through the apex
 
+**Status: superseded** by [ADR-0037](0037-the-go-modules-resolve-through-go-vanity.md), which serves
+the paths from go-vanity and drops the mirrors and the Worker.
+
 The Go SDK is imported as `hatua.dev/go` and the runner as `hatua.dev/runner`. Those import paths
 are served by a Cloudflare Worker on the apex domain, answering `go-get=1` with the meta tag that
 points at a generated mirror repository whose root *is* the module: `hatua-go` for the SDK and

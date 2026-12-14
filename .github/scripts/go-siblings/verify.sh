@@ -23,18 +23,20 @@
 #   - any `replace`: a replace of a sibling pins the module to a directory its
 #     release does not have, and no other module is replaced here either
 #   - a go.mod whose module is not in the table below, or not in its directory
-#   - a module whose tag prefix in .toleo.yaml is not the one in the table
+#   - a module whose tag_prefix in .toleo.yaml is declared as anything but the table's
 set -euo pipefail
 
 root="$(cd "${1:?repository root}" && pwd -P)"
 tags_file="${2:?tags file}"
 
 # module path, directory under the root, and the prefix toleo tags its versions
-# with: hatua.dev/go v1.2.3 is the tag go/v1.2.3, hatua.dev/runner v1.2.3 is
-# runner/v1.2.3. Each must match the module's tag_prefix in .toleo.yaml.
+# with. go-vanity serves each module from its directory, and the go command reads a
+# subdirectory module's versions from tags named <directory>/vX.Y.Z, so the prefix is the
+# directory: hatua.dev/go v1.2.3 is the tag source/sdk/go/v1.2.3. A module's tag_prefix in
+# .toleo.yaml is left to default to its path.
 siblings=(
-  "hatua.dev/go source/sdk/go go"
-  "hatua.dev/runner source/runner runner"
+  "hatua.dev/go source/sdk/go source/sdk/go"
+  "hatua.dev/runner source/runner source/runner"
 )
 
 # Versions of a sibling tagged without its prefix. hatua.dev/go v0.1.0 and
@@ -165,8 +167,8 @@ else
     declared="$(awk -F '\t' -v d="$d" '$1 == d { print $2; exit }' <<<"$toleo_table")"
     if [[ -z "$declared" ]]; then
       fail ".toleo.yaml" "${d} is not a module in .toleo.yaml"
-    elif [[ "$declared" != "$p" ]]; then
-      fail ".toleo.yaml" "${d} has tag_prefix ${declared} in .toleo.yaml, and verify.sh tags ${m} as ${p}/"
+    elif [[ "$declared" != "-" && "$declared" != "$p" ]]; then
+      fail ".toleo.yaml" "${d} has tag_prefix ${declared} in .toleo.yaml, and the go command reads ${m} from tags named ${p}/"
     fi
   done
 fi

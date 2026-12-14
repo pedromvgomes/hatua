@@ -14,15 +14,15 @@ repo="$work/repo"
 mkdir -p "$repo/source/sdk/go" "$repo/source/runner"
 printf 'module hatua.dev/go\n\ngo 1.27.5\n' > "$repo/source/sdk/go/go.mod"
 
-toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n    tag_prefix: go\n  - path: source/runner\n    tag_prefix: "runner"\n    bump_on: [source/sdk/go]\n'
+toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n  - path: source/runner\n    tag_prefix: "source/runner"\n    bump_on: [source/sdk/go]\n'
 printf '%s' "$toleo_yaml" > "$repo/.toleo.yaml"
 
 importing=$'package runner\n\nimport _ "hatua.dev/go/schema"\n'
 printf '%s' "$importing" > "$repo/source/runner/run.go"
 
-# go/ tags are the SDK's; v0.1.1 is a bare tag verify.sh lists as an SDK
-# version, v0.1.2 a bare tag it does not; runner/v0.5.0 is the runner's.
-default_tags=(go/v0.2.0 go/v0.2.1 v0.1.1 v0.1.2 runner/v0.5.0)
+# source/sdk/go/ tags are the SDK's; v0.1.1 is a bare tag verify.sh lists as an SDK
+# version, v0.1.2 a bare tag it does not; source/runner/v0.5.0 is the runner's.
+default_tags=(source/sdk/go/v0.2.0 source/sdk/go/v0.2.1 v0.1.1 v0.1.2 source/runner/v0.5.0)
 printf '%s\n' "${default_tags[@]}" > "$work/tags"
 
 expect() {
@@ -40,9 +40,9 @@ check() {
   expect "$1" "$2"
 }
 
-check "a require of a go/ tag is accepted" accept \
+check "a require of an SDK tag is accepted" accept \
   $'require hatua.dev/go v0.2.1'
-check "an older go/ tag is accepted" accept \
+check "an older SDK tag is accepted" accept \
   $'require hatua.dev/go v0.2.0'
 check "a bare tag listed as an SDK version is accepted" accept \
   $'require hatua.dev/go v0.1.1'
@@ -103,7 +103,7 @@ printf 'module hatua.dev/elsewhere\n\ngo 1.27.5\n' > "$repo/source/runner/go.mod
 expect "an unknown module is refused" refuse
 
 body=$'require hatua.dev/go v0.2.1'
-printf '%s' "${toleo_yaml/tag_prefix: go/tag_prefix: sdk}" > "$repo/.toleo.yaml"
+printf '%s' "${toleo_yaml/language: go/language: go$'\n'    tag_prefix: sdk}" > "$repo/.toleo.yaml"
 check "a tag prefix in .toleo.yaml that is not the table's is refused" refuse "$body"
 printf '%s' "${toleo_yaml/source\/runner/source/other}" > "$repo/.toleo.yaml"
 check "a module missing from .toleo.yaml is refused" refuse "$body"

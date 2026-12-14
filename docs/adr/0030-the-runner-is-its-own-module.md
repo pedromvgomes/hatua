@@ -3,7 +3,7 @@
 The runner executes a **Workflow Definition**: a **Host** registers a handler for each **Component**
 it offers, and the runner walks the tree calling them. It lives in `source/runner` and is the Go
 module `hatua.dev/runner`, beside the Go SDK (`hatua.dev/go`, in `source/sdk/go`) rather than inside
-it. Each is served from a read-only mirror of its own, `hatua-go` and `hatua-runner`. Loading,
+it. Each is served from its directory of this repository through go-vanity. Loading,
 validation, **Reference** resolution and expression evaluation all come from the SDK, so a workflow runs with the semantics the builder shows; the runner adds execution and nothing else.
 It implements no **Host** **Function** and no **Component** itself — those are the Host's code.
 
