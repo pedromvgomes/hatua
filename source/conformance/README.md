@@ -48,6 +48,30 @@ runner/*.yaml               behaviour cases for the Go runner alone: a definitio
 Invalid fixtures carry their expectation inline rather than in a sidecar file, so
 a fixture and its expected result cannot drift apart.
 
+## Runner scripted host results
+
+A runner case's `host:` maps each Host verb to the results its Handler returns,
+one entry per call, in order. A Handler cannot tell which Step called it, so a
+verb's list is shared by every Step that uses the verb, and every attempt of a
+retried Step — by a `core.try` or by the Step's own `policy:` — consumes the
+next entry. A call past the end of the list fails the case, so a list one entry
+long also asserts the Handler was called once.
+
+```yaml
+host:
+  crm.lookup:
+    - output: { customer: cust-Ada }
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: no such customer, type: invalid, non_retryable: true }
+```
+
+An entry is an `output`, the Handler's result, or an `error`, which it fails
+with. An error's `type` is what it names as `error.type`, `error` when left out.
+`non_retryable: true` marks it as one no further attempt can change, so a Step's
+`policy:` fails the Step at once instead of retrying it; it changes nothing
+else about the error. A case cannot script a Handler that blocks, so a Step's
+`timeout_ms` is not exercised here.
+
 ## Rule scenario inputs
 
 A scenario under `definition/rules/` carries a `definition`, the `expect`ed

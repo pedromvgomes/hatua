@@ -57,9 +57,12 @@ type hostResult struct {
 
 // hostError is a scripted failure. Type is the error type the Handler's error
 // names through ErrorType, so a case can assert on it after wrapping.
+// NonRetryable makes the Handler return it through NonRetryable, so its Step's
+// Policy fails the Step at once.
 type hostError struct {
-	Message string `yaml:"message"`
-	Type    string `yaml:"type"`
+	Message      string `yaml:"message"`
+	Type         string `yaml:"type"`
+	NonRetryable bool   `yaml:"non_retryable"`
 }
 
 // scriptedError is the error a scripted Handler returns.
@@ -523,7 +526,11 @@ func (s *hostScript) handler(verb string) Handler {
 		}
 		r := s.results[verb][i]
 		if r.Error != nil {
-			return nil, &scriptedError{Type: r.Error.Type, Message: r.Error.Message}
+			err := &scriptedError{Type: r.Error.Type, Message: r.Error.Message}
+			if r.Error.NonRetryable {
+				return nil, NonRetryable(err)
+			}
+			return nil, err
 		}
 		return r.Output, nil
 	}

@@ -1,0 +1,58 @@
+# A Step's policy calls its Handler again after each failure, up to attempts
+# calls in all. The call that succeeds completes the Step: its output is what
+# the Steps after it read, and it is traced once, however many calls failed
+# before it. The script's results are consumed one per call, so the two
+# failures and the success are three calls of the one Step.
+description: a step's policy retries its handler until a call succeeds
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_policy_retry
+  name: Policy retry
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      policy: { attempts: 3 }
+      with: { name: Ada }
+    - id: notify
+      use: mail.send
+      with: { to: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: crm is busy, type: unavailable }
+    - output: { customer: cust-Ada }
+  mail.send:
+    - output: { sent: "yes" }
+
+expect:
+  status: succeeded
+  trace: [lookup, notify]
+  execution:
+    status: succeeded
+    steps:
+      lookup: succeeded
+      notify: { status: succeeded, resolved_input: { to: cust-Ada } }

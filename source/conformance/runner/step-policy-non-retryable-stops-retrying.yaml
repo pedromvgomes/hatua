@@ -1,0 +1,58 @@
+# A Handler error marked non-retryable fails its Step at once, whatever
+# attempts its policy has left: the Handler is called once, which the script
+# holds it to by scripting one result, and the failure reaches the run with
+# the Handler's own message and type.
+description: a non-retryable error fails a step with attempts left
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+    - kind: component
+      use: mail.send
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_policy_non_retryable
+  name: Policy non-retryable
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  steps:
+    - id: lookup
+      use: crm.lookup
+      policy: { attempts: 3 }
+      with: { name: Ada }
+    - id: notify
+      use: mail.send
+      with: { to: "{{steps.lookup.customer}}" }
+
+host:
+  crm.lookup:
+    - error: { message: no such customer, type: invalid, non_retryable: true }
+  mail.send: []
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: no such customer
+    type: invalid
+    step: lookup
+  execution:
+    status: failed
+    steps:
+      lookup: { status: failed, error: { code: invalid, message: no such customer } }
+      notify: skipped
