@@ -455,8 +455,10 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		// The attempt is committed on a context detached from the run's
 		// cancellation, so it can succeed after ctx is done. Without this
 		// check the Handler would run an attempt the caller already
-		// cancelled.
+		// cancelled. The attempt is uncounted, so a resume numbers the
+		// Handler's next call as the attempt it is.
 		if ctx.Err() != nil {
+			b.persist.abandonAttempt(path)
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
 			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}

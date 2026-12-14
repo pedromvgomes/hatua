@@ -314,15 +314,15 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h := &policyHandler{answer: func(context.Context, int) (map[string]any, error) {
-		return nil, errors.New("busy")
+		return map[string]any{"customer": "cust-Ada"}, nil
 	}}
 	engine, _, store := policyEngine(t, h)
 	committing := make(chan struct{})
 	cancelled := make(chan struct{})
-	// The third commit starts attempt 2; it returns only once the run is
+	// The second commit starts attempt 1; it returns only once the run is
 	// cancelled, and succeeds.
 	store.refuse = func(n int) error {
-		if n == 3 {
+		if n == 2 {
 			close(committing)
 			<-cancelled
 		}
@@ -333,12 +333,25 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 		cancel()
 		close(cancelled)
 	}()
-	result, err := engine.Run(ctx, policyDefinition(t, "{ attempts: 3 }"), startInput())
+	def := policyDefinition(t, "{ attempts: 3 }")
+	result, err := engine.Run(ctx, def, startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
+	if attempts, _ := h.seen(); len(attempts) != 0 {
+		t.Fatalf("attempts = %v, want none", attempts)
+	}
+	if got, held := loadStored(t, store, "run_1").Attempts["lookup"]; held {
+		t.Errorf("stored attempts = %d, want none: no Handler ran", got)
+	}
+
+	store.refuse = nil
+	result, err = engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
 	if attempts, _ := h.seen(); !reflect.DeepEqual(attempts, []int{1}) {
-		t.Errorf("attempts = %v, want only [1]", attempts)
+		t.Errorf("attempts = %v, want [1]: the Handler's first call is attempt 1", attempts)
 	}
 }
 
