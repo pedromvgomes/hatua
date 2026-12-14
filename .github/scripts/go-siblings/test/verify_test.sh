@@ -12,7 +12,7 @@ failures=0
 
 repo="$work/repo"
 mkdir -p "$repo/source/sdk/go" "$repo/source/runner"
-printf 'module hatua.dev/go\n\ngo 1.26.0\n' > "$repo/source/sdk/go/go.mod"
+printf 'module hatua.dev/go\n\ngo 1.27.5\n' > "$repo/source/sdk/go/go.mod"
 
 toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n    tag_prefix: go\n  - path: source/runner\n    tag_prefix: "runner"\n    bump_on: [source/sdk/go]\n'
 printf '%s' "$toleo_yaml" > "$repo/.toleo.yaml"
@@ -36,7 +36,7 @@ expect() {
 
 # check <name> <accept|refuse> <runner go.mod body after the go directive>
 check() {
-  printf 'module hatua.dev/runner\n\ngo 1.26.0\n\n%s\n' "$3" > "$repo/source/runner/go.mod"
+  printf 'module hatua.dev/runner\n\ngo 1.27.5\n\n%s\n' "$3" > "$repo/source/runner/go.mod"
   expect "$1" "$2"
 }
 
@@ -99,7 +99,7 @@ check "a one-line parenthesised import is an import" refuse ""
 rm "$repo/source/runner/run.go"
 printf '%s' "$importing" > "$repo/source/runner/run.go"
 
-printf 'module hatua.dev/elsewhere\n\ngo 1.26.0\n' > "$repo/source/runner/go.mod"
+printf 'module hatua.dev/elsewhere\n\ngo 1.27.5\n' > "$repo/source/runner/go.mod"
 expect "an unknown module is refused" refuse
 
 body=$'require hatua.dev/go v0.2.1'

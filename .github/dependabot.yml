@@ -23,6 +23,10 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 25
+    # gt pins the actions in these workflows itself and ships bumps in its
+    # releases, so a Dependabot bump here would only be drift.
+    exclude-paths:
+      - ".github/workflows/dependabot-auto-merge.yml"
 
   # The pnpm workspace ROOT, not each member. There is a single lockfile at
   # source/pnpm-lock.yaml, so pointing Dependabot at packages/* or apps/*

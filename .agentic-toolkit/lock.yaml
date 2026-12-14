@@ -1,0 +1,21 @@
+version: 2
+sources:
+- url: github.com/pedromvgomes/agentic-toolkit.git
+  ref: main
+  sha: 3c0cf848465a80906afad118595bb8910698f511
+- url: github.com/ChromeDevTools/chrome-devtools-mcp.git
+  ref: chrome-devtools-mcp-v1.15.0
+  sha: 73a2583e5c78860e73e3ec23f30a75463643a307
+- url: github.com/Nutlope/hallmark.git
+  ref: main
+  sha: 04977e15f3dfd6ee4b74c887dac3eb52665d6c92
+- url: github.com/microsoft/playwright-cli.git
+  ref: v0.1.25
+  sha: c872a33cec77fa03c28fa7c6d1ad99d15d04ce42
+- url: github.com/pbakaus/impeccable.git
+  ref: skill-v4.13.2
+  sha: 179c3919db60d1b097268e241c96cd198698a929
+- url: github.com/penpot/penpot-ai-kit.git
+  ref: v0.7.0
+  sha: 0f0e2b88b02246292f4db8eae8b4ecc42bf2ea9a
+config_digest: sha256:f0af5a5ba3461d6d533aec7920190026bab3380ef68d81bba076fdb60ae3f001
