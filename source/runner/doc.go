@@ -14,7 +14,10 @@
 // core.return execute by walking Boards recursively. Three terminators end a
 // run wherever they sit and carry its outcome: core.end ends it succeeded,
 // core.fail ends it failed with an error a core.try catches, and core.stop
-// ends it failed with an error nothing catches. A core.repeat stops with
+// ends it failed with an error nothing catches. A core.try retries the
+// region it wraps; a Host Step's Policy retries its one Handler call and bounds
+// each attempt by a deadline, and spends its attempts before a core.try around
+// the Step sees the failure. A core.repeat stops with
 // an uncatchable error once a single entry into the loop runs its body past the
 // engine's repeat ceiling (DefaultRepeatCeiling unless WithRepeatCeiling says
 // otherwise).

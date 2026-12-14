@@ -1291,3 +1291,42 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
 		t.Fatalf("steps = %v, want the fail raised again from the restored variables", err)
 	}
 }
+
+func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &policyHandler{answer: func(ctx context.Context, attempt int) (map[string]any, error) {
+		switch {
+		case attempt == 2:
+			cancel()
+			return blockUntilDone(ctx)
+		case attempt < 5:
+			return nil, errors.New("busy")
+		}
+		return map[string]any{"customer": "cust-Ada"}, nil
+	}}
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	handlers["crm.lookup"] = h.handle
+	store, _ := newTestStore()
+	engine, _ := storeEngine(t, handlers, store)
+	def := policyDefinition(t, "{ attempts: 3 }")
+	if result, err := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
+		t.Fatalf("Run = %s, %v; want cancelled during attempt 2", result.Status, err)
+	}
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	attempts, keys := h.seen()
+	if !reflect.DeepEqual(attempts, []int{1, 2, 3, 4, 5}) {
+		t.Errorf("attempts = %v, want [1 2 3 4 5]: the resume runs a fresh budget of 3 from attempt 3", attempts)
+	}
+	for _, key := range keys {
+		if key != keys[0] {
+			t.Errorf("keys = %v, want the same on every attempt", keys)
+			break
+		}
+	}
+}

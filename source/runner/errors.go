@@ -27,6 +27,9 @@ const (
 	ErrorTypeList = "list"
 	// ErrorTypeFail is the type of the failure a `core.fail` raises.
 	ErrorTypeFail = "fail"
+	// ErrorTypeTimeout is the type of a Handler call that failed once the
+	// deadline its Step's Policy sets had passed: a *TimeoutError.
+	ErrorTypeTimeout = "timeout"
 )
 
 // The codes a run's record gives the failures no `core.try` catches, in place
@@ -257,6 +260,53 @@ func isCatchable(err error) bool {
 	var ceiling *RepeatCeilingError
 	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
 }
+
+// TimeoutError reports a Handler call that failed once the deadline its Step's
+// Policy sets on each attempt had passed, while the run itself was live. Err
+// is what the Handler returned. It is an ordinary failure: the Step's Policy
+// retries it, and a `core.try` catches it once the Policy is spent. A run
+// whose own context ends is cancelled, never timed out.
+//
+// Its text is what the run's record shows, so it names only the Step's
+// failure; the Handler's error reaches the Go error chain through Unwrap.
+type TimeoutError struct {
+	Err error
+}
+
+// Error is the fixed message of a timed-out attempt.
+func (e *TimeoutError) Error() string { return "The step took too long and was stopped." }
+
+// Unwrap exposes the Handler's error.
+func (e *TimeoutError) Unwrap() error { return e.Err }
+
+// ErrorType is ErrorTypeTimeout.
+func (e *TimeoutError) ErrorType() string { return ErrorTypeTimeout }
+
+// NonRetryableError marks a Handler's error as one its Step's Policy does not
+// retry: the Step fails at once, whatever attempts remain. It changes nothing
+// else. Its text, its type as errorType reads it and what errors.Is and
+// errors.As find are Err's, so a `core.try` and the record see the Handler's
+// own error, and whether a `core.try` catches it is decided by Err alone. A
+// `core.try` around the Step still retries its body.
+type NonRetryableError struct {
+	Err error
+}
+
+// NonRetryable wraps err so that its Step's Policy does not retry it, and is
+// nil for a nil err. A Handler returns it for a failure no further attempt
+// can change, such as a request its provider refused as invalid.
+func NonRetryable(err error) error {
+	if err == nil {
+		return nil
+	}
+	return &NonRetryableError{Err: err}
+}
+
+// Error is Err's text.
+func (e *NonRetryableError) Error() string { return e.Err.Error() }
+
+// Unwrap exposes Err.
+func (e *NonRetryableError) Unwrap() error { return e.Err }
 
 // failError is the failure a `core.fail` raises, reaching a caller as the Err
 // of the Step's *StepError: the Step's resolved `message` and its `outcome`

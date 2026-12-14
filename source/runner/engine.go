@@ -404,13 +404,17 @@ type RunInput struct {
 // Each Step then runs in order. A Host Step has its `with:` map resolved
 // against the Scope, typed by the Component Manifest declaring its verb (see
 // Scope.ResolveStep), its Handler called, and its output recorded under
-// `steps.<id>`. A condition `core.fork` runs the first Branch whose `when`
+// `steps.<id>`; its `policy:` calls the Handler again, with the same
+// idempotency key and a rising attempt number, up to its `attempts`, and
+// bounds each call by its `timeout_ms`. A condition `core.fork` runs the first Branch whose `when`
 // holds, or its unconditional last Branch, or none; a `core.repeat` runs its
 // body, then again until its `until` holds, at most the engine's repeat
 // ceiling times per entry; a `core.for_each` runs its body once per element of
 // its list, binding `steps.<id>.item`; a `core.try` runs its body up to its
 // `attempts`, waiting `backoff_ms` between them, and when the last attempt
-// fails runs its handler with the failure bound as `steps.<id>.error`; a
+// fails runs its handler with the failure bound as `steps.<id>.error`, so a
+// try retries a region while a Step's Policy retries one Handler call, and
+// spends its attempts before a try around the Step sees the failure; a
 // `core.set_var` writes a Board variable; a `core.map` records its entries as
 // its output; a `core.end`, at any depth and on any Board, resolves its
 // `outcome` entries, each typed by the type it declares, and stops the run as
@@ -445,7 +449,7 @@ type RunInput struct {
 // the run by cancelling its context; and for StatusCancelled an error that
 // wraps context.Cause(ctx), which is ctx.Err() unless the caller cancelled with
 // a cause, checked before each Step, after a Handler fails and throughout a
-// `core.try`'s wait between attempts.
+// `core.try`'s or a Step Policy's wait between attempts.
 //
 // Once Steps have started, the run also builds its Workflow Execution, the
 // record of the run, and returns it as Result.Execution. Its `run_id` is
