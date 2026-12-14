@@ -32,6 +32,7 @@ func TestAMalformedPolicyIsRejectedAtDecode(t *testing.T) {
 		"too large for int": {"{ attempts: 9223372036854775808 }", "cannot unmarshal"},
 		"unknown key":       {"{ retries: 3 }", "field retries not found in policy"},
 		"duplicate key":     {"{ attempts: 1, attempts: 50 }", "policy attempts is defined more than once"},
+		"aliased key":       {"{ &timeout_ms attempts: 1, *timeout_ms : 50 }", "policy keys must be plain scalars"},
 		"null":              {"null", "policy must be a mapping"},
 		"no value":          {"", "policy must be a mapping"},
 		"zero attempts":     {"{ attempts: 0 }", "policy attempts must be at least 1, got 0"},

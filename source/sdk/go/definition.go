@@ -181,6 +181,11 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 { // a mapping node's Content is key, value pairs
 		key, value := node.Content[i], node.Content[i+1]
+		// An alias key carries its anchor's name in Value, so matching on Value
+		// would check the name rather than the key it resolves to.
+		if key.Kind != yaml.ScalarNode {
+			return fmt.Errorf("line %d: policy keys must be plain scalars", key.Line)
+		}
 		// Walking Content by hand skips the decoder's duplicate-key check, so
 		// without this the last of a repeated key silently wins.
 		if seen[key.Value] {
