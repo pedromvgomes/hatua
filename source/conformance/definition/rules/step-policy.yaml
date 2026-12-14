@@ -116,7 +116,12 @@ scenarios:
             - id: call
               use: block.notify
               policy: { backoff_ms: 100 }
-            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" }, policy: { attempts: 2 } }
+            - {
+                id: s2,
+                use: component.email.send,
+                with: { to: "ops@dane.dev" },
+                policy: { attempts: 2 },
+              }
     expect:
       - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: call }
       - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: done, blockId: notify }
