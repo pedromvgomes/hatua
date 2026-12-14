@@ -448,6 +448,10 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		timeout = milliseconds(int64(policy.TimeoutMs))
 	}
 	for budget := 1; ; budget++ {
+		// The copy is taken before the attempt is committed and the
+		// cancellation check, so nothing slow sits between that check and
+		// the Handler call.
+		in := copyMap(fields)
 		attempt, err := b.persist.beginAttempt(ctx, path)
 		if err != nil {
 			return b.fail(step, err)
@@ -462,7 +466,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
 			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
-		out, err := b.invoke(ctx, step, path, attempt, copyMap(fields), timeout)
+		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
 		if err == nil {
 			scope.RecordOutput(step.ID, out)
 			return b.complete(ctx, step, path, out)
