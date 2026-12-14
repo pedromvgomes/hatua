@@ -70,11 +70,12 @@ func rejectNullPolicy(data []byte) error {
 
 func nullPolicyIn(steps *yaml.Node) error {
 	for _, step := range itemsOf(steps) {
+		step = deref(step)
 		if step.Kind != yaml.MappingNode {
 			continue
 		}
 		for i := 0; i < len(step.Content); i += 2 { // key, value pairs
-			key, value := step.Content[i], step.Content[i+1]
+			key, value := step.Content[i], deref(step.Content[i+1])
 			if key.Value == "policy" && value.Tag == "!!null" {
 				return fmt.Errorf("line %d: policy must be a mapping", key.Line)
 			}
@@ -95,6 +96,7 @@ func nullPolicyIn(steps *yaml.Node) error {
 
 // valueOf is the value under key in a mapping node, or nil.
 func valueOf(node *yaml.Node, key string) *yaml.Node {
+	node = deref(node)
 	if node == nil || node.Kind != yaml.MappingNode {
 		return nil
 	}
@@ -108,10 +110,21 @@ func valueOf(node *yaml.Node, key string) *yaml.Node {
 
 // itemsOf is a sequence node's items, or none.
 func itemsOf(node *yaml.Node) []*yaml.Node {
+	node = deref(node)
 	if node == nil || node.Kind != yaml.SequenceNode {
 		return nil
 	}
 	return node.Content
+}
+
+// deref is the node an alias resolves to, or the node itself. An alias node
+// carries its anchor's name in Value and no Content, so without this a null or
+// a Step list reached through an alias hides from the walk.
+func deref(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode && n.Alias != nil {
+		return n.Alias
+	}
+	return n
 }
 
 // LoadExecution parses a Workflow Execution.

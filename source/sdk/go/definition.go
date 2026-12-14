@@ -223,12 +223,24 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 // TypeScript builder reads with: decimal, 0o octal and 0x hex.
 var yaml12Int = regexp.MustCompile(`^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$`)
 
+// yaml12Float is the YAML 1.2 core schema's finite float grammar. yaml.v3 also
+// tags 1_0.0 and 0x1p3 floats, which the TypeScript builder reads as strings.
+var yaml12Float = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
+
+// maxSafeInteger is the largest integer zod's int() accepts, Number.MAX_SAFE_INTEGER.
+const maxSafeInteger = 1<<53 - 1
+
 // policyInteger reads a Policy value as the TypeScript builder does, so a
 // document both SDKs load agrees on every number. yaml.v3 follows YAML 1.1,
 // which reads 010 as octal 8 where YAML 1.2 reads 10, and tags 2.0 a float
 // where the builder sees the integer 2. Decode alone truncates a float into an
 // int, so 1.5 would load as 1.
 func policyInteger(value *yaml.Node) (int, error) {
+	// An alias node carries its anchor's name in Value, so reading it in place
+	// checks the name rather than the number the builder resolves it to.
+	if value.Kind == yaml.AliasNode && value.Alias != nil {
+		value = value.Alias
+	}
 	switch value.ShortTag() {
 	case "!!int":
 		s := value.Value
@@ -240,12 +252,15 @@ func policyInteger(value *yaml.Node) (int, error) {
 			base = map[byte]int{'o': 8, 'x': 16}[s[1]]
 			s = s[2:]
 		}
-		n, err := strconv.ParseInt(s, base, strconv.IntSize)
-		if err != nil {
+		n, err := strconv.ParseInt(s, base, 64)
+		if err != nil || n > maxSafeInteger || n < -maxSafeInteger {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(n), nil
 	case "!!float":
+		if !yaml12Float.MatchString(value.Value) {
+			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
+		}
 		var f float64
 		if err := value.Decode(&f); err != nil {
 			return 0, err
@@ -253,8 +268,7 @@ func policyInteger(value *yaml.Node) (int, error) {
 		if math.Trunc(f) != f {
 			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
 		}
-		// float64(math.MaxInt) rounds up to 2^63, so the upper bound is exclusive.
-		if f < math.MinInt || f >= -math.MinInt {
+		if f > maxSafeInteger || f < -maxSafeInteger {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(f), nil

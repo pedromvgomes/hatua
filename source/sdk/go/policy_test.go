@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func policyDocument(policy string) []byte {
@@ -26,21 +28,25 @@ steps:
 
 func TestAMalformedPolicyIsRejectedAtDecode(t *testing.T) {
 	cases := map[string]struct{ policy, want string }{
-		"not a mapping":           {"3", "policy must be a mapping"},
-		"a float":                 {"{ attempts: 1.5 }", "policy attempts must be an integer"},
-		"a string":                {"{ timeout_ms: soon }", "policy timeout_ms must be an integer"},
-		"too large for int":       {"{ attempts: 9223372036854775808 }", "policy attempts is out of range"},
-		"a float too large":       {"{ attempts: 1e300 }", "policy attempts is out of range"},
-		"a non-integral exponent": {"{ attempts: 2.5e0 }", "policy attempts must be an integer"},
-		"not a YAML 1.2 integer":  {"{ attempts: 1_000 }", "policy attempts must be an integer"},
-		"unknown key":             {"{ retries: 3 }", "field retries not found in policy"},
-		"duplicate key":           {"{ attempts: 1, attempts: 50 }", "policy attempts is defined more than once"},
-		"aliased key":             {"{ &timeout_ms attempts: 1, *timeout_ms : 50 }", "policy keys must be plain scalars"},
-		"null":                    {"null", "policy must be a mapping"},
-		"no value":                {"", "policy must be a mapping"},
-		"zero attempts":           {"{ attempts: 0 }", "policy attempts must be at least 1, got 0"},
-		"negative backoff":        {"{ backoff_ms: -1 }", "policy backoff_ms must be at least 0, got -1"},
-		"zero timeout":            {"{ timeout_ms: 0 }", "policy timeout_ms must be at least 1, got 0"},
+		"not a mapping":                   {"3", "policy must be a mapping"},
+		"a float":                         {"{ attempts: 1.5 }", "policy attempts must be an integer"},
+		"a string":                        {"{ timeout_ms: soon }", "policy timeout_ms must be an integer"},
+		"too large for int":               {"{ attempts: 9223372036854775808 }", "policy attempts is out of range"},
+		"a float too large":               {"{ attempts: 1e300 }", "policy attempts is out of range"},
+		"a non-integral exponent":         {"{ attempts: 2.5e0 }", "policy attempts must be an integer"},
+		"not a YAML 1.2 integer":          {"{ attempts: 1_000 }", "policy attempts must be an integer"},
+		"unknown key":                     {"{ retries: 3 }", "field retries not found in policy"},
+		"duplicate key":                   {"{ attempts: 1, attempts: 50 }", "policy attempts is defined more than once"},
+		"aliased key":                     {"{ &timeout_ms attempts: 1, *timeout_ms : 50 }", "policy keys must be plain scalars"},
+		"null":                            {"null", "policy must be a mapping"},
+		"no value":                        {"", "policy must be a mapping"},
+		"a float with underscores":        {"{ attempts: 1_0.0 }", "policy attempts must be an integer, got 1_0.0"},
+		"a hex float":                     {"{ attempts: !!float 0x1p3 }", "policy attempts must be an integer, got 0x1p3"},
+		"above the safe integers":         {"{ attempts: 9007199254740992 }", "policy attempts is out of range, got 9007199254740992"},
+		"a float above the safe integers": {"{ attempts: 9007199254740992.0 }", "policy attempts is out of range, got 9007199254740992.0"},
+		"zero attempts":                   {"{ attempts: 0 }", "policy attempts must be at least 1, got 0"},
+		"negative backoff":                {"{ backoff_ms: -1 }", "policy backoff_ms must be at least 0, got -1"},
+		"zero timeout":                    {"{ timeout_ms: 0 }", "policy timeout_ms must be at least 1, got 0"},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -182,5 +188,163 @@ func TestAPolicyValueReadsAsTheBuilderReadsIt(t *testing.T) {
 				t.Fatalf("attempts %s decoded as %d, want %d", c.attempts, got, c.want)
 			}
 		})
+	}
+}
+
+func TestAPolicyAtEachMinimumLoads(t *testing.T) {
+	def, err := LoadDefinition(policyDocument("{ attempts: 1, backoff_ms: 0, timeout_ms: 1 }"))
+	if err != nil {
+		t.Fatalf("a policy at its minimums was rejected: %v", err)
+	}
+	if got := *def.Steps[0].Policy; got != (Policy{Attempts: 1, BackoffMs: 0, TimeoutMs: 1}) {
+		t.Fatalf("policy decoded as %+v", got)
+	}
+}
+
+func TestAnAliasedPolicyValueReadsAsItsAnchor(t *testing.T) {
+	def, err := LoadDefinition([]byte(`
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: first
+    use: crm.lookup
+    policy: { attempts: &budget 3 }
+  - id: second
+    use: crm.lookup
+    policy: { attempts: *budget }
+`))
+	if err != nil {
+		t.Fatalf("an aliased policy value was rejected: %v", err)
+	}
+	for _, s := range def.Steps {
+		if s.Policy == nil || s.Policy.Attempts != 3 {
+			t.Fatalf("step %s policy is %+v, want 3 attempts", s.ID, s.Policy)
+		}
+	}
+}
+
+func TestANullPolicyReachedThroughAnAliasIsRejected(t *testing.T) {
+	cases := map[string]string{
+		"an aliased null": `
+steps:
+  - id: seed
+    use: crm.lookup
+    with: { exemplar: &none null }
+  - id: lookup
+    use: crm.lookup
+    policy: *none
+`,
+		"an aliased steps list": `
+steps:
+  - id: seed
+    use: crm.lookup
+    with:
+      template: &shared
+        - id: lookup
+          use: crm.lookup
+          policy: null
+  - id: each
+    use: core.for_each
+    with: { items: [] }
+    steps: *shared
+`,
+		"an aliased step": `
+steps:
+  - id: seed
+    use: crm.lookup
+    with:
+      template: &shared { id: lookup, use: crm.lookup, policy: null }
+  - id: each
+    use: core.for_each
+    with: { items: [] }
+    steps: [*shared]
+`,
+	}
+	for name, steps := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte("id: wf_policy\nname: Policy\nversion: 1\nstatus: published\n" + steps))
+			if err == nil || !strings.Contains(err.Error(), "policy must be a mapping") {
+				t.Fatalf("a null policy behind an alias was not rejected: %v", err)
+			}
+		})
+	}
+}
+
+// scalarNode is the first node of a YAML source; a sequence yields its last
+// item, so `[&n 3, *n]` yields the alias.
+func scalarNode(t *testing.T, source string) *yaml.Node {
+	t.Helper()
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte(source), &doc); err != nil {
+		t.Fatalf("%s did not parse: %v", source, err)
+	}
+	node := doc.Content[0]
+	if node.Kind == yaml.SequenceNode {
+		node = node.Content[len(node.Content)-1]
+	}
+	return node
+}
+
+// Every path through policyInteger, with the largest accepted and smallest
+// refused value on each side of each bound.
+func TestPolicyIntegerReadsEachSpellingAndBound(t *testing.T) {
+	cases := map[string]struct {
+		source string
+		want   int
+		err    string
+	}{
+		"zero":                            {"0", 0, ""},
+		"one":                             {"1", 1, ""},
+		"a negative integer":              {"-1", -1, ""},
+		"the largest safe integer":        {"9007199254740991", maxSafeInteger, ""},
+		"above the safe integers":         {"9007199254740992", 0, "is out of range, got 9007199254740992"},
+		"the smallest safe integer":       {"-9007199254740991", -maxSafeInteger, ""},
+		"below the safe integers":         {"-9007199254740992", 0, "is out of range, got -9007199254740992"},
+		"beyond int64":                    {"9223372036854775808", 0, "is out of range, got 9223372036854775808"},
+		"0x the largest safe integer":     {"0x1FFFFFFFFFFFFF", maxSafeInteger, ""},
+		"0x above the safe integers":      {"0x20000000000000", 0, "is out of range, got 0x20000000000000"},
+		"0o octal":                        {"0o10", 8, ""},
+		"a leading zero":                  {"010", 10, ""},
+		"an underscored integer":          {"1_000", 0, "must be an integer, got 1_000"},
+		"an integral float":               {"2.0", 2, ""},
+		"a float zero":                    {"0.0", 0, ""},
+		"a float one":                     {"1.0", 1, ""},
+		"a fractional float":              {"1.5", 0, "must be an integer, got 1.5"},
+		"a fractional exponent":           {"2.5e0", 0, "must be an integer, got 2.5e0"},
+		"an integral exponent":            {"25e-1", 0, "must be an integer, got 25e-1"},
+		"the largest safe float":          {"9007199254740991.0", maxSafeInteger, ""},
+		"a float above the safe integers": {"9007199254740992.0", 0, "is out of range, got 9007199254740992.0"},
+		"the smallest safe float":         {"-9007199254740991.0", -maxSafeInteger, ""},
+		"a float below the safe integers": {"-9007199254740992.0", 0, "is out of range, got -9007199254740992.0"},
+		"a float with underscores":        {"1_0.0", 0, "must be an integer, got 1_0.0"},
+		"a hex float":                     {"!!float 0x1p3", 0, "must be an integer, got 0x1p3"},
+		"an untagged hex float":           {"0x1p3", 0, "must be an integer"},
+		"infinity":                        {".inf", 0, "must be an integer, got .inf"},
+		"a string":                        {"soon", 0, "must be an integer"},
+		"an alias":                        {"[&n 3, *n]", 3, ""},
+		"an alias of a refused value":     {"[&n 1.5, *n]", 0, "must be an integer, got 1.5"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, err := policyInteger(scalarNode(t, c.source))
+			if got != c.want {
+				t.Fatalf("%s read as %d, want %d", c.source, got, c.want)
+			}
+			if c.err == "" && err != nil {
+				t.Fatalf("%s was refused: %v", c.source, err)
+			}
+			if c.err != "" && (err == nil || err.Error() != c.err) {
+				t.Fatalf("%s gave error %v, want %q", c.source, err, c.err)
+			}
+		})
+	}
+}
+
+func TestPolicyIntegerRefusesAFloatTagItCannotDecode(t *testing.T) {
+	got, err := policyInteger(scalarNode(t, "!!float 1e400"))
+	if got != 0 || err == nil {
+		t.Fatalf("!!float 1e400 read as %d, %v", got, err)
 	}
 }
