@@ -65,9 +65,6 @@ func LoadDefinition(data []byte) (*Definition, error) {
 // the typed decode sees and this walk does not, and a tagged key such as
 // `!!binary cG9saWN5` decodes to a spelling (`policy`) its Value does not show.
 func rejectNullPolicy(doc *yaml.Node) error {
-	if len(doc.Content) == 0 {
-		return nil
-	}
 	root := doc.Content[0]
 	if err := plainKeys(root); err != nil {
 		return err

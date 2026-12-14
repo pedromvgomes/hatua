@@ -492,3 +492,7 @@ func TestNonRetryableOfNilIsNil(t *testing.T) {
 		t.Fatalf("NonRetryable(nil) = %v, want nil", err)
 	}
 }
+
+func TestAbandoningAnAttemptWithoutAPersisterIsANoop(t *testing.T) {
+	(*persister)(nil).abandonAttempt(Path("lookup"))
+}

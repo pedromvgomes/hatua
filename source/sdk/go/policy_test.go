@@ -275,6 +275,26 @@ steps:
     use: crm.lookup
     !!binary cG9saWN5: ~
 `, 9},
+		"a merge key in a block": {`
+blocks:
+  - <<: { id: lookups }
+    steps:
+      - id: lookup
+        use: crm.lookup
+steps:
+  - id: done
+    use: core.end
+`, 7},
+		"a merge key in a branch": {`
+steps:
+  - id: fork
+    use: core.branch
+    branches:
+      - <<: { label: left }
+        steps:
+          - id: lookup
+            use: crm.lookup
+`, 10},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -442,5 +462,27 @@ func TestPolicyIntegerRefusesAFloatTagItCannotDecode(t *testing.T) {
 	got, err := policyInteger(scalarNode(t, "!!float 1e400"))
 	if got != 0 || err == nil {
 		t.Fatalf("!!float 1e400 read as %d, %v", got, err)
+	}
+}
+
+func TestALoadedDefinitionWithAMergeKeyAtTheRootIsRefused(t *testing.T) {
+	_, err := LoadDefinition([]byte("<<: { name: Policy }\nid: wf_policy\nversion: 1\nstatus: published\nsteps:\n  - id: done\n    use: core.end\n"))
+	if err == nil || !strings.Contains(err.Error(), "line 1: step keys must be plain scalars") {
+		t.Fatalf("a root merge key was not refused: %v", err)
+	}
+}
+
+func TestAnItemThatIsNotAMappingIsPassedOverByThePolicyWalk(t *testing.T) {
+	cases := map[string]string{
+		"a null step":  "steps:\n  - ~\n  - { id: lookup, use: crm.lookup, policy: null }\n",
+		"a null block": "blocks:\n  - ~\n  - id: b\n    steps:\n      - { id: lookup, use: crm.lookup, policy: null }\nsteps:\n  - { id: done, use: core.end }\n",
+	}
+	for name, body := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte("id: wf_policy\nname: Policy\nversion: 1\nstatus: published\n" + body))
+			if err == nil || !strings.Contains(err.Error(), "policy must be a mapping") {
+				t.Fatalf("the null policy after a null item was not rejected: %v", err)
+			}
+		})
 	}
 }
