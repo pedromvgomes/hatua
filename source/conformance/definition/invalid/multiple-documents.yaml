@@ -1,0 +1,19 @@
+# expect: SCHEMA_INVALID
+#
+# A source is one document. Anything after a `---` would be dropped by a reader
+# that stops at the first, so every reader refuses it.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+---
+id: wf2
+name: W2
+version: 1
+status: draft
+steps:
+  - id: fetch
+    use: component.inbox.fetch

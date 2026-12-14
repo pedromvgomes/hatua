@@ -1,7 +1,9 @@
 package hatua
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 
 	"gopkg.in/yaml.v3"
@@ -20,6 +22,11 @@ func decode(data []byte, into any, what string) error {
 	dec.KnownFields(true)
 	if err := dec.Decode(into); err != nil {
 		return fmt.Errorf("not a valid %s: %w", what, err)
+	}
+	// A second document would be silently dropped, while the builder refuses a
+	// source that holds more than one.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("not a valid %s: the source holds more than one YAML document", what)
 	}
 	return nil
 }

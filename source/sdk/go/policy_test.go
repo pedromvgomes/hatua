@@ -73,3 +73,10 @@ blocks:
 		t.Fatalf("a null policy in a block's handler was not rejected: %v", err)
 	}
 }
+
+func TestASourceWithMoreThanOneDocumentIsRejected(t *testing.T) {
+	_, err := LoadDefinition(append(policyDocument("{ attempts: 2 }"), []byte("---\nid: second\n")...))
+	if err == nil || !strings.Contains(err.Error(), "more than one YAML document") {
+		t.Fatalf("a second document was not rejected: %v", err)
+	}
+}
