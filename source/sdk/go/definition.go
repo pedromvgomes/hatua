@@ -253,7 +253,9 @@ func policyInteger(value *yaml.Node) (int, error) {
 			s = s[2:]
 		}
 		n, err := strconv.ParseInt(s, base, 64)
-		if err != nil || n > maxSafeInteger || n < -maxSafeInteger {
+		// The platform int bound matters only where int is 32 bits, and there int(n)
+		// would wrap a value the safe-integer bound lets through.
+		if err != nil || n > maxSafeInteger || n < -maxSafeInteger || n > math.MaxInt || n < math.MinInt {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(n), nil
@@ -268,7 +270,7 @@ func policyInteger(value *yaml.Node) (int, error) {
 		if math.Trunc(f) != f {
 			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
 		}
-		if f > maxSafeInteger || f < -maxSafeInteger {
+		if f > maxSafeInteger || f < -maxSafeInteger || f > math.MaxInt || f < math.MinInt {
 			return 0, fmt.Errorf("is out of range, got %s", value.Value)
 		}
 		return int(f), nil

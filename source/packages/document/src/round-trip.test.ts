@@ -207,9 +207,10 @@ describe('a document with a try and a loop', () => {
 
 /*
  * A `%YAML 1.1` directive selects the YAML 1.1 schema in the yaml library,
- * which reads `010` as octal 8. The Go SDK reads every document by the YAML 1.2
- * core schema, so a builder that honoured the directive would hand the runner a
- * different retry count from the one the builder showed.
+ * which reads `010` as octal 8. The builder reads every document by the YAML 1.2
+ * core schema, and the Go SDK refuses the integer spellings the two schemas read
+ * differently, so no value reaches the runner as anything other than what the
+ * builder showed.
  */
 const UNDER_A_YAML_1_1_DIRECTIVE = `%YAML 1.1
 ---

@@ -173,7 +173,6 @@ func TestAPolicyValueReadsAsTheBuilderReadsIt(t *testing.T) {
 		want     int
 	}{
 		"an integral float": {"2.0", 2},
-		"a leading zero":    {"010", 10},
 		"0o octal":          {"0o10", 8},
 		"0x hex":            {"0x10", 16},
 		"a plus sign":       {"+3", 3},
@@ -191,15 +190,83 @@ func TestAPolicyValueReadsAsTheBuilderReadsIt(t *testing.T) {
 	}
 }
 
-// A `%YAML 1.1` directive does not change how a Policy value reads: both SDKs
-// read by the YAML 1.2 core schema, where `010` is decimal 10, not octal 8.
-func TestAPolicyValueUnderAYAML11DirectiveReadsByTheCoreSchema(t *testing.T) {
-	def, err := LoadDefinition([]byte("%YAML 1.1\n---" + string(policyDocument("{ attempts: 010 }"))))
-	if err != nil {
-		t.Fatalf("a document under a %%YAML 1.1 directive did not load: %v", err)
+// yaml.v3 resolves these by YAML 1.1 rules and the builder by the YAML 1.2 core
+// schema, so each would load as a different value, or a number in one and a
+// string in the other.
+func TestAnIntegerSpelledDifferentlyInYAML12IsRefused(t *testing.T) {
+	cases := map[string]struct {
+		document string
+		line     int
+	}{
+		"a version with a leading zero": {"id: wf\nname: W\nversion: 010\nstatus: draft\nsteps: []\n", 3},
+		"an underscored input":          {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { n: 1_000 }\n", 8},
+		"a binary input":                {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { n: 0b1 }\n", 8},
+		"a policy value":                {string(policyDocument("{ attempts: 010 }")), 12},
+		"under a %YAML 1.1 directive":   {"%YAML 1.1\n---\nid: wf\nname: W\nversion: 010\nstatus: draft\nsteps: []\n", 5},
+		"an explicitly tagged int":      {"id: wf\nname: W\nversion: !!int 010\nstatus: draft\nsteps: []\n", 3},
 	}
-	if got := def.Steps[0].Policy.Attempts; got != 10 {
-		t.Fatalf("attempts 010 decoded as %d, want 10", got)
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte(c.document))
+			want := fmt.Sprintf("line %d: integer", c.line)
+			if err == nil || !strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "reads differently in YAML 1.2") {
+				t.Fatalf("the integer was not refused with %q: %v", want, err)
+			}
+		})
+	}
+}
+
+func TestAnIntegerSpelledAlikeInYAML12Loads(t *testing.T) {
+	def, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: a
+    use: x.y
+    with: { quoted: "010", zero: 0, negative: -3, octal: 0o10, hex: 0x10, 010: key }
+`))
+	if err != nil {
+		t.Fatalf("a document with YAML 1.2 integers was refused: %v", err)
+	}
+	if got := def.Steps[0].With["quoted"]; got != "010" {
+		t.Fatalf("quoted 010 decoded as %#v, want the string", got)
+	}
+}
+
+func TestAStepKeyThatIsNotAPlainScalarIsRefused(t *testing.T) {
+	cases := map[string]struct {
+		steps string
+		line  int
+	}{
+		"an aliased policy key": {`
+steps:
+  - id: seed
+    use: crm.lookup
+    with: { &p policy: 1 }
+  - id: lookup
+    use: crm.lookup
+    *p : null
+`, 12},
+		"a merged null policy": {`
+steps:
+  - id: seed
+    use: crm.lookup
+    with: &base { policy: null }
+  - id: lookup
+    use: crm.lookup
+    <<: *base
+`, 12},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte("id: wf_policy\nname: Policy\nversion: 1\nstatus: published\n" + c.steps))
+			want := fmt.Sprintf("line %d: step keys must be plain scalars", c.line)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("the key was not refused with %q: %v", want, err)
+			}
+		})
 	}
 }
 
@@ -304,7 +371,7 @@ func scalarNode(t *testing.T, source string) *yaml.Node {
 func TestPolicyIntegerReadsEachSpellingAndBound(t *testing.T) {
 	cases := map[string]struct {
 		source string
-		want   int
+		want   int64
 		err    string
 	}{
 		"zero":                            {"0", 0, ""},
@@ -341,7 +408,7 @@ func TestPolicyIntegerReadsEachSpellingAndBound(t *testing.T) {
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
 			got, err := policyInteger(scalarNode(t, c.source))
-			if got != c.want {
+			if int64(got) != c.want {
 				t.Fatalf("%s read as %d, want %d", c.source, got, c.want)
 			}
 			if c.err == "" && err != nil {

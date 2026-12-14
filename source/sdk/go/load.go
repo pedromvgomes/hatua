@@ -37,7 +37,14 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	if err := decode(data, &doc, "Workflow Definition"); err != nil {
 		return nil, err
 	}
-	if err := rejectNullPolicy(data); err != nil {
+	var raw yaml.Node
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
+	if err := rejectIntegerSpellings(&raw); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
+	if err := rejectNullPolicy(&raw); err != nil {
 		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
 	}
 	if err := doc.Validate(); err != nil {
@@ -51,16 +58,26 @@ func LoadDefinition(data []byte) (*Definition, error) {
 // while the schema and zod refuse it; the raw node tree is the only place the
 // difference is still visible. It walks the Step tree alone, because a `policy`
 // key inside a Step's `with` is input data, not a Policy.
-func rejectNullPolicy(data []byte) error {
-	var doc yaml.Node
-	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
-		return err
+//
+// The walk finds `steps`, `blocks`, `branches`, `handler` and `policy` by a key's
+// Value, so a mapping on its path whose keys are not plain scalars is refused: an
+// alias key carries its anchor's name, and a `<<` merge key brings in keys the
+// typed decode sees and this walk does not.
+func rejectNullPolicy(doc *yaml.Node) error {
+	if len(doc.Content) == 0 {
+		return nil
 	}
 	root := doc.Content[0]
+	if err := plainKeys(root); err != nil {
+		return err
+	}
 	if err := nullPolicyIn(valueOf(root, "steps")); err != nil {
 		return err
 	}
 	for _, block := range itemsOf(valueOf(root, "blocks")) {
+		if err := plainKeys(block); err != nil {
+			return err
+		}
 		if err := nullPolicyIn(valueOf(block, "steps")); err != nil {
 			return err
 		}
@@ -74,6 +91,9 @@ func nullPolicyIn(steps *yaml.Node) error {
 		if step.Kind != yaml.MappingNode {
 			continue
 		}
+		if err := plainKeys(step); err != nil {
+			return err
+		}
 		for i := 0; i < len(step.Content); i += 2 { // key, value pairs
 			key, value := step.Content[i], deref(step.Content[i+1])
 			if key.Value == "policy" && value.Tag == "!!null" {
@@ -86,9 +106,54 @@ func nullPolicyIn(steps *yaml.Node) error {
 			}
 		}
 		for _, branch := range itemsOf(valueOf(step, "branches")) {
+			if err := plainKeys(branch); err != nil {
+				return err
+			}
 			if err := nullPolicyIn(valueOf(branch, "steps")); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+// plainKeys refuses a mapping whose keys are not all plain scalars.
+func plainKeys(node *yaml.Node) error {
+	node = deref(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if key := node.Content[i]; key.Kind != yaml.ScalarNode || key.ShortTag() == "!!merge" {
+			return fmt.Errorf("line %d: step keys must be plain scalars", key.Line)
+		}
+	}
+	return nil
+}
+
+// yaml11Integer is an integer spelling yaml.v3 reads by YAML 1.1 rules: a
+// decimal with a leading zero, which it reads as octal.
+var yaml11Integer = regexp.MustCompile(`^[-+]?0[0-9]`)
+
+// rejectIntegerSpellings refuses a scalar yaml.v3 resolves to an integer by a
+// spelling the YAML 1.2 core schema reads differently. The builder reads by the
+// core schema, so without this `version: 010` loads as 8 here and 10 there, and
+// `1_000`, `0b1` or `0X1A` load as numbers here and strings there. A quoted
+// scalar resolves to a string in both and is not checked; nor is a mapping key,
+// which decodes to its text.
+func rejectIntegerSpellings(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int" &&
+		(!yaml12Int.MatchString(node.Value) || yaml11Integer.MatchString(node.Value)) {
+		return fmt.Errorf("line %d: integer %s reads differently in YAML 1.2; "+
+			"write it without a leading zero or underscore, in decimal, 0o octal or 0x hex",
+			node.Line, node.Value)
+	}
+	for i, child := range node.Content {
+		if node.Kind == yaml.MappingNode && i%2 == 0 {
+			continue
+		}
+		if err := rejectIntegerSpellings(child); err != nil {
+			return err
 		}
 	}
 	return nil
