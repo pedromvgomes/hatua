@@ -178,7 +178,7 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 		{"backoff_ms", 0, &decoded.BackoffMs},
 		{"timeout_ms", 1, &decoded.TimeoutMs},
 	}
-	for i := 0; i+1 < len(node.Content); i += 2 {
+	for i := 0; i < len(node.Content); i += 2 { // a mapping node's Content is key, value pairs
 		key, value := node.Content[i], node.Content[i+1]
 		known := false
 		for _, field := range fields {

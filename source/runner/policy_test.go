@@ -356,3 +356,9 @@ func TestMillisecondsSaturatesInsteadOfOverflowing(t *testing.T) {
 		}
 	}
 }
+
+func TestNonRetryableOfNilIsNil(t *testing.T) {
+	if err := NonRetryable(nil); err != nil {
+		t.Fatalf("NonRetryable(nil) = %v, want nil", err)
+	}
+}
