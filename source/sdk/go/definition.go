@@ -2,6 +2,9 @@ package hatua
 
 import (
 	"fmt"
+	"math"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -198,13 +201,11 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 				continue
 			}
 			known = true
-			// Decode alone truncates a float into an int, so 1.5 would load as 1.
-			if value.ShortTag() != "!!int" {
-				return fmt.Errorf("line %d: policy %s must be an integer", value.Line, field.key)
+			n, err := policyInteger(value)
+			if err != nil {
+				return fmt.Errorf("line %d: policy %s %w", value.Line, field.key, err)
 			}
-			if err := value.Decode(field.into); err != nil {
-				return err
-			}
+			*field.into = n
 			if *field.into < field.minimum {
 				return fmt.Errorf("line %d: policy %s must be at least %d, got %d",
 					value.Line, field.key, field.minimum, *field.into)
@@ -216,6 +217,49 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 	}
 	*p = decoded
 	return nil
+}
+
+// yaml12Int is the YAML 1.2 core schema's integer grammar, the one the
+// TypeScript builder reads with: decimal, 0o octal and 0x hex.
+var yaml12Int = regexp.MustCompile(`^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$`)
+
+// policyInteger reads a Policy value as the TypeScript builder does, so a
+// document both SDKs load agrees on every number. yaml.v3 follows YAML 1.1,
+// which reads 010 as octal 8 where YAML 1.2 reads 10, and tags 2.0 a float
+// where the builder sees the integer 2. Decode alone truncates a float into an
+// int, so 1.5 would load as 1.
+func policyInteger(value *yaml.Node) (int, error) {
+	switch value.ShortTag() {
+	case "!!int":
+		s := value.Value
+		if !yaml12Int.MatchString(s) {
+			return 0, fmt.Errorf("must be an integer, got %s", s)
+		}
+		base := 10
+		if strings.HasPrefix(s, "0o") || strings.HasPrefix(s, "0x") {
+			base = map[byte]int{'o': 8, 'x': 16}[s[1]]
+			s = s[2:]
+		}
+		n, err := strconv.ParseInt(s, base, strconv.IntSize)
+		if err != nil {
+			return 0, fmt.Errorf("is out of range, got %s", value.Value)
+		}
+		return int(n), nil
+	case "!!float":
+		var f float64
+		if err := value.Decode(&f); err != nil {
+			return 0, err
+		}
+		if math.Trunc(f) != f {
+			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
+		}
+		// float64(math.MaxInt) rounds up to 2^63, so the upper bound is exclusive.
+		if f < math.MinInt || f >= -math.MinInt {
+			return 0, fmt.Errorf("is out of range, got %s", value.Value)
+		}
+		return int(f), nil
+	}
+	return 0, fmt.Errorf("must be an integer")
 }
 
 // Branch is one labelled path of a fork. Order matters in a condition fork:

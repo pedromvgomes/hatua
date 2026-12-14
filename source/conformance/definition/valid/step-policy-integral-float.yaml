@@ -1,0 +1,14 @@
+# A Policy value written as a float with no fractional part is the integer it
+# names: the YAML tags 2.0 a float, and both SDKs read it as 2 attempts.
+id: wf_step_policy_integral_float
+name: Step policy integral float
+version: 1
+status: draft
+triggers:
+  - id: manual
+    use: core.manual
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+    policy:
+      attempts: 2.0
