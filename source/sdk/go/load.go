@@ -30,10 +30,81 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	if err := decode(data, &doc, "Workflow Definition"); err != nil {
 		return nil, err
 	}
+	if err := rejectNullPolicy(data); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
 	if err := doc.Validate(); err != nil {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// rejectNullPolicy refuses a Step whose `policy` is an explicit null. yaml.v3
+// never calls an Unmarshaler for a null node, so `policy:` decodes as no Policy
+// while the schema and zod refuse it; the raw node tree is the only place the
+// difference is still visible. It walks the Step tree alone, because a `policy`
+// key inside a Step's `with` is input data, not a Policy.
+func rejectNullPolicy(data []byte) error {
+	var doc yaml.Node
+	if err := yaml.Unmarshal(data, &doc); err != nil || len(doc.Content) == 0 {
+		return err
+	}
+	root := doc.Content[0]
+	if err := nullPolicyIn(valueOf(root, "steps")); err != nil {
+		return err
+	}
+	for _, block := range itemsOf(valueOf(root, "blocks")) {
+		if err := nullPolicyIn(valueOf(block, "steps")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nullPolicyIn(steps *yaml.Node) error {
+	for _, step := range itemsOf(steps) {
+		if step.Kind != yaml.MappingNode {
+			continue
+		}
+		for i := 0; i < len(step.Content); i += 2 { // key, value pairs
+			key, value := step.Content[i], step.Content[i+1]
+			if key.Value == "policy" && value.Tag == "!!null" {
+				return fmt.Errorf("line %d: policy must be a mapping", key.Line)
+			}
+		}
+		for _, nested := range []*yaml.Node{valueOf(step, "steps"), valueOf(step, "handler")} {
+			if err := nullPolicyIn(nested); err != nil {
+				return err
+			}
+		}
+		for _, branch := range itemsOf(valueOf(step, "branches")) {
+			if err := nullPolicyIn(valueOf(branch, "steps")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// valueOf is the value under key in a mapping node, or nil.
+func valueOf(node *yaml.Node, key string) *yaml.Node {
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// itemsOf is a sequence node's items, or none.
+func itemsOf(node *yaml.Node) []*yaml.Node {
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil
+	}
+	return node.Content
 }
 
 // LoadExecution parses a Workflow Execution.

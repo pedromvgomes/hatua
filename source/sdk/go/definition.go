@@ -178,8 +178,15 @@ func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
 		{"backoff_ms", 0, &decoded.BackoffMs},
 		{"timeout_ms", 1, &decoded.TimeoutMs},
 	}
+	seen := map[string]bool{}
 	for i := 0; i < len(node.Content); i += 2 { // a mapping node's Content is key, value pairs
 		key, value := node.Content[i], node.Content[i+1]
+		// Walking Content by hand skips the decoder's duplicate-key check, so
+		// without this the last of a repeated key silently wins.
+		if seen[key.Value] {
+			return fmt.Errorf("line %d: policy %s is defined more than once", key.Line, key.Value)
+		}
+		seen[key.Value] = true
 		known := false
 		for _, field := range fields {
 			if field.key != key.Value {

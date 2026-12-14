@@ -1,0 +1,12 @@
+# expect: SCHEMA_INVALID
+#
+# A `policy` key with no value is a null, not an absent Policy. Leaving the key
+# out is how a Step says it has no Policy.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+    policy:
