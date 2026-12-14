@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -402,42 +403,120 @@ func declaredValues(scope *Scope, step hatua.Step, slots []expressions.Slot, dec
 	return out, nil
 }
 
+// milliseconds is ms as a Duration, saturating at the longest Duration instead
+// of overflowing: a wrapped negative backoff would fire at once and a wrapped
+// timeout could become a tiny deadline.
+func milliseconds(ms int64) time.Duration {
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // component runs a Step whose verb is the Host's: its fields resolved against
 // scope and typed by the verb's manifest, its Handler called, and its output
 // recorded.
 //
-// The attempt is counted and committed before the Handler is called, and the
-// Handler's context carries the Step's idempotency key and attempt number,
+// The Step's Policy calls the Handler up to `attempts` times, waiting
+// `backoff_ms` between calls, and bounds each call by `timeout_ms`; a Step
+// with no Policy calls it once with no deadline. Each attempt is counted and
+// committed before the Handler is called, and the Handler's context carries
+// the Step's idempotency key, the same on every attempt, its attempt number,
 // its Checkpoint when the run has a Store, and the Engine's Resources.
 //
-// A Handler that fails after the run's context is done stops the run as
-// cancelled rather than failed, carrying both the context's cause and the
-// Step's error; a Session lost while the Handler ran is that cause.
+// The budget of `attempts` is local to this call, as a `core.try`'s is: a
+// resumed Step starts a fresh budget while its attempt number keeps rising
+// from the Run State. Only the attempt that ran last reaches the record and
+// the trace, so a Step that fails and then succeeds is traced once.
+//
+// The retrying stops early, handing the last failure back, where a `core.try`
+// would stop retrying: on an uncatchable error, the run's own `core.stop` or
+// lost Session, and also on an error a Handler marked with NonRetryable. An
+// attempt that cannot be committed fails the Step at once, as does a run
+// cancelled during the wait between attempts, with the *cancelError the wait
+// returns.
 func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step, path Path) error {
 	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 	if err != nil {
 		return b.fail(step, err)
 	}
 	b.record.input(step, fields)
-	attempt, err := b.persist.beginAttempt(ctx, path)
-	if err != nil {
-		return b.fail(step, err)
+	attempts, backoff, timeout := 1, time.Duration(0), time.Duration(0)
+	if policy := step.Policy; policy != nil {
+		attempts = max(1, policy.Attempts)
+		backoff = milliseconds(int64(policy.BackoffMs))
+		timeout = milliseconds(int64(policy.TimeoutMs))
 	}
-	out, err := b.handlers[step.Use](b.persist.handlerContext(ctx, path, attempt), fields)
-	if err != nil {
-		stepErr := b.fail(step, err)
-		if ctx.Err() != nil {
-			at := fmt.Sprintf("while step %q ran", hatua.StepKey(b.board, step.ID))
-			cause := context.Cause(ctx)
-			if errors.Is(err, cause) {
-				return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w", stepErr))
-			}
-			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr))
+	for budget := 1; ; budget++ {
+		// The copy is taken before the attempt is committed and the
+		// cancellation check, so nothing slow sits between that check and
+		// the Handler call.
+		in := copyMap(fields)
+		attempt, err := b.persist.beginAttempt(ctx, path)
+		if err != nil {
+			return b.fail(step, err)
 		}
-		return stepErr
+		// The attempt is committed on a context detached from the run's
+		// cancellation, so it can succeed after ctx is done. Without this
+		// check the Handler would run an attempt the caller already
+		// cancelled. The attempt is uncounted, so a resume numbers the
+		// Handler's next call as the attempt it is.
+		if ctx.Err() != nil {
+			b.persist.abandonAttempt(path)
+			at := fmt.Sprintf("while step %q began an attempt", step.ID)
+			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+		}
+		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
+		if err == nil {
+			scope.RecordOutput(step.ID, out)
+			return b.complete(ctx, step, path, out)
+		}
+		var marked *NonRetryableError
+		if budget >= attempts || !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) || errors.As(err, &marked) {
+			return err
+		}
+		if err := wait(ctx, step, backoff); err != nil {
+			return err
+		}
 	}
-	scope.RecordOutput(step.ID, out)
-	return b.complete(ctx, step, path, out)
+}
+
+// invoke calls step's Handler once, as attempt number attempt, bounded by
+// timeout when it is above 0.
+//
+// The deadline is on a context derived from ctx, so its expiry is never the
+// run's own cancellation: a Handler that fails once its deadline has passed,
+// while ctx is live, fails with a *TimeoutError wrapping its error. A Handler
+// that returns success after its deadline has succeeded, and one that ignores
+// its context runs until it returns.
+//
+// A Handler that fails after the run's context is done stops the run as
+// cancelled rather than failed, carrying both the context's cause and the
+// Step's error; a Session lost while the Handler ran is that cause.
+func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration) (map[string]any, error) {
+	bounded := ctx
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		bounded, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	out, err := b.handlers[step.Use](b.persist.handlerContext(bounded, path, attempt), fields)
+	if err == nil {
+		return out, nil
+	}
+	if ctx.Err() != nil {
+		stepErr := b.fail(step, err)
+		at := fmt.Sprintf("while step %q ran", hatua.StepKey(b.board, step.ID))
+		cause := context.Cause(ctx)
+		if errors.Is(err, cause) {
+			return nil, newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w", stepErr))
+		}
+		return nil, newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr))
+	}
+	if bounded.Err() != nil {
+		return nil, b.fail(step, &TimeoutError{Err: err})
+	}
+	return nil, b.fail(step, err)
 }
 
 // fork runs a condition fork: the first Branch, in order, whose `when` holds,
@@ -665,7 +744,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	}
 	b.record.input(step, fields)
 	attempts := max(1, int(numberField(fields, "attempts")))
-	backoff := time.Duration(max(0, numberField(fields, "backoff_ms")) * float64(time.Millisecond))
+	backoff := milliseconds(int64(min(max(0, numberField(fields, "backoff_ms")), 1e18)))
 
 	b.persist.enterBody(path)
 	defer b.persist.leaveBody(path)
@@ -725,7 +804,8 @@ func numberField(fields map[string]any, key string) float64 {
 	return n
 }
 
-// wait blocks for d, the wait between a try's attempts, or until ctx is done.
+// wait blocks for d, the wait between a try's attempts or a Step's, or until
+// ctx is done.
 // When ctx is done as the wait ends it returns a *cancelError naming step,
 // whichever ended it, so a zero wait in a cancelled run reports the
 // cancellation rather than racing the timer for it.

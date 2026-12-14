@@ -505,6 +505,25 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
 }
 
 /**
+ * A Policy on a Step that makes no handler call.
+ *
+ * A Policy retries one Host handler call in place, and a `core.*` or `block.*`
+ * Step makes none: an outcome node or a container is control flow, and
+ * retrying a region is `core.try`'s (ADR-0038). Read from the verb's root
+ * alone, so it needs no manifest and a caller holding none gets it too.
+ */
+export function misplacedPolicies(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  for (const { step, board } of walkDocument(doc)) {
+    if (step.policy === undefined) continue
+    if (step.use.startsWith('core.') || blockIdOf(step.use) !== null) {
+      out.push(raise('POLICY_NOT_ALLOWED', { stepId: step.id, ...boardOn(board) }))
+    }
+  }
+  return out
+}
+
+/**
  * The rules a Block carries: recursion, where a return may sit, and whether one
  * is reached.
  *
@@ -882,6 +901,7 @@ export function validateDefinition(
     ...unknownComponents(doc, manifests),
     ...missingRequiredFields(doc, manifests),
     ...malformedContainers(doc, manifests),
+    ...misplacedPolicies(doc),
     ...blockRules(doc),
     ...malformedTriggerInputs(doc),
     ...expressionRules(doc, manifests, inputs.context, inputs.functions),

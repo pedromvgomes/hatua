@@ -673,6 +673,19 @@ func (p *persister) beginAttempt(ctx context.Context, path Path) (int, error) {
 	return p.state.Attempts[path], p.commit(ctx)
 }
 
+// abandonAttempt uncounts the attempt beginAttempt last counted at path, for
+// an attempt whose Handler never ran, so the run's next commit stores the
+// count of attempts that did. A count already committed stays durable until
+// that commit, as after a crash between the two.
+func (p *persister) abandonAttempt(path Path) {
+	if p == nil {
+		return
+	}
+	if p.state.Attempts[path]--; p.state.Attempts[path] <= 0 {
+		delete(p.state.Attempts, path)
+	}
+}
+
 // handlerContext is the context the Handler of the Step at path runs its
 // attempt on: carrying its idempotency key and attempt number, its Checkpoint
 // when the run has a Store, and the Engine's Resources when it was given any.

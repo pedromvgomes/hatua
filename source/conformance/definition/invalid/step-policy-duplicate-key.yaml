@@ -1,0 +1,12 @@
+# expect: SCHEMA_INVALID
+#
+# A key repeated inside `policy` is rejected rather than resolved to its last
+# value, as it is everywhere else in a Definition.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+    policy: { attempts: 1, attempts: 50 }

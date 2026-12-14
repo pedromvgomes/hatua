@@ -9,6 +9,7 @@ import {
   expressionRules,
   malformedContainers,
   malformedTriggerInputs,
+  misplacedPolicies,
   missingRequiredFields,
   type NamespacedFunction,
   toFunctionSpecs,
@@ -349,6 +350,22 @@ describe('the two structural verbs', () => {
         ]),
       ),
     ).toEqual([])
+  })
+})
+
+describe('a Step’s policy', () => {
+  it('belongs only to a Step that makes a handler call, read from the verb’s root', () => {
+    const found = misplacedPolicies(
+      workflow([
+        { id: 's1', use: 'component.email.send', policy: { attempts: 3 } },
+        { id: 's2', use: 'core.end', policy: { attempts: 2 } },
+        { id: 's3', use: 'block.notify', policy: { timeout_ms: 100 } },
+      ]),
+    )
+    expect(found.map((d) => [d.code, d.stepId])).toEqual([
+      ['POLICY_NOT_ALLOWED', 's2'],
+      ['POLICY_NOT_ALLOWED', 's3'],
+    ])
   })
 })
 

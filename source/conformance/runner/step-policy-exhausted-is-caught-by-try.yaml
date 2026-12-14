@@ -1,0 +1,61 @@
+# A Step's failure reaches an enclosing core.try only once its policy is
+# spent. Here the try runs its body once, so the Step's two calls are all the
+# Handler gets: the last call's failure is what the handler reads as
+# steps.<try>.error and what the record keeps, and a handler that completes
+# lets the run continue after the try.
+description: a step whose policy is spent fails into an enclosing try
+manifests:
+  components:
+    - kind: component
+      use: crm.lookup
+      name: Look up customer
+      fields:
+        - { k: name, label: Name, kind: text, req: true }
+      outputs:
+        - { k: customer, label: Customer, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_policy_try
+  name: Policy under try
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: caught, t: text, value: none }
+  steps:
+    - id: guard
+      use: core.try
+      steps:
+        - id: lookup
+          use: crm.lookup
+          policy: { attempts: 2 }
+          with: { name: Ada }
+      handler:
+        - id: catch
+          use: core.set_var
+          with:
+            key: caught
+            value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
+    - { id: after, use: crm.lookup, with: { name: done } }
+
+host:
+  crm.lookup:
+    - error: { message: crm is busy, type: unavailable }
+    - error: { message: crm is down, type: unavailable }
+    - output: { customer: done }
+
+expect:
+  status: succeeded
+  trace: [catch, guard, after]
+  vars: { caught: "unavailable|lookup|crm is down" }
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      lookup: { status: failed, error: { code: unavailable, message: crm is down } }
+      catch: succeeded
+      after: succeeded

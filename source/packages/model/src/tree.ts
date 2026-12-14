@@ -106,8 +106,10 @@ export function boardOf(doc: WorkflowDefinition, id: BoardId): Board | undefined
  * The verb that protects a region and falls back to a handler.
  *
  * The one container with two child regions: a body under `steps:` and a handler
- * under `handler:`. Wrapping one Step is retry, wrapping a region is fallback,
- * so one verb serves both (ADR-0013).
+ * under `handler:`. It retries its region and then falls back to the handler,
+ * so one verb serves both (ADR-0013). Retrying one handler call is not a try's
+ * job but a Step's own `policy:`, spent before the try sees the failure
+ * (ADR-0038).
  *
  * Its retry policy — how many attempts, how long to wait — sits in `with:` as
  * ordinary manifest fields, and deliberately NOT in a structural key. `until`

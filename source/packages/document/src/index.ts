@@ -39,7 +39,13 @@ export interface WorkflowDocument {
 
 export function parseWorkflow(source: string): WorkflowDocument {
   const cst = [...new Parser().parse(source)]
-  const documents = [...new Composer({ keepSourceTokens: true }).compose(cst)]
+  // `schema: 'core'` pins the YAML 1.2 core schema over the one a `%YAML 1.1`
+  // directive would select, which reads `010` as octal 8. The Go loader is held
+  // to the same schema from its side: it refuses an integer its YAML 1.1
+  // resolver reads differently from the core schema (`010`, `1_000`, `0b1`).
+  // Without the pin, a directive would switch the builder's reading and not
+  // the runner's.
+  const documents = [...new Composer({ keepSourceTokens: true, schema: 'core' }).compose(cst)]
   const [ast] = documents
   if (!ast) throw new Error('No YAML document found in source')
 

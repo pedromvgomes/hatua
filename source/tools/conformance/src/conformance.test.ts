@@ -41,7 +41,16 @@ describe('conformance · definition/invalid', () => {
     it(`rejects ${file}`, () => {
       // The expectation travels in the fixture, so the two cannot drift apart.
       expect(source).toMatch(/^# expect: SCHEMA_INVALID$/m)
-      expect(workflowDefinition.safeParse(parse(source)).success).toBe(false)
+      // A document the YAML parser refuses, such as one repeating a key, is
+      // rejected before the schema ever sees it. Only the parse is guarded: an
+      // exception from the validator is a defect and must fail the test.
+      let document: unknown
+      try {
+        document = parse(source)
+      } catch {
+        return
+      }
+      expect(workflowDefinition.safeParse(document).success).toBe(false)
     })
   }
 })

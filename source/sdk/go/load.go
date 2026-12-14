@@ -1,7 +1,9 @@
 package hatua
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"regexp"
 
 	"gopkg.in/yaml.v3"
@@ -21,6 +23,11 @@ func decode(data []byte, into any, what string) error {
 	if err := dec.Decode(into); err != nil {
 		return fmt.Errorf("not a valid %s: %w", what, err)
 	}
+	// A second document would be silently dropped, while the builder refuses a
+	// source that holds more than one.
+	if err := dec.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("not a valid %s: the source holds more than one YAML document", what)
+	}
 	return nil
 }
 
@@ -30,10 +37,164 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	if err := decode(data, &doc, "Workflow Definition"); err != nil {
 		return nil, err
 	}
+	var raw yaml.Node
+	if err := yaml.Unmarshal(data, &raw); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
+	if err := rejectIntegerSpellings(&raw); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
+	if err := rejectNullPolicy(&raw); err != nil {
+		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
 	if err := doc.Validate(); err != nil {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// rejectNullPolicy refuses a Step whose `policy` is an explicit null. yaml.v3
+// never calls an Unmarshaler for a null node, so `policy:` decodes as no Policy
+// while the schema and zod refuse it; the raw node tree is the only place the
+// difference is still visible. It walks the Step tree alone, because a `policy`
+// key inside a Step's `with` is input data, not a Policy.
+//
+// The walk finds `steps`, `blocks`, `branches`, `handler` and `policy` by a key's
+// Value, so a mapping on its path whose keys are not plain string scalars is
+// refused: an alias key carries its anchor's name, a `<<` merge key brings in keys
+// the typed decode sees and this walk does not, and a tagged key such as
+// `!!binary cG9saWN5` decodes to a spelling (`policy`) its Value does not show.
+func rejectNullPolicy(doc *yaml.Node) error {
+	root := doc.Content[0]
+	if err := plainKeys(root); err != nil {
+		return err
+	}
+	if err := nullPolicyIn(valueOf(root, "steps")); err != nil {
+		return err
+	}
+	for _, block := range itemsOf(valueOf(root, "blocks")) {
+		if err := plainKeys(block); err != nil {
+			return err
+		}
+		if err := nullPolicyIn(valueOf(block, "steps")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func nullPolicyIn(steps *yaml.Node) error {
+	for _, step := range itemsOf(steps) {
+		step = deref(step)
+		if step.Kind != yaml.MappingNode {
+			continue
+		}
+		if err := plainKeys(step); err != nil {
+			return err
+		}
+		for i := 0; i < len(step.Content); i += 2 { // key, value pairs
+			key, value := step.Content[i], deref(step.Content[i+1])
+			if key.Value == "policy" && value.Tag == "!!null" {
+				return fmt.Errorf("line %d: policy must be a mapping", key.Line)
+			}
+		}
+		for _, nested := range []*yaml.Node{valueOf(step, "steps"), valueOf(step, "handler")} {
+			if err := nullPolicyIn(nested); err != nil {
+				return err
+			}
+		}
+		for _, branch := range itemsOf(valueOf(step, "branches")) {
+			if err := plainKeys(branch); err != nil {
+				return err
+			}
+			if err := nullPolicyIn(valueOf(branch, "steps")); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// plainKeys refuses a mapping whose keys are not all string scalars. A key
+// tagged otherwise decodes to a spelling its Value does not show, and a `<<`
+// merge key is tagged !!merge.
+func plainKeys(node *yaml.Node) error {
+	node = deref(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if key := node.Content[i]; key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: step keys must be plain scalars", key.Line)
+		}
+	}
+	return nil
+}
+
+// yaml11Integer is an integer spelling yaml.v3 reads by YAML 1.1 rules: a
+// decimal with a leading zero, which it reads as octal.
+var yaml11Integer = regexp.MustCompile(`^[-+]?0[0-9]`)
+
+// rejectIntegerSpellings refuses a scalar yaml.v3 resolves to an integer by a
+// spelling the YAML 1.2 core schema reads differently. The builder reads by the
+// core schema, so without this `version: 010` loads as 8 here and 10 there, and
+// `1_000`, `0b1` or `0X1A` load as numbers here and strings there. A quoted
+// scalar resolves to a string in both and is not checked; nor is a mapping key,
+// which decodes to its text. An alias in a value position is followed, because it
+// decodes to its anchor's value: without that, `version: *v` escapes when the
+// anchor `&v 010` sits on a key. The typed decode has already run by now and
+// refuses an alias expansion too large to walk.
+//
+// The error names the position and not the value, which may be a secret in `with`.
+func rejectIntegerSpellings(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode && node.ShortTag() == "!!int" &&
+		(!yaml12Int.MatchString(node.Value) || yaml11Integer.MatchString(node.Value)) {
+		return fmt.Errorf("line %d column %d: integer reads differently in YAML 1.2; "+
+			"write it without a leading zero or underscore, in decimal, 0o octal or 0x hex",
+			node.Line, node.Column)
+	}
+	for i, child := range node.Content {
+		if node.Kind == yaml.MappingNode && i%2 == 0 {
+			continue
+		}
+		if err := rejectIntegerSpellings(deref(child)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// valueOf is the value under key in a mapping node, or nil.
+func valueOf(node *yaml.Node, key string) *yaml.Node {
+	node = deref(node)
+	if node == nil || node.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i < len(node.Content); i += 2 {
+		if node.Content[i].Value == key {
+			return node.Content[i+1]
+		}
+	}
+	return nil
+}
+
+// itemsOf is a sequence node's items, or none.
+func itemsOf(node *yaml.Node) []*yaml.Node {
+	node = deref(node)
+	if node == nil || node.Kind != yaml.SequenceNode {
+		return nil
+	}
+	return node.Content
+}
+
+// deref is the node an alias resolves to, or the node itself. An alias node
+// carries its anchor's name in Value and no Content, so without this a null or
+// a Step list reached through an alias hides from the walk.
+func deref(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode && n.Alias != nil {
+		return n.Alias
+	}
+	return n
 }
 
 // LoadExecution parses a Workflow Execution.

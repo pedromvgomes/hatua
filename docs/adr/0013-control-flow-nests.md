@@ -87,8 +87,9 @@ that gives it a reader**, and amends this ADR when it does.
 - **`core.return`** — publishes a **Block**'s declared outputs and ends that Block. It is the mirror
   of `core.map`: the one component whose *inputs* no manifest can declare, because they are the
   enclosing Block's `outputs:`.
-- **`core.try`** — a region with a retry policy and a fallback handler. **Wrapping one Step is retry;
-  wrapping a region is fallback**, so one verb serves both. Error-type matching needs no matcher of
+- **`core.try`** — a region with a retry policy and a fallback handler. **It retries a region and
+  falls back once the retries are spent**; retrying one handler call in place is a Step's own
+  `policy:`, which layers under the try (ADR-0038). Error-type matching needs no matcher of
   its own: a `core.fork` inside the handler branches on the failure. Its shape is below.
 
 **Invoking a Block is not a verb.** `core.call` was the first draft and it was refused once the verb

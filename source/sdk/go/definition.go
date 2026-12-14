@@ -1,6 +1,14 @@
 package hatua
 
-import "strings"
+import (
+	"fmt"
+	"math"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"gopkg.in/yaml.v3"
+)
 
 // Types mirroring schemas/workflow-definition.schema.yaml.
 //
@@ -132,6 +140,147 @@ type Step struct {
 	// When is one: FieldKindTypes has no mappable boolean, so under With the
 	// condition would type-check as text.
 	Until string `yaml:"until,omitempty"`
+	// Policy is a Host Component Step's retry and timeout, and nil when the
+	// handler is called once with no deadline. A structural key beside With
+	// rather than a field under it, because With belongs to the Component
+	// Manifest and a Policy belongs to every Component alike. A core.* or
+	// block.* Step carrying one is CodePolicyNotAllowed (ADR-0038).
+	Policy *Policy `yaml:"policy,omitempty"`
+}
+
+// Policy is how many times a Host Component Step's handler is called, the
+// delay between calls, and a deadline on each. A zero field is an absent one:
+// decoding holds Attempts and TimeoutMs to at least 1 when present, and a
+// BackoffMs of 0 is no wait either way.
+type Policy struct {
+	Attempts  int `yaml:"attempts,omitempty"`
+	BackoffMs int `yaml:"backoff_ms,omitempty"`
+	// TimeoutMs bounds each attempt rather than the whole Step, so nothing
+	// about elapsed time has to survive a resume.
+	TimeoutMs int `yaml:"timeout_ms,omitempty"`
+}
+
+// UnmarshalYAML holds a Policy to the schema's `policy`: three integer keys,
+// each with its minimum. Checked at decode because a zero field reads as an
+// absent one afterwards, so `attempts: 0` would otherwise load as one attempt.
+//
+// The keys are checked here rather than left to KnownFields: a Node's Decode
+// runs a fresh decoder that does not inherit it, so an unknown key would be
+// dropped silently.
+func (p *Policy) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: policy must be a mapping", node.Line)
+	}
+	var decoded Policy
+	fields := []struct {
+		key     string
+		minimum int
+		into    *int
+	}{
+		{"attempts", 1, &decoded.Attempts},
+		{"backoff_ms", 0, &decoded.BackoffMs},
+		{"timeout_ms", 1, &decoded.TimeoutMs},
+	}
+	seen := map[string]bool{}
+	for i := 0; i < len(node.Content); i += 2 { // a mapping node's Content is key, value pairs
+		key, value := node.Content[i], node.Content[i+1]
+		// An alias key carries its anchor's name in Value, so matching on Value
+		// would check the name rather than the key it resolves to.
+		if key.Kind != yaml.ScalarNode {
+			return fmt.Errorf("line %d: policy keys must be plain scalars", key.Line)
+		}
+		// Walking Content by hand skips the decoder's duplicate-key check, so
+		// without this the last of a repeated key silently wins.
+		if seen[key.Value] {
+			return fmt.Errorf("line %d: policy %s is defined more than once", key.Line, key.Value)
+		}
+		seen[key.Value] = true
+		known := false
+		for _, field := range fields {
+			if field.key != key.Value {
+				continue
+			}
+			known = true
+			n, err := policyInteger(value)
+			if err != nil {
+				return fmt.Errorf("line %d: policy %s %w", value.Line, field.key, err)
+			}
+			*field.into = n
+			if *field.into < field.minimum {
+				return fmt.Errorf("line %d: policy %s must be at least %d, got %d",
+					value.Line, field.key, field.minimum, *field.into)
+			}
+		}
+		if !known {
+			return fmt.Errorf("line %d: field %s not found in policy", key.Line, key.Value)
+		}
+	}
+	*p = decoded
+	return nil
+}
+
+// yaml12Int is the YAML 1.2 core schema's integer grammar, the one the
+// TypeScript builder reads with: decimal, 0o octal and 0x hex.
+var yaml12Int = regexp.MustCompile(`^(?:[-+]?[0-9]+|0o[0-7]+|0x[0-9a-fA-F]+)$`)
+
+// yaml12Float is the YAML 1.2 core schema's finite float grammar. yaml.v3 also
+// tags 1_0.0 and 0x1p3 floats, which the TypeScript builder reads as strings.
+var yaml12Float = regexp.MustCompile(`^[-+]?(\.[0-9]+|[0-9]+(\.[0-9]*)?)([eE][-+]?[0-9]+)?$`)
+
+// maxSafeInteger is the largest integer zod's int() accepts, Number.MAX_SAFE_INTEGER.
+const maxSafeInteger = 1<<53 - 1
+
+// policyInteger reads a Policy value as the TypeScript builder does, so a
+// document both SDKs load agrees on every number. yaml.v3 follows YAML 1.1,
+// which reads 010 as octal 8 where YAML 1.2 reads 10, and tags 2.0 a float
+// where the builder sees the integer 2. Decode alone truncates a float into an
+// int, so 1.5 would load as 1.
+func policyInteger(value *yaml.Node) (int, error) {
+	// An alias node carries its anchor's name in Value, so reading it in place
+	// checks the name rather than the number the builder resolves it to.
+	if value.Kind == yaml.AliasNode && value.Alias != nil {
+		value = value.Alias
+	}
+	switch value.ShortTag() {
+	case "!!int":
+		s := value.Value
+		if !yaml12Int.MatchString(s) {
+			return 0, fmt.Errorf("must be an integer, got %s", s)
+		}
+		base := 10
+		if strings.HasPrefix(s, "0o") || strings.HasPrefix(s, "0x") {
+			base = map[byte]int{'o': 8, 'x': 16}[s[1]]
+			s = s[2:]
+		}
+		n, err := strconv.ParseInt(s, base, 64)
+		if err != nil || n > maxSafeInteger || n < -maxSafeInteger || !fitsInt(n) {
+			return 0, fmt.Errorf("is out of range, got %s", value.Value)
+		}
+		return int(n), nil
+	case "!!float":
+		if !yaml12Float.MatchString(value.Value) {
+			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
+		}
+		var f float64
+		if err := value.Decode(&f); err != nil {
+			return 0, err
+		}
+		if math.Trunc(f) != f {
+			return 0, fmt.Errorf("must be an integer, got %s", value.Value)
+		}
+		if f > maxSafeInteger || f < -maxSafeInteger || !fitsInt(int64(f)) {
+			return 0, fmt.Errorf("is out of range, got %s", value.Value)
+		}
+		return int(f), nil
+	}
+	return 0, fmt.Errorf("must be an integer")
+}
+
+// fitsInt reports whether n survives conversion to the platform int. It holds
+// for every safe integer where int is 64 bits; where int is 32 bits, int(n)
+// would wrap a value the safe-integer bound lets through.
+func fitsInt(n int64) bool {
+	return int64(int(n)) == n
 }
 
 // Branch is one labelled path of a fork. Order matters in a condition fork:
@@ -205,6 +354,9 @@ func WalkDocument(d Definition, visit func(StepRef, Step)) {
 // BlockPrefix is the verb root that says a step calls a block in this document.
 const BlockPrefix = "block."
 
+// CorePrefix is the verb root of Hatua's own verbs.
+const CorePrefix = "core."
+
 // The verbs Hatua reads structurally, because their shape is a position in the
 // document rather than a field under `with:` — so no manifest can describe them.
 //
@@ -223,7 +375,8 @@ const (
 	// with two child regions. Its retry policy sits in With as ordinary manifest
 	// fields rather than in a structural key: `until` had to leave With because
 	// FieldKindTypes has no mappable boolean, and an attempt count is a number,
-	// which IS a mappable kind — so that argument does not reach here.
+	// which IS a mappable kind — so that argument does not reach here. It
+	// retries the whole region; retrying one handler call is a Step's Policy.
 	TryVerb = "core.try"
 )
 

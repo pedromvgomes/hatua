@@ -299,6 +299,11 @@ $defs:
           reference scope alone; `core.set_var` drives neither and is here because its `value` is
           a Slot no manifest can type.
 
+          `core.try` retries its whole body under the `attempts` and `backoff_ms` in its own
+          `with:`, then falls back to its handler. Retrying a single handler call is a Host
+          Component Step's own `policy:`, spent before any enclosing try sees the failure — see
+          ADR-0038.
+
           Two of them BIND a name for the children they own, and both bind it the same way: as an
           output of the container Step itself, read as `{{steps.<container id>.<k>}}`. A loop's
           `item` and a try's `error` therefore cost no namespace root and no bare token — ADR-0014
@@ -314,6 +319,17 @@ $defs:
         type: string
       with:
         $ref: "#/$defs/values"
+      policy:
+        $ref: "#/$defs/policy"
+        description: >-
+          How many times a Host Component Step's handler is called, the delay between calls and
+          a deadline on each. Absent, the handler is called once with no deadline.
+
+          A structural key beside `with:` rather than a field under it: `with:` belongs to the
+          Component Manifest, so a reserved field there would collide with one a Host declares,
+          and a Policy belongs to every Component alike. Only a `component.*` Step carries one —
+          a `core.*` or `block.*` Step is control flow, which is not retried in place. See
+          ADR-0038.
       branches:
         type: array
         minItems: 1
@@ -371,6 +387,34 @@ $defs:
           `until` ever goes false depends on run-time values, so unlike recursion it is not a
           property the document has. Hatua does not execute, so a bound written here would be a
           number no reader could enforce. Bounding is the Host runner's obligation — see ADR-0013.
+
+  policy:
+    type: object
+    additionalProperties: false
+    description: >-
+      The retry and timeout of one Host Component Step. Every field is optional, and the runner
+      retries the handler call in place: a failure reaches an enclosing `core.try` only once the
+      Policy is spent.
+    properties:
+      attempts:
+        type: integer
+        minimum: 1
+        description: >-
+          How many times the handler is called before the Step fails. Once, if absent. A handler
+          ends the retrying early by marking its error non-retryable.
+      backoff_ms:
+        type: integer
+        minimum: 0
+        description: >-
+          Milliseconds to wait between attempts, the same constant delay as a `core.try`'s. No
+          wait, if absent.
+      timeout_ms:
+        type: integer
+        minimum: 1
+        description: >-
+          Milliseconds each attempt may take before it fails with a timeout. A deadline on one
+          attempt rather than on the whole Step, so nothing about elapsed time is persisted
+          across a resume. No deadline, if absent.
 
   branch:
     type: object

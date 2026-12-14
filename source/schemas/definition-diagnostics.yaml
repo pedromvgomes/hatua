@@ -138,6 +138,20 @@ codes:
       so naming a workflow var from inside a block is this diagnostic and not a
       scoping accident the runner discovers.
 
+  - code: POLICY_NOT_ALLOWED
+    blocks: publish
+    message: "This step cannot retry or time out on its own. Remove its policy, or put it inside a try."
+    summary: >-
+      A `policy:` on a `core.*` or `block.*` Step. A Policy retries one Host
+      handler call in place, and these Steps make none: an outcome node or a
+      container is control flow, and retrying a region is what `core.try`
+      already does. A rule rather than a schema refusal, so the document still
+      loads and the diagnostic sits on the Step that carries the key — see
+      ADR-0038.
+
+      Publish-blocking rather than edit-blocking: the rest of the Step is
+      whole, and dropping the key is the whole fix.
+
   # ---- blocks ---------------------------------------------------------------
 
   - code: BLOCK_UNKNOWN

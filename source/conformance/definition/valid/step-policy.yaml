@@ -1,0 +1,31 @@
+# A Host Component Step's Policy: every field set on one Step, one field on
+# another, and the lowest value each field admits on a third. No Policy at all
+# is the ordinary case, and every other fixture is that.
+id: wf_step_policy
+name: Step policy
+version: 1
+status: draft
+triggers:
+  - id: manual
+    use: core.manual
+steps:
+  - id: fetch
+    use: component.inbox.fetch
+    policy:
+      attempts: 3
+      backoff_ms: 500
+      timeout_ms: 10000
+  - id: notify
+    use: component.email.send
+    with:
+      to: ops@example.com
+    policy:
+      timeout_ms: 2000
+  - id: once
+    use: component.email.send
+    with:
+      to: ops@example.com
+    policy:
+      attempts: 1
+      backoff_ms: 0
+      timeout_ms: 1
