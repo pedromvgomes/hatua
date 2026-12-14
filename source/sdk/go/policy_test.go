@@ -55,8 +55,23 @@ func TestAMalformedPolicyIsRejectedAtDecode(t *testing.T) {
 	}
 }
 
-func TestANullPolicyIsRejectedAnywhereInTheStepTree(t *testing.T) {
-	_, err := LoadDefinition([]byte(`
+// Each document puts one Step carrying `policy: POLICY` at a position the walk
+// reaches; the policy key sits on the line recorded beside it.
+var policyPositions = map[string]struct {
+	document string
+	line     int
+}{
+	"root steps": {`
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: lookup
+    use: crm.lookup
+    policy: POLICY
+`, 9},
+	"a block's steps": {`
 id: wf_policy
 name: Policy
 version: 1
@@ -65,16 +80,74 @@ steps: []
 blocks:
   - id: guarded
     steps:
-      - id: attempt
-        use: core.try
-        handler:
+      - id: lookup
+        use: crm.lookup
+        policy: POLICY
+`, 12},
+	"a Step's nested steps": {`
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: each
+    use: core.for_each
+    with: { items: [] }
+    steps:
+      - id: lookup
+        use: crm.lookup
+        policy: POLICY
+`, 13},
+	"a Step's handler": {`
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: attempt
+    use: core.try
+    handler:
+      - id: lookup
+        use: crm.lookup
+        policy: POLICY
+`, 12},
+	"a branch's steps": {`
+id: wf_policy
+name: Policy
+version: 1
+status: published
+steps:
+  - id: choose
+    use: core.fork
+    branches:
+      - steps:
           - id: lookup
             use: crm.lookup
-            with: { policy: null }
-            policy: null
-`))
-	if err == nil || !strings.Contains(err.Error(), "line 16: policy must be a mapping") {
-		t.Fatalf("a null policy in a block's handler was not rejected: %v", err)
+            policy: POLICY
+      - steps: []
+`, 13},
+}
+
+func TestANullPolicyIsRejectedAnywhereInTheStepTree(t *testing.T) {
+	for name, c := range policyPositions {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte(strings.Replace(c.document, "POLICY", "null", 1)))
+			want := fmt.Sprintf("line %d: policy must be a mapping", c.line)
+			if err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("a null policy was not rejected with %q: %v", want, err)
+			}
+		})
+	}
+}
+
+func TestAPolicyIsAcceptedAnywhereInTheStepTree(t *testing.T) {
+	for name, c := range policyPositions {
+		t.Run(name, func(t *testing.T) {
+			_, err := LoadDefinition([]byte(strings.Replace(c.document, "POLICY", "{ attempts: 2 }", 1)))
+			if err != nil {
+				t.Fatalf("a policy mapping was rejected: %v", err)
+			}
+		})
 	}
 }
 
