@@ -264,7 +264,7 @@ _Avoid_: while, do-while, until-loop, retry
 **Try**:
 A container **Step** (`core.try`) with **two** child regions where every other container has one: a
 protected body under `steps:`, and a fallback under `handler:` that runs if the body fails.
-**Wrapping one Step is retry; wrapping a region is fallback**, so one verb serves both. The two
+**Wrapping a region is retry of that region and fallback**, so one verb serves both; retrying a single **Step** is that **Step**'s **Policy**. The two
 regions are *siblings* — the body cannot see the handler, and the handler cannot read the body's
 **Steps**, because which of them completed before the failure is not a fact the document holds. Its
 retry policy lives under `with:` as ordinary **Component Manifest** fields, because a count and a
@@ -273,6 +273,15 @@ delay are numbers and `number` is a mappable field kind — the argument that pu
 obligation to reach a `core.return` only when *both* regions return. Error-type matching needs no
 matcher: a **Fork** inside the handler branches on the failure's `type`.
 _Avoid_: catch, rescue, error handler, on-error branch
+
+**Policy**:
+The retry and timeout a **Host** **Component** **Step** declares beside `with:`, under `policy:`:
+how many attempts its handler gets, the delay between them and a deadline on each. It is a
+structural key and not a **Component Manifest** field, because `with:` belongs to the Component and
+a Policy belongs to every Component alike. A `core.*` or `block.*` **Step** carries none: control flow is not
+retried in place. A handler ends the retrying early by marking an error non-retryable; a **Try**
+around the **Step** sees the failure only once the **Policy** is spent.
+_Avoid_: retry config, retry options, resilience
 
 **Outcome**:
 The payload a **Workflow Execution** ends with, set by one of three terminal **Steps**: `core.end`
