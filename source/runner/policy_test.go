@@ -345,8 +345,11 @@ func TestAnOversizedBackoffWaitsRatherThanOverflowingIntoNoWait(t *testing.T) {
 }
 
 func TestMillisecondsSaturatesInsteadOfOverflowing(t *testing.T) {
+	const limit = math.MaxInt64 / int64(time.Millisecond)
 	for ms, want := range map[int64]time.Duration{
 		0:              0,
+		limit:          time.Duration(limit) * time.Millisecond,
+		limit + 1:      time.Duration(math.MaxInt64),
 		1500:           1500 * time.Millisecond,
 		10000000000000: time.Duration(math.MaxInt64),
 		math.MaxInt64:  time.Duration(math.MaxInt64),
@@ -354,6 +357,13 @@ func TestMillisecondsSaturatesInsteadOfOverflowing(t *testing.T) {
 		if got := milliseconds(ms); got != want {
 			t.Errorf("milliseconds(%d) = %v, want %v", ms, got, want)
 		}
+	}
+}
+
+func TestTimeoutErrorMessage(t *testing.T) {
+	const want = "The step took too long and was stopped."
+	if got := (&TimeoutError{}).Error(); got != want {
+		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
 
