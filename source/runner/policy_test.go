@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -323,5 +324,35 @@ func TestATryAroundAStepRetriesItsWholePolicyOnEachAttempt(t *testing.T) {
 	}
 	if got, want := warned(t, result), "unavailable|the crm is unavailable"; got != want {
 		t.Errorf("the try's handler read %q, want %q", got, want)
+	}
+}
+
+func TestAnOversizedBackoffWaitsRatherThanOverflowingIntoNoWait(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h := &policyHandler{answer: func(context.Context, int) (map[string]any, error) {
+		time.AfterFunc(20*time.Millisecond, cancel)
+		return nil, errors.New("busy")
+	}}
+	engine, _, _ := policyEngine(t, h)
+	result, err := engine.Run(ctx, policyDefinition(t, "{ attempts: 2, backoff_ms: 10000000000000 }"), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
+	}
+	if attempts, _ := h.seen(); !reflect.DeepEqual(attempts, []int{1}) {
+		t.Errorf("attempts = %v, want only [1]", attempts)
+	}
+}
+
+func TestMillisecondsSaturatesInsteadOfOverflowing(t *testing.T) {
+	for ms, want := range map[int64]time.Duration{
+		0:              0,
+		1500:           1500 * time.Millisecond,
+		10000000000000: time.Duration(math.MaxInt64),
+		math.MaxInt64:  time.Duration(math.MaxInt64),
+	} {
+		if got := milliseconds(ms); got != want {
+			t.Errorf("milliseconds(%d) = %v, want %v", ms, got, want)
+		}
 	}
 }

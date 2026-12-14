@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -402,6 +403,16 @@ func declaredValues(scope *Scope, step hatua.Step, slots []expressions.Slot, dec
 	return out, nil
 }
 
+// milliseconds is ms as a Duration, saturating at the longest Duration instead
+// of overflowing: a wrapped negative backoff would fire at once and a wrapped
+// timeout could become a tiny deadline.
+func milliseconds(ms int64) time.Duration {
+	if ms > math.MaxInt64/int64(time.Millisecond) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
 // component runs a Step whose verb is the Host's: its fields resolved against
 // scope and typed by the verb's manifest, its Handler called, and its output
 // recorded.
@@ -433,8 +444,8 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 	attempts, backoff, timeout := 1, time.Duration(0), time.Duration(0)
 	if policy := step.Policy; policy != nil {
 		attempts = max(1, policy.Attempts)
-		backoff = time.Duration(policy.BackoffMs) * time.Millisecond
-		timeout = time.Duration(policy.TimeoutMs) * time.Millisecond
+		backoff = milliseconds(int64(policy.BackoffMs))
+		timeout = milliseconds(int64(policy.TimeoutMs))
 	}
 	for budget := 1; ; budget++ {
 		attempt, err := b.persist.beginAttempt(ctx, path)
@@ -719,7 +730,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	}
 	b.record.input(step, fields)
 	attempts := max(1, int(numberField(fields, "attempts")))
-	backoff := time.Duration(max(0, numberField(fields, "backoff_ms")) * float64(time.Millisecond))
+	backoff := milliseconds(int64(min(max(0, numberField(fields, "backoff_ms")), 1e18)))
 
 	b.persist.enterBody(path)
 	defer b.persist.leaveBody(path)
