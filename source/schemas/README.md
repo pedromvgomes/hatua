@@ -25,13 +25,19 @@ of them belongs in a schema:
 
 - a required field left empty
 - a `ref` field with no reference
-- a non-final condition branch with no `when`
+- a `concurrent` key on a Step that is not a `core.fork` (`CONCURRENT_ON_NON_FORK`)
+- a `core.return` or `core.end` inside a branch of a concurrent fork (`RETURN_IN_CONCURRENT_BRANCH`)
 - an empty loop
 - a `conn` field pointing at a connection whose type does not match its `conn_type`
 - a connection with a null `ref` (blocks publish, not editing)
 
 Those live in `@hatua/model`, are implemented once per language, and are kept honest by
 `../conformance/` — which matters more than the codegen does.
+
+A Step carries `concurrent` as a structural boolean beside `branches`, not under `with:`. Absent
+means true: the branches whose `when` holds run at the same time, and `concurrent: false` runs them
+one after another in declaration order. A branch with no `when` always runs, so selection (`when`)
+and timing (`concurrent`) are separate settings (ADR-0039).
 
 ## Data, not schema
 

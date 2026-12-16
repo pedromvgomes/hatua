@@ -130,19 +130,20 @@ shape (ADR-0015).
 Side by side means **sibling regions of one Step, and the flow leaves through one of them** — which
 is what the model already said a `core.try`'s two regions are, sharing the Fork's scope rule and the
 Fork's all-branches reasoning. What separates a Fork from a try is *what decides which region runs*:
-a Branch's `when`, evaluated before anything ran, against a failure, which is only knowable part-way
+a Branch's `when`, evaluated before any Branch ran (every Branch whose `when` holds runs, and one with no `when` always does), against a failure, which is only knowable part-way
 through. That is a caption, not a layout.
 
 **The edge style is what tells a Fork from a try**, on the rule a Branch's dashes already stated —
 *which one runs is a question the document answers at run time.* Asked of what each region
-guarantees rather than of the verb that owns it, a Branch is dashed, a try's body is solid because it
-always starts, and a try's handler is dashed. So a Fork is *n* dashed columns and a try is one solid
-column beside a dashed one. The rule is scoped to sibling columns and does not reach a loop: dashed
+guarantees rather than of the verb that owns it, a Branch with a `when` is dashed, a Branch with no
+`when` always runs and is solid, a try's body is solid because it always starts, and a try's handler
+is dashed. So a Fork is *n* columns, each dashed or solid by whether it has a `when`, and a try is one
+solid column beside a dashed one. The rule is scoped to sibling columns and does not reach a loop: dashed
 already means *placeholder* here — the `+` is a dashed circle, an empty region a dashed box — and it
 survives that only beside a solid sibling, which a lone loop body has not got.
 
 **The label band is what tells regions apart** — `attempt` and `on failure` over a `core.try`'s two,
-`loop` over a loop's one, `if` / `else if` / `and` over a Branch's. Every child region gets a band, so
+`loop` over a loop's one, `if` over a Branch with a `when` and `always` over one without. Every child region gets a band, so
 the second region of a `core.try` costs no shape the first did not already have, and a loop body and
 a protected body are told apart by the word over them rather than by their geometry. `<StepList>`
 gives the same answer with the chip over each region; the two surfaces draw differently but they do
@@ -154,7 +155,7 @@ canvas would have been a third answer to a question with one right answer.
 
 **`attempt`, not `try`.** Every one of these words renders inside somebody else's product, to people
 who have never written code (`.agents/rules/rendered-copy-is-written-for-the-hosts-users.md`). `if`,
-`else` and `loop` are ordinary English that happen also to be keywords; `try` is only a keyword, and
+`always` and `loop` are ordinary English that happen also to be keywords; `try` is only a keyword, and
 `on failure` beside it is already plain — half a pair in English and half in a language reads as
 neither. The **verb** stays `core.try`, because that is an identifier somebody types in Text Mode
 rather than a sentence anybody reads, and it is mirrored in Go and pinned by the conformance corpus.
@@ -775,6 +776,10 @@ field under `with:`, so neither is reached through the **Component Manifest** an
 `boolean` by the language — which is why they are edited through the container that owns them rather
 than as a field of their own. Whatever surface holds one holds the other; a builder that could
 author a repeat's condition and not a fork's would be a worse gap than having neither.
+
+**A Fork's timing is a switch, not a row.** The inspector of a `core.fork` carries *Run branches at the
+same time*, on by default; turning it off writes `concurrent: false` and turning it on removes the
+key. It is structural like the two conditions, so it is edited through the Fork that owns it.
 
 **A `core.try` adds no row, and that is the point of where its retry policy sits.** A container with
 a structural key needs a surface of its own; a container whose configuration is ordinary `with:`
