@@ -97,6 +97,7 @@ steps:
               connection: mailbox
               to: team@example.com      # not the whole company
       - label: Otherwise
+        when: '{{ steps.s1.result != "a lot" }}'
         steps: []
   - id: s4
     use: core.for_each

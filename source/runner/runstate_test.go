@@ -440,6 +440,75 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 	}
 }
 
+// branchPersister is a persister holding the root Board's variables, with the
+// fork at "split" entered and a Branch running on branch, snapshotted once.
+func branchPersister(branch *variables) *persister {
+	root := &variables{}
+	root.set("r", 1)
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p.forked("split", []int{0, 1}, nil)
+	p.enterBranch("split", branch)
+	p.refreshVars()
+	return p
+}
+
+func TestAFinishedBranchLeavesNoLiveVariablesBehind(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+	if got := p.state.Forks["split"].Vars; !reflect.DeepEqual(got, map[string]any{"b": float64(1)}) {
+		t.Fatalf("the running Branch's variables = %v, want b = 1", got)
+	}
+
+	if err := p.branched(context.Background(), "split", 1); err != nil {
+		t.Fatalf("branched: %v", err)
+	}
+	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the Branch finished: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
+	}
+	branch.set("b", 2)
+	p.refreshVars()
+	if got := p.state.Forks["split"].Vars; got != nil {
+		t.Errorf("a commit after the Branch finished stores its variables %v, want none", got)
+	}
+}
+
+func TestAFinishedForkLeavesNoLiveVariablesBehind(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+
+	p.succeeded(hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
+	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the fork succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
+	}
+}
+
+func TestDropForkVarsForgetsTheBranchsSnapshotMark(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	p := branchPersister(branch)
+
+	p.dropForkVars("split")
+	if _, marked := p.snapped[branch]; marked || len(p.forkVars) != 0 {
+		t.Errorf("after dropForkVars: live variables %v, snapshot marks %v; want the Branch's gone", p.forkVars, p.snapped)
+	}
+}
+
+func TestEnteringABranchCopiesItsVariablesAtTheNextCommitWhateverWasSnapshotted(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+
+	// The fork's progress holds no Vars, while the snapshot mark of branch
+	// still matches its write count.
+	p.state.Forks["split"] = ForkState{Branches: []int{0, 1}}
+	p.enterBranch("split", branch)
+	p.refreshVars()
+	if got := p.state.Forks["split"].Vars; !reflect.DeepEqual(got, map[string]any{"b": float64(1)}) {
+		t.Errorf("the entered Branch's variables = %v, want b = 1", got)
+	}
+}
+
 func TestParentIsThePathAStepOrPassWasMadeBeneath(t *testing.T) {
 	for path, want := range map[Path]Path{
 		"fetch":                   "",

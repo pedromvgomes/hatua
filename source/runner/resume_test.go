@@ -933,6 +933,41 @@ func TestRunCommitsAFinishedBranchWithTheBoardVariablesItMerged(t *testing.T) {
 	}
 }
 
+// forkProgress is every Next the commits store records for the fork at path,
+// in the order they were committed, one entry per change.
+func forkProgress(store *spyStore, path Path) []int {
+	var nexts []int
+	for _, c := range store.accepted() {
+		fork, ok := c.state.Forks[path]
+		if ok && (len(nexts) == 0 || nexts[len(nexts)-1] != fork.Next) {
+			nexts = append(nexts, fork.Next)
+		}
+	}
+	return nexts
+}
+
+func TestAForkCommitsBetweenItsSelectedBranchesAndNeverAfterTheLast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		def  string
+		want []int
+	}{
+		{"two selected", branchesDefinition, []int{0, 1}},
+		{"one selected", strings.Replace(branchesDefinition, "- label: Two\n", "- label: Two\n        when: \"{{false}}\"\n", 1), []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
+			if _, err := engine.Run(context.Background(), loadDefinition(t, tc.def), startInput()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := forkProgress(store, "split"); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("committed fork progress = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestResumeBetweenBranchesRunsOnlyTheBranchesNotFinished(t *testing.T) {
 	def := loadDefinition(t, branchesDefinition)
 	store := NewMemoryStore()

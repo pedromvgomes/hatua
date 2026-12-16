@@ -309,6 +309,27 @@ func TestScopeRecordsOutputsWhileContextsAreTaken(t *testing.T) {
 	}
 }
 
+func TestMergeIntoCopiesTheBranchsWritesAndLeavesItWritable(t *testing.T) {
+	board := &variables{values: map[string]any{"kept": "board", "both": "board"}}
+	branch := branchVariables(board.snapshot(), nil)
+	branch.set("both", "branch")
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		branch.mergeInto(board)
+		branch.set("after", "branch")
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("writing a Branch's variables after mergeInto blocks: its read lock is still held")
+	}
+	if want := map[string]any{"kept": "board", "both": "branch"}; !reflect.DeepEqual(board.snapshot(), want) {
+		t.Errorf("Board variables = %v, want %v", board.snapshot(), want)
+	}
+}
+
 func TestScopeSetTriggerReplacesTheFiredTrigger(t *testing.T) {
 	scope, err := NewScope(nil)
 	if err != nil {

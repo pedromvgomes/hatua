@@ -147,6 +147,29 @@ scenarios:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done, blockId: archive }
 
+  - name: a return in the handler of a try in a concurrent branch is reported on the return
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: split
+              use: core.fork
+              branches:
+                - label: A
+                  steps:
+                    - id: guard
+                      use: core.try
+                      steps: [{ id: work, use: component.note }]
+                      handler: [{ id: ret, use: core.return }]
+                - { label: B, steps: [{ id: other, use: component.note }] }
+      steps: []
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
+
   - name: a concurrent fork nested in a sequential one is reported all the same
     definition:
       id: wf

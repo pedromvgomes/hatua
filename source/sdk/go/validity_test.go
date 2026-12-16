@@ -395,6 +395,27 @@ func TestTwoHostFunctionsWithOneNameAreACollision(t *testing.T) {
 		Inputs{Functions: []expressions.FunctionSpec{crmScore, again}}), "crm.score")
 }
 
+// A try's handler inside a concurrent branch runs in that branch, so a
+// core.return or core.end in it races its siblings like one in the branch.
+func TestATerminatorInATryHandlerInAConcurrentBranchIsReported(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Steps: []Step{
+			{ID: "split", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "guard", Use: TryVerb,
+					Steps:   []Step{{ID: "work", Use: "component.note"}},
+					Handler: []Step{{ID: "done", Use: EndVerb}},
+				}}},
+				{Label: "B", Steps: []Step{{ID: "other", Use: "component.note"}}},
+			}},
+		},
+	}
+	found := ReturnsInConcurrentBranches(doc)
+	if len(found) != 1 || found[0].Code != CodeReturnInConcurrentBranch || found[0].StepID != "done" {
+		t.Fatalf("expected RETURN_IN_CONCURRENT_BRANCH on done, got %+v", found)
+	}
+}
+
 // A core.end in a block a concurrent branch calls, directly or through further
 // calls, ends the whole run, so it is reported once on the call in the branch.
 // A sequential fork, an unknown block and a cycle of calls report nothing.
