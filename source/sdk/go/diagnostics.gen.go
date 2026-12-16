@@ -21,7 +21,6 @@ const (
 	CodeComponentUnknown         DefinitionCode = "COMPONENT_UNKNOWN"
 	CodeForkHasNoBranches        DefinitionCode = "FORK_HAS_NO_BRANCHES"
 	CodeForkNeedsTwoBranches     DefinitionCode = "FORK_NEEDS_TWO_BRANCHES"
-	CodeBranchUnreachableAfter   DefinitionCode = "BRANCH_UNREACHABLE_AFTER"
 	CodeLoopHasNoBody            DefinitionCode = "LOOP_HAS_NO_BODY"
 	CodeTryHasNoBody             DefinitionCode = "TRY_HAS_NO_BODY"
 	CodeTryHasNoHandler          DefinitionCode = "TRY_HAS_NO_HANDLER"
@@ -65,7 +64,6 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeComponentUnknown:         {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "Nothing declares \"{use}\". It may no longer be available."},
 	CodeForkHasNoBranches:        {Code: CodeForkHasNoBranches, Blocks: BlocksPublish, Message: "This fork has no branches. Add the two paths it chooses between."},
 	CodeForkNeedsTwoBranches:     {Code: CodeForkNeedsTwoBranches, Blocks: BlocksPublish, Message: "A fork needs at least two branches — add the other path."},
-	CodeBranchUnreachableAfter:   {Code: CodeBranchUnreachableAfter, Blocks: BlocksPublish, Message: "\"{label}\" has no condition, so nothing after it can ever run. Only the last branch may be unconditional."},
 	CodeLoopHasNoBody:            {Code: CodeLoopHasNoBody, Blocks: BlocksPublish, Message: "This loop repeats nothing. Add at least one Step inside it."},
 	CodeTryHasNoBody:             {Code: CodeTryHasNoBody, Blocks: BlocksPublish, Message: "This try protects nothing. Add at least one Step to its body."},
 	CodeTryHasNoHandler:          {Code: CodeTryHasNoHandler, Blocks: BlocksPublish, Message: "This try has no handler, so a failure has nowhere to go. Add a Step to `handler:`."},

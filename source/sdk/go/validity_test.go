@@ -42,7 +42,9 @@ func everyCoreVerb() Definition {
 					}}}},
 				},
 			}},
-			{ID: "decide", Use: ForkVerb, Branches: []Branch{
+			// Sequential, because a core.end in a concurrent fork's branch is
+			// CodeReturnInConcurrentBranch.
+			{ID: "decide", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
 				{Label: "Busy", When: "{{ var.count > 1 }}", Steps: []Step{{ID: "stop", Use: EndVerb}}},
 				{Label: "Broken", When: "{{ var.count < 0 }}", Steps: []Step{{ID: "broken", Use: FailVerb, With: map[string]any{
 					"message": "The count went negative",
@@ -53,7 +55,6 @@ func everyCoreVerb() Definition {
 				{Label: "Runaway", When: "{{ var.count > 100 }}", Steps: []Step{
 					{ID: "runaway", Use: StopVerb, With: map[string]any{"message": "The count ran away"}},
 				}},
-				{Label: "Otherwise", Steps: []Step{}},
 			}},
 		},
 	}

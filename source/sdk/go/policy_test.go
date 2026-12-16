@@ -486,3 +486,66 @@ func TestAnItemThatIsNotAMappingIsPassedOverByThePolicyWalk(t *testing.T) {
 		})
 	}
 }
+
+// forkDocument nests a fork carrying `concurrent: VALUE` inside a block's
+// for_each, so the walk has to reach it through a block and a loop body; the
+// key sits on line 14.
+func forkDocument(value string) []byte {
+	return []byte(`id: wf
+name: W
+version: 1
+status: draft
+steps: []
+blocks:
+  - id: guarded
+    steps:
+      - id: each
+        use: core.for_each
+        steps:
+          - id: split
+            use: core.fork
+            concurrent: ` + value + `
+            branches: []
+`)
+}
+
+// The builder reads `concurrent` by the YAML 1.2 core schema and holds it to a
+// JSON boolean, so a spelling yaml.v3 would read as a bool by YAML 1.1 rules, or
+// a null it would read as absent, is refused rather than loaded as a value the
+// builder never sees.
+func TestConcurrentIsRefusedUnlessItIsABoolean(t *testing.T) {
+	for _, value := range []string{`"no"`, "yes", "no", "on", "null", ""} {
+		t.Run(value, func(t *testing.T) {
+			_, err := LoadDefinition(forkDocument(value))
+			if err == nil || !strings.Contains(err.Error(), "line 14: concurrent must be true or false") {
+				t.Fatalf("concurrent %q was not refused: %v", value, err)
+			}
+		})
+	}
+}
+
+func TestConcurrentReadsAsTheBuilderReadsIt(t *testing.T) {
+	for value, want := range map[string]bool{"true": true, "false": false, "False": false, "TRUE": true} {
+		t.Run(value, func(t *testing.T) {
+			def, err := LoadDefinition(forkDocument(value))
+			if err != nil {
+				t.Fatalf("concurrent %s was refused: %v", value, err)
+			}
+			got := def.Blocks[0].Steps[0].Steps[0].Concurrent
+			if got == nil || *got != want {
+				t.Fatalf("concurrent %s decoded as %v, want %v", value, got, want)
+			}
+		})
+	}
+}
+
+// Absent and false are different documents: absent is a concurrent fork.
+func TestAnAbsentConcurrentLoadsAsNil(t *testing.T) {
+	def, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - { id: split, use: core.fork, branches: [] }\n"))
+	if err != nil {
+		t.Fatalf("a fork with no concurrent key was refused: %v", err)
+	}
+	if split := def.Steps[0]; split.Concurrent != nil || !split.RunsConcurrently() {
+		t.Fatalf("an absent concurrent decoded as %v", split.Concurrent)
+	}
+}

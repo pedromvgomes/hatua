@@ -58,6 +58,7 @@ scenarios:
                       - { key: reason, value: "{{ steps.attempt.error.message }}", type: text }
         - id: decide
           use: core.fork
+          concurrent: false
           branches:
             - label: Busy
               when: "{{ var.count > 1 }}"
@@ -80,7 +81,6 @@ scenarios:
               when: "{{ var.count > 100 }}"
               steps:
                 - { id: runaway, use: core.stop, with: { message: The count ran away } }
-            - { label: Otherwise, steps: [] }
     expect: []
 
   # ---- core.manual: inputs are the trigger's outputs ------------------------

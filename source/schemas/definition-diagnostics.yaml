@@ -55,15 +55,6 @@ codes:
       One branch is not a fork; it is the same path with a condition on it,
       which is not a thing a runner can do anything useful with.
 
-  - code: BRANCH_UNREACHABLE_AFTER
-    blocks: publish
-    message: >-
-      "{label}" has no condition, so nothing after it can ever run. Only the last
-      branch may be unconditional.
-    summary: >-
-      A condition fork is first-match-wins, so an unconditional branch before the
-      end swallows every branch behind it.
-
   - code: LOOP_HAS_NO_BODY
     blocks: publish
     message: "This loop repeats nothing. Add at least one Step inside it."
@@ -171,8 +162,8 @@ codes:
       A `core.return` or `core.end` anywhere in the subtree of a branch of a
       concurrent fork, nested forks included. Both carry a value out, and which
       branch's would win depends on timing. Carries the offending Step as
-      `stepId`. A `core.return` inside a `core.block` body within the branch
-      returns from that block and is not reported; `core.fail` and `core.stop`
+      `stepId`. A `core.return` inside a block the branch calls
+      (`use: block.<id>`) returns from that block and is not reported; `core.fail` and `core.stop`
       are legal in every branch, and all four are legal in a fork with
       `concurrent: false` — see ADR-0039.
 
@@ -236,8 +227,9 @@ codes:
     blocks: publish
     message: "Nothing after `core.return` can run."
     summary: >-
-      The same failure as an unconditional branch that swallows the ones behind
-      it, and reported the same way.
+      A Step after a `core.return` in the same list, or after a Step that
+      always returns, such as a fork whose branch with no `when` returns. The
+      return ends the block, so nothing behind it in that list can run.
 
   - code: STEP_AFTER_END
     blocks: publish

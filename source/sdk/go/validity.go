@@ -132,6 +132,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, UnknownComponents(doc, byUse)...)
 	all = append(all, MissingRequiredFields(doc, byUse)...)
 	all = append(all, MalformedContainers(doc, manifests)...)
+	all = append(all, ReturnsInConcurrentBranches(doc)...)
 	all = append(all, MisplacedPolicies(doc)...)
 	all = append(all, BlockRules(doc)...)
 	all = append(all, MalformedTriggerInputs(doc)...)
@@ -406,26 +407,13 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 			case len(step.Branches) < 2:
 				out = append(out, raise(CodeForkNeedsTwoBranches, subject, nil))
 			}
+		}
 
-			// A condition fork is first-match-wins, so a branch with no `when`
-			// before the end swallows every branch after it. The LAST branch may
-			// be unconditional — that is the fallback.
-			conditional := false
-			for _, branch := range step.Branches {
-				if branch.When != "" {
-					conditional = true
-				}
-			}
-			if conditional {
-				for i, branch := range step.Branches {
-					if branch.When != "" || i == len(step.Branches)-1 {
-						continue
-					}
-					out = append(out, raise(CodeBranchUnreachableAfter, subject, map[string]string{
-						"label": branch.Label,
-					}))
-				}
-			}
+		// Only a fork has branches to run at the same time. Publish-blocking
+		// rather than refused by the schema, so the document still loads and the
+		// diagnostic sits on the Step carrying the key.
+		if step.Concurrent != nil && step.Use != ForkVerb {
+			out = append(out, raise(CodeConcurrentOnNonFork, subject, nil))
 		}
 
 		// One code for both loop verbs: the mistake is the same and so is the
@@ -497,6 +485,42 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 	return out
 }
 
+// ReturnsInConcurrentBranches reports a core.return or core.end anywhere in a
+// branch of a concurrent fork, nested forks included. Both carry a value out,
+// and which branch's would win depends on timing. core.fail and core.stop stay
+// legal: the first failure cancels the siblings and fails the fork.
+//
+// The walk is one Board at a time, so a core.return in a block a branch calls
+// is not reported: it returns from that block, not from the fork's Board
+// (ADR-0039).
+func ReturnsInConcurrentBranches(doc Definition) []Diagnostic {
+	out := []Diagnostic{}
+	var walk func(board BoardID, steps []Step, concurrent bool)
+	walk = func(board BoardID, steps []Step, concurrent bool) {
+		for _, step := range steps {
+			if concurrent && (step.Use == ReturnVerb || step.Use == EndVerb) {
+				out = append(out, raise(
+					CodeReturnInConcurrentBranch,
+					Diagnostic{StepID: step.ID, BlockID: board},
+					nil,
+				))
+			}
+			// Once inside a concurrent branch, everything below is: a nested
+			// `concurrent: false` fork still runs beside its enclosing siblings.
+			inBranch := concurrent || (step.Use == ForkVerb && step.RunsConcurrently())
+			for _, branch := range step.Branches {
+				walk(board, branch.Steps, inBranch)
+			}
+			walk(board, step.Steps, concurrent)
+			walk(board, step.Handler, concurrent)
+		}
+	}
+	for _, board := range Boards(doc) {
+		walk(board.ID, board.Steps, false)
+	}
+	return out
+}
+
 // MisplacedPolicies reports a Policy on a Step that makes no handler call.
 //
 // A Policy retries one Host handler call in place, and a core.* or block.*
@@ -530,9 +554,9 @@ var runTerminators = map[string]bool{EndVerb: true, FailVerb: true, StopVerb: tr
 // A call to a block never terminates the caller's path, even when every path
 // through the block ends the run: validation reads one Board at a time.
 //
-// A fork discharges the obligation only when EVERY branch does and the fork is
-// exhaustive — a falsy `when` on the last branch, matching how
-// MalformedContainers reads one.
+// A fork discharges the obligation only when a branch with no `when` does. A
+// fork runs every branch whose condition holds, and a branch with one may not
+// run, so only an unconditional branch is guaranteed to.
 //
 // The two loop verbs answer differently, and the difference is the whole rule. A
 // core.for_each never discharges it: the list may be empty and the body may
@@ -566,60 +590,24 @@ func alwaysEnds(steps []Step, terminators map[string]bool) bool {
 		// and that path leaves the body without finishing it and enters the handler
 		// instead. So the guarantee is the conjunction: every path out of a try
 		// goes through the body OR through the handler, and a region that may skip
-		// its return leaves one of them open. That is the fork's all-branches
-		// reasoning, asked of two regions where one of them is conditional.
+		// its return leaves one of them open.
 		if step.Use == TryVerb {
 			if alwaysEnds(step.Steps, terminators) && alwaysEnds(step.Handler, terminators) {
 				return true
 			}
 			continue
 		}
-		if step.Use != ForkVerb || len(step.Branches) == 0 {
+		if step.Use != ForkVerb {
 			continue
 		}
-
-		// Which fork this is, read from the branches because the schema has no
-		// mode field — the same question regionsOf and BranchUnreachableAfter
-		// ask, and asked the same way. A fork where NO branch carries a when is
-		// the parallel one.
-		conditional := false
+		// ONE unconditional branch that always ends is enough, because it always
+		// runs. Asking every branch instead refuses publish to a Block that does
+		// return on every path, and leaves a Step after such a fork unreported
+		// when it can never run.
 		for _, branch := range step.Branches {
-			if branch.When != "" {
-				conditional = true
-				break
+			if !branch.Conditional() && alwaysEnds(branch.Steps, terminators) {
+				return true
 			}
-		}
-
-		if !conditional {
-			// Every branch of a parallel fork runs, so ONE that always returns
-			// ends the Block — the opposite quantifier from a condition fork, for
-			// the opposite reason. Asking every here refuses publish to a Block
-			// that does return on every path, and leaves a Step placed after such
-			// a fork unreported when it can never run.
-			for _, branch := range step.Branches {
-				if alwaysEnds(branch.Steps, terminators) {
-					return true
-				}
-			}
-			continue
-		}
-
-		// A condition fork is first-match-wins, so one whose every branch carries
-		// a when can match none of them and fall straight through. Only an
-		// unconditional last branch — the fallback — makes it exhaustive, and the
-		// schema says that branch MAY be unconditional rather than must be.
-		if step.Branches[len(step.Branches)-1].When != "" {
-			continue
-		}
-		every := true
-		for _, branch := range step.Branches {
-			if !alwaysEnds(branch.Steps, terminators) {
-				every = false
-				break
-			}
-		}
-		if every {
-			return true
 		}
 	}
 	return false
@@ -929,7 +917,7 @@ func ExpressionRules(
 		// FieldKindTypes has no mappable boolean. So no manifest names them and
 		// SlotsForStep cannot yield them.
 		for _, branch := range step.Branches {
-			if branch.When != "" {
+			if branch.Conditional() {
 				check(WhenSlot(branch.When))
 			}
 		}

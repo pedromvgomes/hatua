@@ -12,7 +12,6 @@ export type DefinitionCode =
   | 'COMPONENT_UNKNOWN'
   | 'FORK_HAS_NO_BRANCHES'
   | 'FORK_NEEDS_TWO_BRANCHES'
-  | 'BRANCH_UNREACHABLE_AFTER'
   | 'LOOP_HAS_NO_BODY'
   | 'TRY_HAS_NO_BODY'
   | 'TRY_HAS_NO_HANDLER'
@@ -67,12 +66,6 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     code: 'FORK_NEEDS_TWO_BRANCHES',
     blocks: 'publish',
     message: 'A fork needs at least two branches — add the other path.',
-  },
-  BRANCH_UNREACHABLE_AFTER: {
-    code: 'BRANCH_UNREACHABLE_AFTER',
-    blocks: 'publish',
-    message:
-      '"{label}" has no condition, so nothing after it can ever run. Only the last branch may be unconditional.',
   },
   LOOP_HAS_NO_BODY: {
     code: 'LOOP_HAS_NO_BODY',

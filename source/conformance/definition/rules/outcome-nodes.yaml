@@ -7,6 +7,11 @@ about: >-
   after a return and STEP_AFTER_END after a Step that ends the run on every
   path. A block path that ends in any of the four needs no `core.return`.
 
+  A fork ends the path only when a branch with no `when` always ends, because a
+  branch with one may not run. A fork holding a `core.return` or a `core.end`
+  takes `concurrent: false` here, since either in a concurrent branch is
+  RETURN_IN_CONCURRENT_BRANCH — see fork-concurrency.yaml.
+
   A `core.try` terminates the path only when its body and its handler each end
   in a terminator, whichever one: a body ending in `core.fail` hands the path to
   the handler, so the handler decides whether it stays open. A call to a block
@@ -114,7 +119,7 @@ scenarios:
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
-  - name: a step after a fork whose every branch ends the run is STEP_AFTER_END
+  - name: a step after a fork whose unconditional branch ends the run is STEP_AFTER_END
     definition:
       id: wf
       name: W
@@ -123,17 +128,20 @@ scenarios:
       steps:
         - id: pick
           use: core.fork
+          concurrent: false
           branches:
             - label: Bad
               when: "{{ true }}"
               steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
-            - label: Otherwise
+            - label: Always
               steps: [{ id: done, use: core.end }]
         - { id: later, use: component.note }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
-  - name: a step after a fork mixing a return with an end is STEP_AFTER_RETURN
+  - name: >-
+      a step after a fork whose unconditional branch returns is STEP_AFTER_RETURN,
+      whatever a conditional branch ends in
     definition:
       id: wf
       name: W
@@ -144,18 +152,19 @@ scenarios:
           steps:
             - id: pick
               use: core.fork
+              concurrent: false
               branches:
                 - label: Done
                   when: "{{ true }}"
                   steps: [{ id: done, use: core.end }]
-                - label: Otherwise
+                - label: Always
                   steps: [{ id: ret, use: core.return }]
             - { id: later, use: component.note }
       steps: []
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
 
-  - name: a step after a condition fork with one ending branch still runs
+  - name: a step after a fork whose only ending branch is conditional still runs
     definition:
       id: wf
       name: W
@@ -164,11 +173,12 @@ scenarios:
       steps:
         - id: pick
           use: core.fork
+          concurrent: false
           branches:
             - label: Done
               when: "{{ true }}"
               steps: [{ id: done, use: core.end }]
-            - label: Otherwise
+            - label: Always
               steps: []
         - { id: later, use: component.note }
     expect: []
@@ -201,7 +211,9 @@ scenarios:
       steps: []
     expect: []
 
-  - name: a block whose condition fork returns on one path and ends the run on the other is discharged
+  - name: >-
+      a block whose fork stops the run on a conditional branch and returns on an
+      unconditional one is discharged
     definition:
       id: wf
       name: W
@@ -213,11 +225,12 @@ scenarios:
           steps:
             - id: pick
               use: core.fork
+              concurrent: false
               branches:
                 - label: Bad
                   when: "{{ true }}"
                   steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
-                - label: Otherwise
+                - label: Always
                   steps: [{ id: ret, use: core.return, with: { url: "x" } }]
       steps: []
     expect: []
@@ -350,11 +363,12 @@ scenarios:
           steps:
             - id: pick
               use: core.fork
+              concurrent: false
               branches:
                 - label: Bad
                   when: "{{ true }}"
                   steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
-                - label: Otherwise
+                - label: Always
                   steps: [{ id: done, use: core.end }]
         - id: wrapper
           outputs: [{ k: url, label: URL, t: text }]
@@ -381,7 +395,7 @@ scenarios:
             - label: Bad
               when: "{{ true }}"
               steps: [{ id: broken, use: core.fail }]
-            - label: Otherwise
+            - label: Always
               steps: [{ id: halt, use: core.stop, with: { message: "" } }]
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: broken, fieldKey: message }
@@ -399,6 +413,7 @@ scenarios:
       steps:
         - id: pick
           use: core.fork
+          concurrent: false
           branches:
             - label: Bad
               when: "{{ var.count < 0 }}"
@@ -410,7 +425,7 @@ scenarios:
                     outcome:
                       - { key: count, value: "{{ var.count }}", type: number }
                       - { key: who, value: "{{ var.name }}", type: number }
-            - label: Otherwise
+            - label: Always
               steps:
                 - id: done
                   use: core.end
