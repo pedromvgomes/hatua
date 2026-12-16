@@ -5,6 +5,7 @@ import {
   blockOf,
   boardOf,
   type Diagnostic,
+  FORK_VERB,
   nameOf,
   RETURN_VERB,
   type ScopeEntry,
@@ -25,6 +26,7 @@ import {
   type EditingState,
   type ManifestState,
   sequence,
+  setStepConcurrent,
   setStepField,
   setStepName,
   stepIn,
@@ -35,6 +37,7 @@ import { type ComponentPropsWithRef, useEffect, useId, useMemo, useSyncExternalS
 import { TemplateInput } from '../compounds/TemplateInput'
 import { Button } from '../primitives/Button'
 import { cx } from '../primitives/classNames'
+import { Toggle } from '../primitives/Toggle'
 import { useEditingStore, useManifestStore, useValidationStore } from '../theme/HatuaProvider'
 import { useReadOnly } from '../theme/readOnly'
 import { CommittedInput, Fields, splitByField } from './Fields'
@@ -480,12 +483,29 @@ export function Inspector({
                 // this can — and without a catalogue wired there is no checker
                 // at all, which is when a Step would otherwise be a name box
                 // with no account of why it has nothing else on it.
-                problems.length === 0 && (
+                problems.length === 0 &&
+                step.use !== FORK_VERB && (
                   <p className={styles.note}>
                     Nothing declares this step type, so it has no settings.
                   </p>
                 )
               )}
+
+              {/*
+                A fork's timing, which no manifest declares: `concurrent` is a
+                structural key beside `branches:`, and absent means the
+                branches run at the same time (ADR-0039). So the switch reads
+                on for anything but an explicit `false`, and switching it back
+                on removes the key rather than writing the default out.
+              */}
+              {step.use === FORK_VERB ? (
+                <Toggle
+                  label="Run branches at the same time"
+                  checked={step.concurrent !== false}
+                  disabled={readOnly}
+                  onCheckedChange={(next) => store?.apply(setStepConcurrent(ref, next))}
+                />
+              ) : null}
             </>
           ) : null}
         </div>

@@ -607,6 +607,72 @@ describe('the name field', () => {
   })
 })
 
+/** A fork left at its default timing, and one set to run its branches in order. */
+const WITH_FORKS = `id: wf_morning
+name: "Morning inbox triage"
+version: 4
+status: draft
+
+steps:
+  - id: f1
+    use: core.fork
+    name: "Tell everyone"
+    branches:
+      - label: "Ops"
+        steps: []
+      - label: "Support"
+        steps: []
+  - id: f2
+    use: core.fork
+    name: "One after another"
+    concurrent: false
+    branches:
+      - label: "First"
+        steps: []
+      - label: "Second"
+        steps: []
+`
+
+const FORK_SWITCH = 'Run branches at the same time'
+
+describe('a fork’s timing', () => {
+  it('is on for a fork that does not say, and names itself by the words beside it', async () => {
+    mount(host(WITH_FORKS), on('f1'))
+    const control = await screen.findByRole('switch', { name: FORK_SWITCH })
+    expect(control.getAttribute('aria-checked')).toBe('true')
+  })
+
+  it('writes `concurrent: false` when switched off', async () => {
+    const source = host(WITH_FORKS)
+    mount(source, on('f1'))
+
+    fireEvent.click(await screen.findByRole('switch', { name: FORK_SWITCH }))
+
+    await waitFor(() => expect(source.writes.length).toBeGreaterThan(0), AUTOSAVED)
+    const written = source.writes.at(-1) as string
+    const f1 = written.slice(written.indexOf('id: f1'), written.indexOf('id: f2'))
+    expect(f1).toContain('concurrent: false')
+  })
+
+  it('removes the key when switched back on, rather than writing the default out', async () => {
+    const source = host(WITH_FORKS)
+    mount(source, on('f2'))
+
+    const control = await screen.findByRole('switch', { name: FORK_SWITCH })
+    expect(control.getAttribute('aria-checked')).toBe('false')
+    fireEvent.click(control)
+
+    await waitFor(() => expect(source.writes.length).toBeGreaterThan(0), AUTOSAVED)
+    expect(source.writes.at(-1)).not.toContain('concurrent')
+  })
+
+  it('is not offered on a Step that is not a fork', async () => {
+    mount(host(), on('s1'))
+    await screen.findByDisplayValue('Fetch the mail')
+    expect(screen.queryByRole('switch', { name: FORK_SWITCH })).toBeNull()
+  })
+})
+
 describe('once the session has ended', () => {
   /*
    * The store refuses commands with no claim behind them, and a form that still
