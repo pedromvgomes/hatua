@@ -152,9 +152,8 @@ export interface Region {
   readonly kind: RegionKind
   readonly steps: readonly Step[]
   /**
-   * The word that goes over this region — `if` / `else if` / `else` / `and`
-   * over a Branch, `attempt` or `loop` over a body, `on failure` over a
-   * handler.
+   * The word that goes over this region — `if` or `always` over a Branch,
+   * `attempt` or `loop` over a body, `on failure` over a handler.
    *
    * Here rather than at each surface, because two surfaces draw every region:
    * `<StepList>` puts it in a chip over the region and the canvas puts it in
@@ -171,10 +170,12 @@ export interface Region {
   /**
    * Whether this region runs every time its Step does.
    *
-   * A Branch does not — its `when` is answered at run time. A `core.try`'s body
-   * does, because it always starts; its handler does not, because it needs a
-   * failure. A `core.repeat`'s body does, because `until` is tested after it; a
-   * `core.for_each`'s does not, because the list may be empty.
+   * A Branch with no `when` does, because a fork runs every such Branch; one
+   * with a `when` does not, because the condition is answered at run time. A
+   * `core.try`'s body does, because it always starts; its handler does not,
+   * because it needs a failure. A `core.repeat`'s body does, because `until` is
+   * tested after it; a `core.for_each`'s does not, because the list may be
+   * empty.
    *
    * That is the same line `alwaysReturns` in validity.ts draws to decide whether
    * a region discharges a Block's obligation to return — one question, "is this
@@ -200,12 +201,11 @@ export interface Region {
  * runs — still has to get its regions from here.
  */
 export function* regionsOf(step: Step): Generator<Region> {
-  const branches = step.branches ?? []
-  for (const [index, branch] of branches.entries()) {
+  for (const branch of step.branches ?? []) {
     yield {
       kind: 'branch',
-      keyword: branchKeyword(branches, index),
-      always: false,
+      keyword: branchKeyword(branch),
+      always: !conditional(branch),
       branch,
       steps: branch.steps,
     }
@@ -224,24 +224,24 @@ export function* regionsOf(step: Step): Generator<Region> {
 }
 
 /**
- * `if` / `else if` / `else` for a condition fork, `and` for a parallel one.
+ * Whether a Branch carries a condition. A fork runs every Branch whose `when`
+ * holds and every Branch with none (ADR-0039).
  *
- * Read from the branches rather than from a mode field, because the schema has
- * no mode field: `when` is "absent on the fallback branch of a condition fork —
- * order matters there, first match wins, and the last branch may be
- * unconditional". A fork where no branch carries `when` is the parallel one.
- *
- * Presence and not truthiness. The distinction the schema draws is absent
- * versus present, so a branch whose condition is still empty is a branch with a
- * condition on it — one nobody has written yet. Read as falsy, a Fork born
- * carrying `when: ''` on its first branch renders `and` / `and` and calls
- * itself parallel, which is the one thing it is not.
+ * A blank `when` reads as an absent one, as the Go SDK's `Branch.Conditional`
+ * reads it: a blank Template is never checked, so treating it as a condition
+ * would make whether the Branch runs depend on text nothing validated.
  */
-function branchKeyword(branches: readonly Branch[], index: number): string {
-  if (!branches.some((branch) => branch.when !== undefined)) return 'and'
-  if (branches[index]?.when !== undefined) return index === 0 ? 'if' : 'else if'
-  return 'else'
-}
+export const conditional = (branch: Branch): boolean => (branch.when ?? '').trim() !== ''
+
+/**
+ * `if` over a Branch with a condition, `always` over one without.
+ *
+ * Read off the Branch alone: a fork runs every Branch whose condition holds,
+ * whatever its siblings say, so no Branch's word depends on another's. Whether
+ * the fork runs them at the same time is `concurrent`, a property of the fork
+ * rather than of any one Branch, and it changes no Branch's word.
+ */
+const branchKeyword = (branch: Branch): string => (conditional(branch) ? 'if' : 'always')
 
 /**
  * `attempt` over a `core.try`'s protected region, `loop` over everything else's.

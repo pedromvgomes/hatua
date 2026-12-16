@@ -12,6 +12,7 @@ import {
   misplacedPolicies,
   missingRequiredFields,
   type NamespacedFunction,
+  returnsInConcurrentBranches,
   toFunctionSpecs,
   unknownComponents,
   type Validity,
@@ -241,80 +242,60 @@ describe('the two structural verbs', () => {
     ).toEqual([])
   })
 
-  it('reports a condition Branch that makes everything after it unreachable', () => {
-    // First match wins, so an unconditional branch before the end swallows
-    // every branch after it.
+  it('accepts Branches with and without a condition in any order', () => {
+    // A fork runs every Branch whose condition holds and every Branch with
+    // none, so a Branch with no `when` hides nothing behind it.
+    expect(
+      malformedContainers(
+        workflow([
+          {
+            id: 's1',
+            use: 'core.fork',
+            branches: [
+              { label: 'A', when: '{{ x }}', steps: [] },
+              { label: 'always', steps: [] },
+              { label: 'C', when: '{{ y }}', steps: [] },
+            ],
+          },
+        ]),
+      ),
+    ).toEqual([])
+  })
+
+  it('accepts `concurrent` either way on a fork', () => {
+    for (const concurrent of [true, false]) {
+      expect(
+        malformedContainers(
+          workflow([
+            {
+              id: 's1',
+              use: 'core.fork',
+              concurrent,
+              branches: [
+                { label: 'A', steps: [] },
+                { label: 'B', steps: [] },
+              ],
+            },
+          ]),
+        ),
+      ).toEqual([])
+    }
+  })
+
+  it('reports `concurrent` on a Step that is not a fork', () => {
     const found = malformedContainers(
       workflow([
         {
           id: 's1',
-          use: 'core.fork',
-          branches: [
-            { label: 'A', when: '{{ x }}', steps: [] },
-            { label: 'catch all', steps: [] },
-            { label: 'C', when: '{{ y }}', steps: [] },
-          ],
+          use: 'core.for_each',
+          concurrent: false,
+          steps: [{ id: 's2', use: 'component.email.send' }],
         },
       ]),
     )
-    expect(found.map((d) => d.code)).toEqual(['BRANCH_UNREACHABLE_AFTER'])
-    expect(found[0]?.message).toMatch(/"catch all"/)
-  })
-
-  it('leaves a Branch whose condition is unwritten reachable, and its siblings too', () => {
-    // `when: ""` is a condition nobody has written yet, not its absence — the
-    // distinction the schema draws. Read as the fallback it swallows every
-    // Branch after it, and a Fork born from the catalogue reports against
-    // itself the moment it is added.
-    expect(
-      malformedContainers(
-        workflow([
-          {
-            id: 's1',
-            use: 'core.fork',
-            branches: [
-              { label: 'A', when: '{{ x }}', steps: [] },
-              { label: 'Condition', when: '', steps: [] },
-              { label: 'Otherwise', steps: [] },
-            ],
-          },
-        ]),
-      ).map((d) => d.code),
-    ).toEqual([])
-  })
-
-  it('allows the LAST Branch to be unconditional, which is the fallback', () => {
-    expect(
-      malformedContainers(
-        workflow([
-          {
-            id: 's1',
-            use: 'core.fork',
-            branches: [
-              { label: 'A', when: '{{ x }}', steps: [] },
-              { label: 'otherwise', steps: [] },
-            ],
-          },
-        ]),
-      ),
-    ).toEqual([])
-  })
-
-  it('says nothing about a parallel fork, where no Branch carries a condition', () => {
-    expect(
-      malformedContainers(
-        workflow([
-          {
-            id: 's1',
-            use: 'core.fork',
-            branches: [
-              { label: 'A', steps: [] },
-              { label: 'B', steps: [] },
-            ],
-          },
-        ]),
-      ),
-    ).toEqual([])
+    expect(found).toEqual([
+      expect.objectContaining({ code: 'CONCURRENT_ON_NON_FORK', blocks: 'publish', stepId: 's1' }),
+    ])
   })
 
   it('reports a loop with nothing inside it', () => {
@@ -333,9 +314,9 @@ describe('the two structural verbs', () => {
   })
 
   it('says nothing about an empty Branch, which is a legitimate design', () => {
-    // "Do nothing on this path" is what an `else` that exists so the other
-    // branch does not run means. Flagging it would put a permanent error on a
-    // finished, correct workflow — which is how a marker stops being read.
+    // "Do nothing on this path" is a legitimate design. Flagging it would put a
+    // permanent error on a finished, correct workflow — which is how a marker
+    // stops being read.
     expect(
       malformedContainers(
         workflow([
@@ -350,6 +331,96 @@ describe('the two structural verbs', () => {
         ]),
       ),
     ).toEqual([])
+  })
+})
+
+describe('a return or an end in a concurrent branch', () => {
+  const reported = (doc: WorkflowDefinition) =>
+    returnsInConcurrentBranches(doc).map((d) => [d.code, d.stepId, d.blockId])
+
+  const fork = (
+    branches: WorkflowDefinition['steps'][],
+    concurrent?: boolean,
+  ): WorkflowDefinition['steps'][number] => ({
+    id: 'f',
+    use: 'core.fork',
+    ...(concurrent === undefined ? {} : { concurrent }),
+    branches: branches.map((steps, index) => ({ label: `B${index}`, steps })),
+  })
+
+  it('reports either one anywhere under a fork with no `concurrent` key', () => {
+    expect(
+      reported(
+        workflow([
+          fork([
+            [{ id: 'end', use: 'core.end' }],
+            [
+              {
+                id: 'each',
+                use: 'core.for_each',
+                steps: [
+                  {
+                    id: 'guard',
+                    use: 'core.try',
+                    steps: [],
+                    handler: [{ id: 'ret', use: 'core.return' }],
+                  },
+                ],
+              },
+            ],
+          ]),
+        ]),
+      ),
+    ).toEqual([
+      ['RETURN_IN_CONCURRENT_BRANCH', 'end', undefined],
+      ['RETURN_IN_CONCURRENT_BRANCH', 'ret', undefined],
+    ])
+  })
+
+  it('reports one under a nested `concurrent: false` fork, which still runs beside its siblings', () => {
+    const inner = { ...fork([[{ id: 'end', use: 'core.end' }], []], false), id: 'inner' }
+    expect(reported(workflow([fork([[inner], []])]))).toEqual([
+      ['RETURN_IN_CONCURRENT_BRANCH', 'end', undefined],
+    ])
+  })
+
+  it('leaves a fail and a stop alone, which cancel the siblings and fail the fork', () => {
+    expect(
+      reported(
+        workflow([fork([[{ id: 'fail', use: 'core.fail' }], [{ id: 'stop', use: 'core.stop' }]])]),
+      ),
+    ).toEqual([])
+  })
+
+  it('leaves all four alone under `concurrent: false`', () => {
+    expect(
+      reported(
+        workflow([
+          fork(
+            [
+              [{ id: 'end', use: 'core.end' }],
+              [{ id: 'ret', use: 'core.return' }],
+              [{ id: 'fail', use: 'core.fail' }],
+              [{ id: 'stop', use: 'core.stop' }],
+            ],
+            false,
+          ),
+        ]),
+      ),
+    ).toEqual([])
+  })
+
+  it('leaves a return in a Block a branch calls alone, and names the Board of one inside it', () => {
+    const doc = workflow([fork([[{ id: 'call', use: 'block.b' }], []])])
+    doc.blocks = [
+      { id: 'b', steps: [{ id: 'ret', use: 'core.return' }] },
+      { id: 'c', steps: [fork([[{ id: 'ret', use: 'core.return' }], []])] },
+    ]
+    expect(reported(doc)).toEqual([['RETURN_IN_CONCURRENT_BRANCH', 'ret', 'c']])
+  })
+
+  it('leaves a return outside any branch alone', () => {
+    expect(reported(workflow([{ id: 'end', use: 'core.end' }]))).toEqual([])
   })
 })
 
@@ -522,6 +593,7 @@ describe('the core verbs’ manifests', () => {
       {
         id: 'decide',
         use: 'core.fork',
+        concurrent: false,
         branches: [
           { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
           {
