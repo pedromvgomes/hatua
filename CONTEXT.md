@@ -242,13 +242,15 @@ recursion is refused.
 _Avoid_: subflow, subroutine, group, macro, function
 
 **Fork**:
-A container **Step** (`core.fork`) holding two or more **Branches**, in either `condition` mode
-(first match wins, last branch is the fallback) or `parallel` mode.
+A container **Step** (`core.fork`) holding two or more **Branches**. Every Branch whose `when` holds
+runs, and a Branch with no `when` always runs. A Fork runs them at the same time unless it is set
+not to, in which case it runs them one after another in declaration order.
 _Avoid_: conditional, switch, if-node, gateway
 
 **Branch**:
 One labelled child path of a **Fork**, with an optional `when` condition and its own nested steps.
-Order is meaningful in a condition fork.
+Order decides the sequence of a Fork that is not concurrent, and which Branch's write to a variable
+wins at the join.
 _Avoid_: path, case, leg
 
 **Repeat**:
