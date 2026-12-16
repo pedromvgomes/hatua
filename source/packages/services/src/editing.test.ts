@@ -605,18 +605,20 @@ describe('commands', () => {
    * A Branch is not an empty list: it carries a label and a condition, so a
    * Fork born with `branches: []` is the same unfillable card a `core.try` with
    * no keys is. Two of them, because CONTEXT.md defines a Fork as holding two
-   * or more — and a condition fork, because `when: ''` is a condition still to
-   * write while its absence on the last Branch is the fallback.
+   * or more, neither with a `when:` — a Branch with no condition always runs.
    */
   it('gives a core.fork two Branches, so a Fork is something a Step can go into', async () => {
     const { store } = await open()
     store.apply(addStep({ use: 'core.fork', name: 'Which way' }, { index: 0 }))
 
     const added = ready(store).definition?.steps[0]
-    expect(added?.branches?.map((branch) => branch.label)).toEqual(['Condition', 'Otherwise'])
-    expect(added?.branches?.map((branch) => branch.when)).toEqual(['', undefined])
+    expect(added?.branches?.map((branch) => branch.label)).toEqual(['Branch 1', 'Branch 2'])
+    expect(added?.branches?.map((branch) => branch.when)).toEqual([undefined, undefined])
     for (const branch of added?.branches ?? []) expect(branch.steps).toEqual([])
-    expect([...regionsOf(added as Step)].map((region) => region.keyword)).toEqual(['if', 'else'])
+    expect([...regionsOf(added as Step)].map((region) => region.keyword)).toEqual([
+      'always',
+      'always',
+    ])
   })
 
   it('appends when the index is past the end', async () => {

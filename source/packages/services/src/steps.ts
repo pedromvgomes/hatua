@@ -320,6 +320,27 @@ export function setStepName(ref: StepRef, name: string): EditCommand {
 }
 
 /**
+ * Set whether a Fork's Branches run concurrently. Absent means `true`, so
+ * `true` removes the key and `false` writes `concurrent: false`: a document
+ * never carries the default spelled out.
+ */
+export function setStepConcurrent(ref: StepRef, value: boolean): EditCommand {
+  return {
+    label: `Edit ${ref.id}`,
+    apply(document) {
+      const found = locate(document, ref)
+      if (!found) throw new Error(`No Step with id "${ref.id}"`)
+      const path = [...found.listPath, found.index]
+      if (value) {
+        document.ast.deleteIn([...path, 'concurrent'])
+        return
+      }
+      setScalarIn(document, path, 'concurrent', STEP_KEY_ORDER, false)
+    },
+  }
+}
+
+/**
  * How many Steps the root sequence holds, whether or not the document is a
  * valid Workflow Definition, and whether or not the Board is still there.
  *

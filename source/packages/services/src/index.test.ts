@@ -59,6 +59,7 @@ const SURFACE = [
   'nextStepId',
   'removeStep',
   'rootStepCount',
+  'setStepConcurrent',
   'setStepField',
   'setStepName',
   'stepIn',

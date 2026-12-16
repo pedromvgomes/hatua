@@ -6,6 +6,7 @@ import {
   moveStep,
   removeStep,
   rootStepCount,
+  setStepConcurrent,
   setStepField,
   setStepName,
   stepIn,
@@ -613,6 +614,33 @@ describe('setStepName', () => {
   it('refuses a Step that is not there', () => {
     const doc = parse(VALID)
     expect(() => setStepName({ board: null, id: 'gone' }, 'x').apply(doc)).toThrow()
+    expect(doc.toString()).toBe(VALID)
+  })
+})
+
+describe('setStepConcurrent', () => {
+  const FORK =
+    'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork\n    branches:\n      - label: A\n        steps: []\n      - label: B\n        steps: []\n    handler: []\n'
+
+  it('writes `concurrent: false` after `branches:`', () => {
+    const doc = parse(FORK)
+    setStepConcurrent({ board: null, id: 's1' }, false).apply(doc)
+
+    const text = doc.toString()
+    expect(text).toContain('concurrent: false')
+    expect(text.indexOf('label: B')).toBeLessThan(text.indexOf('concurrent: false'))
+    expect(text.indexOf('concurrent: false')).toBeLessThan(text.indexOf('handler:'))
+  })
+
+  it('removes the key for `true`, which is what an absent key means', () => {
+    const doc = parse(FORK.replace('    handler: []\n', '    concurrent: false\n'))
+    setStepConcurrent({ board: null, id: 's1' }, true).apply(doc)
+    expect(doc.toString()).not.toContain('concurrent')
+  })
+
+  it('refuses a Step that is not there', () => {
+    const doc = parse(VALID)
+    expect(() => setStepConcurrent({ board: null, id: 'gone' }, false).apply(doc)).toThrow()
     expect(doc.toString()).toBe(VALID)
   })
 })
