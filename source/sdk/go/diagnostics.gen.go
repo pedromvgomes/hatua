@@ -29,6 +29,8 @@ const (
 	CodeRepeatHasNoCondition     DefinitionCode = "REPEAT_HAS_NO_CONDITION"
 	CodeVarUnknown               DefinitionCode = "VAR_UNKNOWN"
 	CodePolicyNotAllowed         DefinitionCode = "POLICY_NOT_ALLOWED"
+	CodeConcurrentOnNonFork      DefinitionCode = "CONCURRENT_ON_NON_FORK"
+	CodeReturnInConcurrentBranch DefinitionCode = "RETURN_IN_CONCURRENT_BRANCH"
 	CodeBlockUnknown             DefinitionCode = "BLOCK_UNKNOWN"
 	CodeBlockRecursion           DefinitionCode = "BLOCK_RECURSION"
 	CodeReturnOutsideBlock       DefinitionCode = "RETURN_OUTSIDE_BLOCK"
@@ -71,6 +73,8 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeRepeatHasNoCondition:     {Code: CodeRepeatHasNoCondition, Blocks: BlocksPublish, Message: "This repeat has no condition, so nothing ever ends it. Give it an `until`."},
 	CodeVarUnknown:               {Code: CodeVarUnknown, Blocks: BlocksPublish, Message: "No variable called \"{name}\" is declared on this board."},
 	CodePolicyNotAllowed:         {Code: CodePolicyNotAllowed, Blocks: BlocksPublish, Message: "This step cannot retry or time out on its own. Remove its policy, or put it inside a try."},
+	CodeConcurrentOnNonFork:      {Code: CodeConcurrentOnNonFork, Blocks: BlocksPublish, Message: "`concurrent` only applies to a fork. Remove it from this step."},
+	CodeReturnInConcurrentBranch: {Code: CodeReturnInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."},
 	CodeBlockUnknown:             {Code: CodeBlockUnknown, Blocks: BlocksPublish, Message: "No block called \"{name}\" is declared in this workflow."},
 	CodeBlockRecursion:           {Code: CodeBlockRecursion, Blocks: BlocksPublish, Message: "\"{name}\" calls itself, directly or through another block."},
 	CodeReturnOutsideBlock:       {Code: CodeReturnOutsideBlock, Blocks: BlocksPublish, Message: "`core.return` publishes a block's outputs, and this is not inside a block."},

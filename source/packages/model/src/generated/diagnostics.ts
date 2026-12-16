@@ -20,6 +20,8 @@ export type DefinitionCode =
   | 'REPEAT_HAS_NO_CONDITION'
   | 'VAR_UNKNOWN'
   | 'POLICY_NOT_ALLOWED'
+  | 'CONCURRENT_ON_NON_FORK'
+  | 'RETURN_IN_CONCURRENT_BRANCH'
   | 'BLOCK_UNKNOWN'
   | 'BLOCK_RECURSION'
   | 'RETURN_OUTSIDE_BLOCK'
@@ -107,6 +109,17 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     blocks: 'publish',
     message:
       'This step cannot retry or time out on its own. Remove its policy, or put it inside a try.',
+  },
+  CONCURRENT_ON_NON_FORK: {
+    code: 'CONCURRENT_ON_NON_FORK',
+    blocks: 'publish',
+    message: '`concurrent` only applies to a fork. Remove it from this step.',
+  },
+  RETURN_IN_CONCURRENT_BRANCH: {
+    code: 'RETURN_IN_CONCURRENT_BRANCH',
+    blocks: 'publish',
+    message:
+      '`core.return` and `core.end` cannot run inside a branch that runs at the same time as others.',
   },
   BLOCK_UNKNOWN: {
     code: 'BLOCK_UNKNOWN',

@@ -152,6 +152,33 @@ codes:
       Publish-blocking rather than edit-blocking: the rest of the Step is
       whole, and dropping the key is the whole fix.
 
+  - code: CONCURRENT_ON_NON_FORK
+    blocks: publish
+    message: "`concurrent` only applies to a fork. Remove it from this step."
+    summary: >-
+      A `concurrent:` key on a Step that is not `core.fork`. Only a fork has
+      branches to run at the same time. A rule rather than a schema refusal, so
+      the document still loads and the diagnostic sits on the Step that carries
+      the key — see ADR-0039.
+
+      Publish-blocking rather than edit-blocking: the rest of the Step is
+      whole, and dropping the key is the whole fix.
+
+  - code: RETURN_IN_CONCURRENT_BRANCH
+    blocks: publish
+    message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."
+    summary: >-
+      A `core.return` or `core.end` anywhere in the subtree of a branch of a
+      concurrent fork, nested forks included. Both carry a value out, and which
+      branch's would win depends on timing. Carries the offending Step as
+      `stepId`. A `core.return` inside a `core.block` body within the branch
+      returns from that block and is not reported; `core.fail` and `core.stop`
+      are legal in every branch, and all four are legal in a fork with
+      `concurrent: false` — see ADR-0039.
+
+      Publish-blocking rather than edit-blocking: moving the Step out of the
+      branch, or setting `concurrent: false`, is ordinary building.
+
   # ---- blocks ---------------------------------------------------------------
 
   - code: BLOCK_UNKNOWN
@@ -186,9 +213,9 @@ codes:
     message: '"{name}" declares outputs, but a path through it can finish without returning.'
     summary: >-
       A path returns via a `core.return` at the Board's root level, or a
-      root-level fork that is exhaustive — an unconditional last branch — and
-      whose every branch returns. A fork whose every branch carries a `when` is
-      not exhaustive: first-match-wins means it can match none of them.
+      root-level fork in which some branch with no `when` always returns. A
+      branch with a `when` may not run, so it never counts: a fork ends a path
+      only when a branch that always runs does.
 
       A `core.repeat` DOES discharge it, and a `core.for_each` never does. That is
       one rule rather than two special cases: a repeat tests its `until` after the
