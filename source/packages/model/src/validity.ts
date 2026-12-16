@@ -480,15 +480,37 @@ const END_VERB = 'core.end'
  * depends on timing. `core.fail` and `core.stop` stay legal: the first failure
  * cancels the siblings and fails the fork.
  *
- * The walk is one Board at a time, so a `core.return` in a Block a branch calls
- * is not reported: it returns from that Block, not from the fork's Board
+ * A `core.return` in a Block a branch calls returns from that Block, not from
+ * the fork's Board, so it is not reported. A `core.end` in that Block, or in
+ * any Block it calls in turn, ends the whole run, so it races exactly as one
+ * written in the branch does: it is reported once, on the call, because the
+ * same Block may be called legally from outside a concurrent branch
  * (ADR-0039).
  */
 export function returnsInConcurrentBranches(doc: WorkflowDefinition): Diagnostic[] {
   const out: Diagnostic[] = []
+  // Whether a `core.end` is reachable from a Block, through every region and
+  // every Block it calls. `seen` holds the Blocks this search has entered, so
+  // a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
+  const blockEnds = (id: string, seen: Set<string>): boolean => {
+    const block = blockOf(doc, id)
+    if (block === undefined || seen.has(id)) return false
+    seen.add(id)
+    for (const step of walkSteps(block.steps)) {
+      const called = blockIdOf(step.use)
+      if (step.use === END_VERB || (called !== null && blockEnds(called, seen))) return true
+    }
+    return false
+  }
   const walk = (board: BoardId, steps: readonly Step[], concurrent: boolean) => {
     for (const step of steps) {
-      if (concurrent && (step.use === RETURN_VERB || step.use === END_VERB)) {
+      const called = blockIdOf(step.use)
+      if (
+        concurrent &&
+        (step.use === RETURN_VERB ||
+          step.use === END_VERB ||
+          (called !== null && blockEnds(called, new Set())))
+      ) {
         out.push(raise('RETURN_IN_CONCURRENT_BRANCH', { stepId: step.id, ...boardOn(board) }))
       }
       // Once inside a concurrent branch, everything below is: a nested

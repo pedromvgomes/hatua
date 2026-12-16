@@ -394,3 +394,47 @@ func TestTwoHostFunctionsWithOneNameAreACollision(t *testing.T) {
 	assertOneCollision(t, ValidateDefinition(doc, nil,
 		Inputs{Functions: []expressions.FunctionSpec{crmScore, again}}), "crm.score")
 }
+
+// A core.end in a block a concurrent branch calls, directly or through further
+// calls, ends the whole run, so it is reported once on the call in the branch.
+// A sequential fork, an unknown block and a cycle of calls report nothing.
+func TestAnEndReachedThroughBlockCallsIsReportedOnTheCall(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Blocks: []Block{
+			{ID: "ends", Steps: []Step{{ID: "guard", Use: TryVerb, Handler: []Step{
+				{ID: "end", Use: EndVerb},
+				{ID: "again", Use: EndVerb},
+			}}}},
+			{ID: "outer", Steps: []Step{{ID: "inner", Use: "block.ends"}}},
+			{ID: "returns", Steps: []Step{{ID: "ret", Use: ReturnVerb}}},
+			{ID: "a", Steps: []Step{{ID: "toB", Use: "block.b"}}},
+			{ID: "b", Steps: []Step{{ID: "toA", Use: "block.a"}}},
+		},
+		Steps: []Step{
+			{ID: "together", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "direct", Use: "block.ends"}}},
+				{Label: "B", Steps: []Step{{ID: "chained", Use: "block.outer"}}},
+				{Label: "C", Steps: []Step{
+					{ID: "returning", Use: "block.returns"},
+					{ID: "missing", Use: "block.nope"},
+					{ID: "loop", Use: "block.a"},
+				}},
+			}},
+			{ID: "in_turn", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
+				{Label: "D", Steps: []Step{{ID: "sequential", Use: "block.ends"}}},
+			}},
+		},
+	}
+	found := ReturnsInConcurrentBranches(doc)
+	var ids []string
+	for _, d := range found {
+		if d.Code != CodeReturnInConcurrentBranch || d.BlockID != "" {
+			t.Fatalf("unexpected diagnostic %+v", d)
+		}
+		ids = append(ids, d.StepID)
+	}
+	if len(ids) != 2 || ids[0] != "direct" || ids[1] != "chained" {
+		t.Fatalf("expected the calls direct and chained, got %v", ids)
+	}
+}

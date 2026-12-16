@@ -10,7 +10,9 @@ about: >-
   `core.return` and `core.end` carry a value out, so anywhere in a branch of a
   concurrent fork, nested forks and loop bodies included, they are
   RETURN_IN_CONCURRENT_BRANCH on the offending Step. A `core.return` in a block
-  that branch calls returns from that block and is not reported. `core.fail`
+  that branch calls returns from that block and is not reported; a `core.end`
+  reached through a block call, directly or through further calls, ends the
+  whole run and is reported on the call in the branch. `core.fail`
   and `core.stop` are legal in every branch, and all four are legal in a fork
   with `concurrent: false`.
 
@@ -183,6 +185,69 @@ scenarios:
           use: core.fork
           branches:
             - { label: A, steps: [{ id: call, use: block.archive }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect: []
+
+  - name: an end in a block a concurrent branch calls is reported on the call
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: finish
+          steps:
+            - { id: done, use: core.end }
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: call, use: block.finish }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
+
+  - name: an end reached through two chained block calls is reported on the call in the branch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: outer
+          steps:
+            - { id: inner, use: block.finish }
+        - id: finish
+          steps:
+            - id: guard
+              use: core.try
+              steps: [{ id: work, use: component.note }]
+              handler: [{ id: done, use: core.end }]
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: call, use: block.outer }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
+
+  - name: a block that ends the run is legal to call from a fork that is not concurrent
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: finish
+          steps:
+            - { id: done, use: core.end }
+      steps:
+        - id: split
+          use: core.fork
+          concurrent: false
+          branches:
+            - { label: A, steps: [{ id: call, use: block.finish }] }
             - { label: B, steps: [{ id: other, use: component.note }] }
     expect: []
 

@@ -419,6 +419,46 @@ describe('a return or an end in a concurrent branch', () => {
     expect(reported(doc)).toEqual([['RETURN_IN_CONCURRENT_BRANCH', 'ret', 'c']])
   })
 
+  it('reports an end reached through Block calls on the call in the branch, once', () => {
+    const doc = workflow([
+      fork([[{ id: 'direct', use: 'block.ends' }], [{ id: 'chained', use: 'block.outer' }]]),
+    ])
+    doc.blocks = [
+      {
+        id: 'ends',
+        steps: [
+          {
+            id: 'guard',
+            use: 'core.try',
+            steps: [],
+            handler: [
+              { id: 'end', use: 'core.end' },
+              { id: 'again', use: 'core.end' },
+            ],
+          },
+        ],
+      },
+      { id: 'outer', steps: [{ id: 'inner', use: 'block.ends' }] },
+    ]
+    expect(reported(doc)).toEqual([
+      ['RETURN_IN_CONCURRENT_BRANCH', 'direct', undefined],
+      ['RETURN_IN_CONCURRENT_BRANCH', 'chained', undefined],
+    ])
+  })
+
+  it('leaves a call alone under `concurrent: false`, to an unknown Block, or around a cycle', () => {
+    const doc = workflow([
+      fork([[{ id: 'call', use: 'block.ends' }], []], false),
+      fork([[{ id: 'missing', use: 'block.nope' }], [{ id: 'loop', use: 'block.a' }]]),
+    ])
+    doc.blocks = [
+      { id: 'ends', steps: [{ id: 'end', use: 'core.end' }] },
+      { id: 'a', steps: [{ id: 'toB', use: 'block.b' }] },
+      { id: 'b', steps: [{ id: 'toA', use: 'block.a' }] },
+    ]
+    expect(reported(doc)).toEqual([])
+  })
+
   it('leaves a return outside any branch alone', () => {
     expect(reported(workflow([{ id: 'end', use: 'core.end' }]))).toEqual([])
   })

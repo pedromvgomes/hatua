@@ -490,15 +490,41 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 // and which branch's would win depends on timing. core.fail and core.stop stay
 // legal: the first failure cancels the siblings and fails the fork.
 //
-// The walk is one Board at a time, so a core.return in a block a branch calls
-// is not reported: it returns from that block, not from the fork's Board
+// A core.return in a block a branch calls returns from that block, not from
+// the fork's Board, so it is not reported. A core.end in that block, or in any
+// block it calls in turn, ends the whole run, so it races exactly as one
+// written in the branch does: it is reported once, on the call, because the
+// same block may be called legally from outside a concurrent branch
 // (ADR-0039).
 func ReturnsInConcurrentBranches(doc Definition) []Diagnostic {
 	out := []Diagnostic{}
+	// blockEnds says whether a core.end is reachable from a block, through
+	// every region and every block it calls. seen holds the blocks this search
+	// has entered, so a cycle terminates; an unknown id is CodeBlockUnknown's
+	// to report.
+	var blockEnds func(id string, seen map[string]bool) bool
+	blockEnds = func(id string, seen map[string]bool) bool {
+		block := BlockOf(doc, id)
+		if block == nil || seen[id] {
+			return false
+		}
+		seen[id] = true
+		ends := false
+		WalkSteps(block.Steps, func(step Step) {
+			if ends {
+				return
+			}
+			called, isCall := BlockIDOf(step.Use)
+			ends = step.Use == EndVerb || (isCall && blockEnds(called, seen))
+		})
+		return ends
+	}
 	var walk func(board BoardID, steps []Step, concurrent bool)
 	walk = func(board BoardID, steps []Step, concurrent bool) {
 		for _, step := range steps {
-			if concurrent && (step.Use == ReturnVerb || step.Use == EndVerb) {
+			called, isCall := BlockIDOf(step.Use)
+			if concurrent && (step.Use == ReturnVerb || step.Use == EndVerb ||
+				(isCall && blockEnds(called, map[string]bool{}))) {
 				out = append(out, raise(
 					CodeReturnInConcurrentBranch,
 					Diagnostic{StepID: step.ID, BlockID: board},

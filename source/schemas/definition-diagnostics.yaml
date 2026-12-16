@@ -163,7 +163,10 @@ codes:
       concurrent fork, nested forks included. Both carry a value out, and which
       branch's would win depends on timing. Carries the offending Step as
       `stepId`. A `core.return` inside a block the branch calls
-      (`use: block.<id>`) returns from that block and is not reported; `core.fail` and `core.stop`
+      (`use: block.<id>`) returns from that block and is not reported. A
+      `core.end` reachable through a block call, directly or through further
+      calls, ends the whole run and is reported once, on the call in the
+      branch, not on the `core.end`; `core.fail` and `core.stop`
       are legal in every branch, and all four are legal in a fork with
       `concurrent: false` — see ADR-0039.
 
