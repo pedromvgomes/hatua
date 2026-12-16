@@ -454,7 +454,7 @@ reset by hand — which is the same flattening move paying for itself twice.
 The scope rules above are the static half of the contract. This is the run-time half, and it is
 what a Host runner implements.
 
-**A Fork runs the first Branch, in order, whose `when` holds.** The last Branch may carry no `when`
+**A Fork runs the first Branch, in order, whose `when` holds. ADR-0039 replaces this paragraph's fork rule.** The last Branch may carry no `when`
 and then always matches. A fork no Branch matches runs nothing and the run continues after it. A
 `when` that does not resolve, or resolves to anything but a boolean, fails the fork with an error a
 `core.try` can catch. A fork in parallel mode is not executed by the runner.
