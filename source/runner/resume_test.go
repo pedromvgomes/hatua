@@ -933,6 +933,41 @@ func TestRunCommitsAFinishedBranchWithTheBoardVariablesItMerged(t *testing.T) {
 	}
 }
 
+func TestARefusedCommitBetweenBranchesFailsTheForkAsALostSession(t *testing.T) {
+	def := loadDefinition(t, branchesDefinition)
+	probe, _ := newSpyStore()
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), probe)
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	between := 0
+	for i, c := range probe.accepted() {
+		if fork, ok := c.state.Forks["split"]; ok && fork.Next == 1 {
+			between = i + 1
+			break
+		}
+	}
+	if between == 0 {
+		t.Fatal("no commit records the first Branch finished")
+	}
+
+	store, _ := newSpyStore()
+	store.refuse = func(n int) error {
+		if n == between {
+			return errors.New("the backend is unreachable")
+		}
+		return nil
+	}
+	engine, _ = storeEngine(t, newResumeHarness("").handlers(), store)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "split" {
+		t.Fatalf("Run = %s at %q, %v; want failed at split with a lost Session", result.Status, result.FailedStep, err)
+	}
+	if got := forkProgress(store, "split"); slices.Contains(got, 2) {
+		t.Errorf("fork progress = %v, want the second Branch never started", got)
+	}
+}
+
 // forkProgress is every Next the commits store records for the fork at path,
 // in the order they were committed, one entry per change.
 func forkProgress(store *spyStore, path Path) []int {
