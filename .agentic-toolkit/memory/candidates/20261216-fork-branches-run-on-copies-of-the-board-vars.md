@@ -17,5 +17,5 @@ saw:
 - A finished branch other than the last commits `Next` and the merged Board variables in one
   commit (`branched`), so a resume neither re-runs it nor applies its writes twice.
 - The runner executes only forks with `concurrent: false`; `executable` (engine.go) refuses a
-  fork that `RunsConcurrently()`, which includes every fork the editor creates, until concurrent
-  execution exists.
+  fork that `RunsConcurrently()`, which includes every fork the editor creates (`bornRegionsOf` in
+  model/src/authoring.ts writes no `concurrent` key).
