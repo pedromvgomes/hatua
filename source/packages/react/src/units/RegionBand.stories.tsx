@@ -83,7 +83,7 @@ export const Handler: Story = {
 export const Branch: Story = {
   args: {
     count: 2,
-    band: { ...meta.args.band, kind: 'branch', keyword: 'else if', branchIndex: 1 },
+    band: { ...meta.args.band, kind: 'branch', keyword: 'if', branchIndex: 1 },
     label: 'Has new mail',
     when: '{{ steps.fetch.count }} > 0',
     dashed: true,

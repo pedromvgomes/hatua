@@ -348,7 +348,7 @@ describe('bands', () => {
     expect(bandFor(map, 'each', 'loop').kind).toBe('body')
     expect(
       map.bands.filter((band) => band.owner.id === 'sort').map((band) => band.keyword),
-    ).toEqual(['if', 'else'])
+    ).toEqual(['if', 'always'])
   })
 
   it('encloses every card in the region, inset from all four edges', () => {
@@ -410,6 +410,7 @@ describe('bands', () => {
     expect(always('guarded', 'attempt')).toBe(true)
     expect(always('guarded', 'on failure')).toBe(false)
     expect(always('sort', 'if')).toBe(false)
+    expect(always('sort', 'always')).toBe(true)
   })
 
   it('gives each Branch its own width, because size is a consequence of content', () => {
@@ -427,7 +428,7 @@ describe('bands', () => {
   })
 
   it('names which Branch each column is, by index and never by its word', () => {
-    // A fork of four conditions carries three bands all reading `else if`, so
+    // A fork of four conditions carries four bands all reading `if`, so
     // the legend cannot find its own Branch by matching the keyword.
     const map = rootOf(ALL_REGIONS)
     const columns = map.bands.filter((band) => band.owner.id === 'sort')
@@ -559,7 +560,7 @@ describe('bands', () => {
       if (!mark) throw new Error('the Fork lost its join')
 
       expect(mark.height).toBe(LAYOUT.joinMarker)
-      for (const keyword of ['if', 'else']) {
+      for (const keyword of ['if', 'always']) {
         const column = bandFor(map, 'sort', keyword)
         expect(mark.y).toBeGreaterThanOrEqual(column.y + column.height)
         expect(mark.x).toBeLessThanOrEqual(column.x)

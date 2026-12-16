@@ -87,10 +87,9 @@ export const Container: Story = {
       id: 's2',
       use: 'core.fork',
       name: 'How urgent?',
-      with: { mode: 'condition' },
       branches: [
         { label: 'Urgent', when: '{{ var.x }}', steps: [] },
-        { label: 'Otherwise', steps: [] },
+        { label: 'Otherwise', when: '{{ var.x }} == false', steps: [] },
       ],
     },
   },

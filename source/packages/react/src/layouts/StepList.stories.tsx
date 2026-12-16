@@ -176,9 +176,8 @@ export const Flat: Story = { parameters: wired(serving(SIMPLE)) }
 
 /**
  * Forks, a fallback Branch, a nested loop, an empty Branch and a `core.try` with
- * both of its regions — the whole vocabulary in one document. `if` / `else if` /
- * `else` for a condition fork and `and` for a parallel one, read from whether
- * any Branch carries `when`, because the schema has no mode field.
+ * both of its regions — the whole vocabulary in one document. A Branch with a
+ * `when` reads `if` and one without reads `always`.
  *
  * The try is the one Step here with TWO child regions, and the chips say which
  * is which: `attempt` over the protected body and `on failure` over the handler.

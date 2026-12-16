@@ -590,7 +590,7 @@ function Regions({
       {branches.length > 0 ? (
         <ul className={styles.branches}>
           {branches.map((region, branchIndex) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: a Branch has no id in the schema and its ORDER is its meaning — "first match wins, and the last branch may be unconditional". The index is the identity here, not a stand-in for one.
+            // biome-ignore lint/suspicious/noArrayIndexKey: a Branch has no id in the schema and its ORDER is its meaning — "every Branch whose condition holds runs, in order". The index is the identity here, not a stand-in for one.
             <li key={`${step.id}:${branchIndex}`} className={styles.branch}>
               <BranchHeader branch={region.branch} keyword={region.keyword} />
               <Sequence
