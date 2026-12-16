@@ -49,13 +49,31 @@ type Scope struct {
 }
 
 // variables is a Board's variables. A Scope and every Scope nested in it hold
-// the same one, so a write anywhere on the Board is read everywhere on it.
+// the same one, so a write anywhere on the Board is read everywhere on it —
+// except inside a Branch of a `core.fork`, which holds a copy of its own (see
+// branchVariables).
 type variables struct {
 	mu     sync.RWMutex
 	values map[string]any
 	// writes counts the calls of set, so a reader that kept a snapshot can
 	// tell whether it is still current without copying the values again.
 	writes uint64
+	// wrote is every key set has written, kept only on a Branch's copy: those
+	// keys, and no others, reach the Board when the Branch finishes. Nil on a
+	// Board's own variables, which keep no such record.
+	wrote map[string]struct{}
+}
+
+// branchVariables is the copy of values a Branch of a `core.fork` runs with,
+// counting the keys in wrote as written already. A Branch reads and writes its
+// copy alone, so it never sees a sibling's writes, and mergeInto hands what it
+// wrote to the Board.
+func branchVariables(values map[string]any, wrote []string) *variables {
+	v := &variables{values: maps.Clone(values), wrote: make(map[string]struct{}, len(wrote))}
+	for _, key := range wrote {
+		v.wrote[key] = struct{}{}
+	}
+	return v
 }
 
 // set writes one variable.
@@ -67,6 +85,31 @@ func (v *variables) set(key string, value any) {
 	}
 	v.values[key] = expressions.Normalize(value)
 	v.writes++
+	if v.wrote != nil {
+		v.wrote[key] = struct{}{}
+	}
+}
+
+// wroteKeys is every key a Branch's variables have been written at, in order.
+func (v *variables) wroteKeys() []string {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	return slices.Sorted(maps.Keys(v.wrote))
+}
+
+// mergeInto writes into board every variable v, a Branch's, was written at,
+// with the value v holds for it. A write of board's is overwritten, so sibling
+// Branches merged in declaration order leave the last one's write standing.
+func (v *variables) mergeInto(board *variables) {
+	v.mu.RLock()
+	writes := make(map[string]any, len(v.wrote))
+	for key := range v.wrote {
+		writes[key] = v.values[key]
+	}
+	v.mu.RUnlock()
+	for _, key := range slices.Sorted(maps.Keys(writes)) {
+		board.set(key, writes[key])
+	}
 }
 
 // snapshot copies the variables' top-level map, or returns nil when none is
@@ -133,6 +176,14 @@ func (s *Scope) nested() *Scope {
 		now := *s.now
 		child.now = &now
 	}
+	return child
+}
+
+// branch returns the Scope a Branch of a `core.fork` runs in: nested in s, as
+// nested is, but reading and writing vars in place of s's variables.
+func (s *Scope) branch(vars *variables) *Scope {
+	child := s.nested()
+	child.vars = vars
 	return child
 }
 

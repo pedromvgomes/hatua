@@ -1,6 +1,6 @@
-# A condition fork whose every Branch is conditional can match none of them.
-# It then runs nothing, completes, and the run continues after it.
-description: a fork no Branch matches runs nothing and the run continues
+# A fork whose every Branch carries a `when` can select none of them. It then
+# runs nothing, completes, and the run continues after it.
+description: a fork that selects no Branch runs nothing and the run continues
 manifests:
   components:
     - kind: component
@@ -28,6 +28,7 @@ workflow:
   steps:
     - id: split
       use: core.fork
+      concurrent: false
       branches:
         - label: Many
           when: "{{triggers.start.count > 10}}"

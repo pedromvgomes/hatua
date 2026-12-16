@@ -45,6 +45,7 @@ workflow:
               with: { to: "{{steps.each.item}}" }
             - id: check
               use: core.fork
+              concurrent: false
               branches:
                 - label: Grace
                   when: "{{steps.each.item == 'grace'}}"
@@ -53,6 +54,7 @@ workflow:
                       use: core.return
                       with: { who: "{{steps.each.item}}" }
                 - label: Otherwise
+                  when: "{{steps.each.item != 'grace'}}"
                   steps: []
         - id: miss
           use: core.return

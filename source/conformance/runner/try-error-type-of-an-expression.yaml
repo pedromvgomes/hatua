@@ -29,11 +29,12 @@ workflow:
       steps:
         - id: decide
           use: core.fork
+          concurrent: false
           branches:
             - label: Never
               when: "{{null}}"
               steps: [{ id: lookup, use: crm.lookup, with: { name: Ada } }]
-            - label: Otherwise
+            - label: Always
               steps: []
       handler:
         - id: catch

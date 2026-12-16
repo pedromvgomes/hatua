@@ -1,5 +1,6 @@
 # A core.end inside a Branch stops the whole run. The fork holding it did not
-# complete, so it is not traced, and nothing after it runs.
+# complete, so it is not traced, and nothing after it runs: not the Step after
+# the fork, and not a later Branch the fork selected.
 description: a core.end inside a Branch stops the run
 manifests:
   components:
@@ -28,13 +29,14 @@ workflow:
   steps:
     - id: split
       use: core.fork
+      concurrent: false
       branches:
         - label: Some
           when: "{{triggers.start.count > 1}}"
           steps:
             - { id: some, use: mail.send, with: { to: some } }
             - { id: stop, use: core.end }
-        - label: Otherwise
+        - label: Always
           steps:
             - { id: fallback, use: mail.send, with: { to: fallback } }
     - id: after

@@ -1,6 +1,7 @@
 # A `when` that resolves to anything but a boolean — here null, which a Host
 # output declared boolean may still hold — fails the fork as an expression
-# error. No Branch runs, the fallback included, and nothing after the fork.
+# error. No Branch runs, the one with no `when` included, and nothing after the
+# fork.
 description: a condition that is not a boolean fails the fork
 manifests:
   components:
@@ -33,12 +34,13 @@ workflow:
       use: review.check
     - id: split
       use: core.fork
+      concurrent: false
       branches:
         - label: Approved
           when: "{{steps.check.approved}}"
           steps:
             - { id: approve, use: mail.send, with: { to: approved } }
-        - label: Otherwise
+        - label: Always
           steps:
             - { id: reject, use: mail.send, with: { to: rejected } }
     - id: after

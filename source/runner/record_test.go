@@ -106,6 +106,7 @@ steps:
       name: "{{triggers.start.name}}"
   - id: decide
     use: core.fork
+    concurrent: false
     branches:
       - label: Found
         when: "{{steps.lookup.customer == 'cust-Ada'}}"
@@ -113,6 +114,7 @@ steps:
           - id: stop
             use: core.end
       - label: Otherwise
+        when: "{{steps.lookup.customer != 'cust-Ada'}}"
         steps: []
   - id: notify
     use: mail.send
@@ -902,12 +904,14 @@ triggers:
 steps:
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - when: "{{true}}"
         steps:
           - { id: lookup, use: crm.lookup, with: { name: Ada } }
           - { id: notify, use: mail.send, with: { to: Ada } }
-      - steps:
+      - when: "{{false}}"
+        steps:
           - { id: other, use: mail.send, with: { to: nobody } }
 `)
 
@@ -1189,6 +1193,7 @@ steps:
     steps:
       - id: split
         use: core.fork
+        concurrent: false
         branches:
           - when: "{{true}}"
             steps:
@@ -1200,7 +1205,8 @@ steps:
                   - { id: notify, use: mail.send, with: { to: Ada } }
                 handler:
                   - { id: warn, use: mail.send, with: { to: ops } }
-          - steps:
+          - when: "{{false}}"
+            steps:
               - { id: other, use: mail.send, with: { to: nobody } }
 `
 

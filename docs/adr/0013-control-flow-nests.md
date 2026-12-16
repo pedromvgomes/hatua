@@ -192,16 +192,19 @@ and return nothing, and the rule only bites once `outputs:` is non-empty. A retu
 some declared outputs needs no rule of its own either: every declared output is required, so it is
 the ordinary missing-field diagnostic.
 
-**A path returns if there is a return at the Board's root level, or an exhaustive root-level
-`core.fork` whose every branch returns.** Exhaustive means the last branch carries no `when`: a
-condition fork is first-match-wins, so one whose every branch is conditional can match none of them
-and fall straight through. A return inside a `core.for_each` body exits the Block early and is perfectly
+**A path returns if there is a return at the Board's root level, or a root-level `core.fork` with a
+branch that carries no `when` and always returns.** A fork runs every branch whose `when` holds
+(ADR-0039), so a branch with a `when` may not run and never counts, and a fork whose every branch is
+conditional can select none of them and fall straight through. A branch with no `when` always runs,
+wherever it sits, so one that returns discharges the obligation for the whole fork. The rejected
+alternative is a first-match-wins fork, which discharges it only when every branch returns and the
+last carries no `when`, because there a branch runs only when none before it matched. A return inside a `core.for_each` body exits the Block early and is perfectly
 legal, but it never discharges the obligation, because the list may be empty and the body may never
 run. A `core.repeat`'s body does discharge it, for the mirror-image reason, and the section below
 settles why. A `core.try` discharges it only when both its regions end in a terminator, whichever one, which is this same
 all-branches reasoning asked of a region that may or may not execute. That is the same reasoning that keeps sibling branches out of scope, applied to time
-instead of to paths. Steps sitting after a return on the same path can never run, and are reported the way an
-unconditional Branch that swallows the ones behind it already is.
+instead of to paths. Steps sitting after a return on the same path can never run, and are reported as
+unreachable.
 
 ## `core.repeat` tests after the body, and that decides four things
 

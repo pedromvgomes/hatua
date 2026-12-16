@@ -519,56 +519,91 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 	return nil, b.fail(step, err)
 }
 
-// fork runs a condition fork: the first Branch, in order, whose `when` holds,
-// or the unconditional last Branch when none before it does. A fork no Branch
-// matches runs nothing and the run continues after it.
+// fork runs a `core.fork` with `concurrent: false`: every Branch whose `when`
+// holds, and every Branch with none, one after another in declaration order.
+// Every `when` is evaluated against scope as the fork starts, before any
+// Branch runs, so no Branch's work decides whether another runs. A fork that
+// selects no Branch runs nothing and the run continues after it.
 //
 // A `when` that does not resolve, or resolves to anything but a boolean,
 // fails the fork with a *StepError whose Err is a *TemplateError naming the
 // Branch's condition, and no Branch runs.
 //
-// The chosen Branch runs in a Scope nested in scope, so its Steps read the
-// fork's ancestors and earlier siblings and nothing they record is readable
-// after the fork.
+// Each Branch runs in a Scope nested in scope, so its Steps read the fork's
+// ancestors and earlier siblings and nothing they record is readable after
+// the fork. It holds its own copy of the Board's variables as they stood when
+// the fork started, so it never reads a sibling's write; what it writes is
+// merged into the Board's variables once it finishes, so siblings writing one
+// variable leave the last one's write in declaration order. A Branch that
+// fails merges nothing. A `core.end` or `core.return` in a Branch merges its
+// writes and ends the fork, and the run or the Block call, at once.
 //
-// A fork the Run State holds a Branch for at path takes that Branch again,
+// A finished Branch other than the last commits that it finished, with the
+// Board's variables it merged into. A fork the Run State holds progress for at
+// path runs the Branches it stored from the first that had not finished,
 // evaluating no `when`: a condition calling an impure function may hold
-// differently the second time.
+// differently the second time. The Branch that was running starts from the
+// variables its last commit stored, or from the fork's starting ones when it
+// committed none.
 func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	taken, decided := b.persist.branchTaken(path)
-	if !decided {
-		var err error
-		if taken, err = b.chooseBranch(scope, step); err != nil {
+	progress, resumed := b.persist.forkAt(path)
+	base := progress.Base
+	if !resumed {
+		selected, err := b.selectBranches(scope, step)
+		if err != nil {
 			return flowNext, err
 		}
+		base = scope.currentVars()
+		progress = ForkState{Branches: selected}
+		b.persist.forked(path, selected, base)
 	}
-	b.persist.forked(path, taken)
-	if taken >= 0 && taken < len(step.Branches) {
-		next, err := b.stepsAt(ctx, scope.nested(), step.Branches[taken].Steps, path)
-		if err != nil || next != flowNext {
-			return next, err
+	// The floor keeps a Next below 0, which only a Store's own corruption
+	// stores, from indexing Branches out of range.
+	for k := max(progress.Next, 0); k < len(progress.Branches); k++ {
+		vars := branchVariables(base, nil)
+		if k == progress.Next && progress.Vars != nil {
+			vars = branchVariables(progress.Vars, progress.Wrote)
+		}
+		// A Run State naming a Branch the fork does not have runs nothing
+		// for it.
+		if i := progress.Branches[k]; i >= 0 && i < len(step.Branches) {
+			b.persist.enterBranch(path, vars)
+			next, err := b.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
+			if err != nil {
+				return next, err
+			}
+			vars.mergeInto(scope.vars)
+			if next != flowNext {
+				return next, nil
+			}
+		}
+		if k+1 < len(progress.Branches) {
+			if err := b.persist.branched(ctx, path, k+1); err != nil {
+				return flowNext, b.fail(step, err)
+			}
 		}
 	}
 	return flowNext, b.complete(ctx, step, path, nil)
 }
 
-// chooseBranch is the index of the Branch the condition fork step takes
-// against scope, -1 when none does, or the *StepError of a `when` that does not
-// resolve to a boolean.
-func (b *boardRun) chooseBranch(scope *Scope, step hatua.Step) (int, error) {
+// selectBranches is the index of every Branch the fork step selects against
+// scope, in declaration order — each whose `when` holds, and each with none —
+// or the *StepError of the first `when` that does not resolve to a boolean.
+func (b *boardRun) selectBranches(scope *Scope, step hatua.Step) ([]int, error) {
+	var selected []int
 	for i, branch := range step.Branches {
-		if branch.When != "" {
+		if branch.Conditional() {
 			holds, err := condition(scope, fmt.Sprintf("branches[%d].when", i), hatua.WhenSlot(branch.When))
 			if err != nil {
-				return -1, b.fail(step, err)
+				return nil, b.fail(step, err)
 			}
 			if !holds {
 				continue
 			}
 		}
-		return i, nil
+		selected = append(selected, i)
 	}
-	return -1, nil
+	return selected, nil
 }
 
 // repeat runs a `core.repeat`: its body, then its `until`, and the body again
@@ -907,7 +942,10 @@ func condition(scope *Scope, field string, slot expressions.Slot) (bool, error) 
 // this Board. A string `value` is a Template, resolved against scope and typed
 // by the variable's declaration; any other value is written as given, as a
 // variable's initial value is. The write is the Board's, so every Step on the
-// Board reads it from then on, wherever the write sat; nothing resets it.
+// Board reads it from then on, wherever the write sat; nothing resets it. A
+// write inside a fork's Branch is the one exception until the Branch finishes:
+// it lands in the Branch's own copy of the variables, and reaches the Board
+// when fork merges it.
 //
 // A `core.set_var` records no output; its success is committed with the
 // variables as it left them.

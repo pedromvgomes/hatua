@@ -176,7 +176,7 @@ func checkSeq(t *testing.T, journal []JournalEntry) {
 }
 
 // everyKindDefinition holds one Step of each kind the engine persists: a Host
-// leaf, a `core.set_var`, a `core.map`, a condition fork, a `core.repeat`, a
+// leaf, a `core.set_var`, a `core.map`, a `core.fork`, a `core.repeat`, a
 // `core.for_each`, a `core.try` and a Block call.
 const everyKindDefinition = `
 id: wf_store
@@ -226,6 +226,7 @@ steps:
         - { key: who, value: "{{steps.lookup.customer}}", type: text }
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: VIP
         when: "{{triggers.start.vip}}"
@@ -234,6 +235,7 @@ steps:
             use: mail.send
             with: { to: vip }
       - label: Otherwise
+        when: "{{!triggers.start.vip}}"
         steps:
           - id: other
             use: mail.send
@@ -309,8 +311,10 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 		}
 	}
 
-	if got := commitWith(t, commits, "split.vip", hatua.StepSucceeded).state.Forks["split"]; got != 0 {
-		t.Errorf("fork decision while its Branch ran = %d, want 0", got)
+	fork := commitWith(t, commits, "split.vip", hatua.StepSucceeded).state.Forks["split"]
+	wantFork := ForkState{Branches: []int{0}, Base: map[string]any{"count": float64(1)}, Vars: map[string]any{"count": float64(1)}}
+	if !reflect.DeepEqual(fork, wantFork) {
+		t.Errorf("fork progress while its Branch ran = %#v, want %#v", fork, wantFork)
 	}
 	if got := commitWith(t, commits, "loop#1.again", hatua.StepSucceeded).state.Loops["loop"]; got.Next != 1 {
 		t.Errorf("repeat progress in its second pass = %+v, want Next 1", got)
