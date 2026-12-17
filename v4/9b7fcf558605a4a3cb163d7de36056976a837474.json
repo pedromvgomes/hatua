@@ -1,0 +1,57 @@
+{
+  "pkg-document": {
+    "covered": 60,
+    "total": 63,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-expressions": {
+    "covered": 1882,
+    "total": 2082,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-layout": {
+    "covered": 178,
+    "total": 178,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-model": {
+    "covered": 677,
+    "total": 683,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-react": {
+    "covered": 2376,
+    "total": 2473,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-schema": {
+    "covered": 78,
+    "total": 93,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "pkg-services": {
+    "covered": 1132,
+    "total": 1161,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "playground": {
+    "covered": 219,
+    "total": 225,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  },
+  "runner-go": {
+    "covered": 1962,
+    "total": 1969,
+    "producer": "go 1.27.5"
+  },
+  "sdk-go": {
+    "covered": 1850,
+    "total": 1993,
+    "producer": "go 1.27.5"
+  },
+  "sdk-js": {
+    "covered": 9,
+    "total": 14,
+    "producer": "vitest 5.1.0, @vitest/coverage-v8 5.1.0"
+  }
+}
