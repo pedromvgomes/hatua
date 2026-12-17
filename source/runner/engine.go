@@ -26,6 +26,13 @@ const corePrefix = "core."
 // per entry into the loop, unless WithRepeatCeiling sets another.
 const DefaultRepeatCeiling = 1000
 
+// DefaultMaxConcurrentBranches is the most Branches of one fork that run at
+// once, unless WithMaxConcurrentBranches sets another. It is a constant, not
+// GOMAXPROCS: a Branch spends its time waiting on a Handler's I/O, and a
+// default that follows the machine makes the same run behave differently
+// between hosts.
+const DefaultMaxConcurrentBranches = 8
+
 // DefaultSessionTTL is how long a run's Execution Session holds the run
 // without a renewal, unless WithSessionTTL sets another. The run renews it
 // about every third of that.
@@ -38,6 +45,9 @@ var (
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
+	// ErrMaxConcurrentBranches reports a concurrency bound below 1 given
+	// through WithMaxConcurrentBranches.
+	ErrMaxConcurrentBranches = errors.New("runner: max concurrent branches must be at least 1")
 	// ErrSessionTTL reports a session ttl of zero or less given through
 	// WithSessionTTL.
 	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
@@ -215,6 +225,14 @@ func WithRepeatCeiling(n int) Option {
 	return func(e *Engine) { e.repeatCeiling = n }
 }
 
+// WithMaxConcurrentBranches sets how many Branches of one fork run at once;
+// DefaultMaxConcurrentBranches when not given. The bound applies per fork:
+// the Branches beyond it wait for a slot. NewEngine refuses a bound below 1
+// with ErrMaxConcurrentBranches.
+func WithMaxConcurrentBranches(n int) Option {
+	return func(e *Engine) { e.maxConcurrentBranches = n }
+}
+
 // WithStore makes every run persist its Run State and journal through store,
 // under an Execution Session it holds for the length of the run. Without it a
 // run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
@@ -277,6 +295,8 @@ type Engine struct {
 	context   []hatua.ContextKey
 	// repeatCeiling is the most body passes per entry into a `core.repeat`.
 	repeatCeiling int
+	// maxConcurrentBranches is the most Branches of one fork that run at once.
+	maxConcurrentBranches int
 	// emit is the Host's recorder, as WithRecorder gave it, or nil.
 	emit func(hatua.Execution)
 	// clock is the wall clock a run's record and journal read.
@@ -299,6 +319,8 @@ type Engine struct {
 //
 // It returns ErrNilRegistry when reg is nil, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
+// wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
+// bound below 1, one
 // wrapping ErrSessionTTL when WithSessionTTL is given a ttl of zero or less,
 // and an error when a Host function given through WithFunctions shares a name
 // with a core function.
@@ -307,12 +329,13 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		return nil, ErrNilRegistry
 	}
 	e := &Engine{
-		registry:      reg,
-		manifests:     slices.Clone(manifests),
-		byUse:         make(map[string]hatua.Manifest, len(manifests)),
-		repeatCeiling: DefaultRepeatCeiling,
-		sessionTTL:    DefaultSessionTTL,
-		sessionClock:  systemClock{},
+		registry:              reg,
+		manifests:             slices.Clone(manifests),
+		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
+		repeatCeiling:         DefaultRepeatCeiling,
+		maxConcurrentBranches: DefaultMaxConcurrentBranches,
+		sessionTTL:            DefaultSessionTTL,
+		sessionClock:          systemClock{},
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
 	// ones, as in the SDK's validator, so a Step's fields are typed by the
@@ -331,6 +354,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
+	}
+	if e.maxConcurrentBranches < 1 {
+		return nil, fmt.Errorf("%w: %d", ErrMaxConcurrentBranches, e.maxConcurrentBranches)
 	}
 	if e.sessionTTL <= 0 {
 		return nil, fmt.Errorf("%w: %s", ErrSessionTTL, e.sessionTTL)

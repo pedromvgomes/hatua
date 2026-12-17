@@ -1776,6 +1776,35 @@ func TestNewEngineRefusesARepeatCeilingBelowOne(t *testing.T) {
 	}
 }
 
+func TestEngineMaxConcurrentBranchesDefaultsToEight(t *testing.T) {
+	engine, err := NewEngine(NewRegistry(), nil)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if DefaultMaxConcurrentBranches != 8 || engine.maxConcurrentBranches != DefaultMaxConcurrentBranches {
+		t.Fatalf("maxConcurrentBranches = %d, want %d (8)", engine.maxConcurrentBranches, DefaultMaxConcurrentBranches)
+	}
+}
+
+func TestWithMaxConcurrentBranchesSetsTheBound(t *testing.T) {
+	engine, err := NewEngine(NewRegistry(), nil, WithMaxConcurrentBranches(3))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if engine.maxConcurrentBranches != 3 {
+		t.Fatalf("maxConcurrentBranches = %d, want 3", engine.maxConcurrentBranches)
+	}
+}
+
+func TestNewEngineRefusesMaxConcurrentBranchesBelowOne(t *testing.T) {
+	for _, n := range []int{0, -1} {
+		_, err := NewEngine(NewRegistry(), nil, WithMaxConcurrentBranches(n))
+		if !errors.Is(err, ErrMaxConcurrentBranches) {
+			t.Fatalf("NewEngine(WithMaxConcurrentBranches(%d)) err = %v, want ErrMaxConcurrentBranches", n, err)
+		}
+	}
+}
+
 func TestEngineRepeatCeilingCountsPassesPerEntryIntoTheLoop(t *testing.T) {
 	rec := &recorder{}
 	engine := loopEngine(t, rec, WithRepeatCeiling(2))
