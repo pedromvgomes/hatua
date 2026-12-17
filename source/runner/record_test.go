@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1589,5 +1590,112 @@ func TestRecordOfARunThatSucceededButWhoseFinalCommitFailsNamesTheLostSession(t 
 	}
 	if want := (hatua.RunError{Message: sessionLostMessage, Code: ErrorCodeSessionLost}); result.Execution.Error == nil || !reflect.DeepEqual(*result.Execution.Error, want) {
 		t.Fatalf("run error = %+v, want %+v", result.Execution.Error, want)
+	}
+}
+
+// branchRecord is a record of a run whose root list is a fork at "split",
+// whose Branches are given, then a Step "after", handing each copy to emit.
+func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
+	def := hatua.Definition{ID: "wf", Version: 1, Steps: []hatua.Step{
+		{ID: "split", Use: hatua.ForkVerb, Branches: branches},
+		{ID: "after", Use: "crm.lookup"},
+	}}
+	engine := &Engine{clock: tickingClock(), emit: emit}
+	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, func(error) bool { return false }, &runOwner{runID: "run_1"})
+}
+
+func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
+	inner := hatua.Step{ID: "inner", Use: "crm.lookup"}
+	spin := hatua.Step{ID: "spin", Use: hatua.RepeatVerb, Steps: []hatua.Step{inner}}
+	plain := hatua.Step{ID: "plain", Use: "crm.lookup"}
+	r := branchRecord([]hatua.Branch{{Steps: []hatua.Step{spin}}, {Steps: []hatua.Step{plain}}}, nil)
+	split := hatua.Step{ID: "split", Use: hatua.ForkVerb}
+	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
+
+	r.start(nil, split)
+	r.start(a, spin)
+	r.beginPass(a, spin, 0)
+	// b's Step runs while a is inside a pass: it is listed beside the fork,
+	// never in a's pass.
+	r.start(b, plain)
+	r.finish(b, plain, nil)
+	r.start(a, inner)
+	r.finish(a, inner, nil)
+	r.endPass(a, nil)
+	r.finish(a, spin, nil)
+	r.finish(nil, split, nil)
+
+	want := "running: split=succeeded spin=succeeded[0=succeeded(inner=succeeded)] plain=succeeded after=pending"
+	if got := string(r.execution().Status) + ": " + outline(r.execution().Steps); got != want {
+		t.Errorf("record = %s\nwant      %s", got, want)
+	}
+	if len(r.passes) != 0 {
+		t.Errorf("passes held once every walk left its own = %v, want none", r.passes)
+	}
+}
+
+func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) {
+	var branches []hatua.Branch
+	var loops []hatua.Step
+	for i := range concurrentWalks {
+		body := hatua.Step{ID: fmt.Sprintf("s%d", i), Use: "crm.lookup"}
+		loop := hatua.Step{ID: fmt.Sprintf("loop%d", i), Use: hatua.RepeatVerb, Steps: []hatua.Step{body}}
+		plain := hatua.Step{ID: fmt.Sprintf("plain%d", i), Use: "crm.lookup"}
+		loops = append(loops, loop)
+		branches = append(branches, hatua.Branch{Steps: []hatua.Step{loop, plain}})
+	}
+	var inFlight, emitted atomic.Int32
+	var overlapped atomic.Bool
+	r := branchRecord(branches, func(hatua.Execution) {
+		if inFlight.Add(1) > 1 {
+			overlapped.Store(true)
+		}
+		emitted.Add(1)
+		inFlight.Add(-1)
+	})
+	before := emitted.Load()
+
+	var wg sync.WaitGroup
+	for i, loop := range loops {
+		wg.Go(func() {
+			w := (*walk)(nil).branch("split")
+			r.start(w, loop)
+			for pass := range walkPasses {
+				r.beginPass(w, loop, pass)
+				r.start(w, loop.Steps[0])
+				r.finish(w, loop.Steps[0], nil)
+				r.endPass(w, nil)
+			}
+			r.finish(w, loop, nil)
+			plain := branches[i].Steps[1]
+			r.start(w, plain)
+			r.finish(w, plain, nil)
+		})
+	}
+	wg.Wait()
+
+	if overlapped.Load() {
+		t.Error("emit was called while another call of it was running")
+	}
+	// Each walk changes the record at its loop's start and finish, at each
+	// pass's start and end and its Step's start and finish, and at its plain
+	// Step's start and finish.
+	if got, want := emitted.Load()-before, int32(concurrentWalks*(2+walkPasses*4+2)); got != want {
+		t.Errorf("copies emitted = %d, want %d", got, want)
+	}
+	steps := r.execution().Steps
+	for i := range concurrentWalks {
+		loop := stepRun(t, steps, fmt.Sprintf("loop%d", i))
+		if len(loop.Iterations) != walkPasses {
+			t.Errorf("loop%d holds %d passes, want %d", i, len(loop.Iterations), walkPasses)
+		}
+		for _, pass := range loop.Iterations {
+			if got, want := outline(pass.Steps), fmt.Sprintf("s%d=succeeded", i); got != want {
+				t.Errorf("loop%d pass %d = %s, want %s", i, pass.Index, got, want)
+			}
+		}
+		if plain := stepRun(t, steps, fmt.Sprintf("plain%d", i)); plain.Status != hatua.StepSucceeded {
+			t.Errorf("plain%d = %s, want succeeded in the fork's list", i, plain.Status)
+		}
 	}
 }

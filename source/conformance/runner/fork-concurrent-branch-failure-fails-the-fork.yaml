@@ -1,0 +1,72 @@
+# A Branch of a concurrent fork that fails fails the fork, and nothing after the
+# fork runs. A Branch whose `when` does not hold is skipped whichever way the
+# others end, so the record is the same on every run.
+description: a failing Branch fails a concurrent fork
+manifests:
+  components:
+    - {
+        kind: component,
+        use: work.bad,
+        name: Bad,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
+    - {
+        kind: component,
+        use: work.after,
+        name: After,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_concurrent_fail
+  name: Fork concurrent fail
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: mark, t: text, value: none }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: Broken
+          steps:
+            - { id: broken, use: work.bad }
+        - label: Never
+          when: "{{false}}"
+          steps:
+            - id: never
+              use: core.set_var
+              with: { key: mark, value: never }
+    - { id: after, use: work.after }
+
+host:
+  work.bad:
+    - error: { message: boom, type: broken, non_retryable: true }
+  work.after: []
+
+expect:
+  status: failed
+  trace: []
+  error:
+    message: boom
+    type: broken
+    step: broken
+  execution:
+    status: failed
+    error: { code: broken, message: boom }
+    steps:
+      split:
+        status: failed
+        error: { code: broken, message: boom }
+      broken:
+        status: failed
+        error: { code: broken, message: boom }
+      never: skipped
+      after: skipped

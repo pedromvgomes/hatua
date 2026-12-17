@@ -76,6 +76,12 @@ with. An error's `type` is what it names as `error.type`, `error` when left out.
 else about the error. A case cannot script a Handler that blocks, so a Step's
 `timeout_ms` is not exercised here.
 
+A fork without `concurrent: false` runs its Branches at the same time, so give
+each Branch its own verb: calls to one verb are matched to its entries in the
+order they arrive, which overlapping Branches do not fix. The trace lists a
+concurrent fork's Branches in declaration order whichever finishes first. A case
+does not assert what a Branch reached when a failed sibling cancelled it.
+
 ## Rule scenario inputs
 
 A scenario under `definition/rules/` carries a `definition`, the `expect`ed

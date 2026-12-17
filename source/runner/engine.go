@@ -26,6 +26,18 @@ const corePrefix = "core."
 // per entry into the loop, unless WithRepeatCeiling sets another.
 const DefaultRepeatCeiling = 1000
 
+// DefaultMaxConcurrentBranches is the most Branches of one fork that run at
+// once, unless WithMaxConcurrentBranches sets another. It is a constant, not
+// GOMAXPROCS: a Branch spends its time waiting on a Handler's I/O, and a
+// default that follows the machine makes the same run behave differently
+// between hosts.
+const DefaultMaxConcurrentBranches = 8
+
+// DefaultMaxRunBranches is the most Branch goroutines one run keeps alive at
+// once, across every concurrent fork it reaches, unless WithMaxRunBranches
+// sets another.
+const DefaultMaxRunBranches = 64
+
 // DefaultSessionTTL is how long a run's Execution Session holds the run
 // without a renewal, unless WithSessionTTL sets another. The run renews it
 // about every third of that.
@@ -38,6 +50,12 @@ var (
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
+	// ErrMaxConcurrentBranches reports a concurrency bound below 1 given
+	// through WithMaxConcurrentBranches.
+	ErrMaxConcurrentBranches = errors.New("runner: max concurrent branches must be at least 1")
+	// ErrMaxRunBranches reports a run-wide Branch budget below 1 given through
+	// WithMaxRunBranches.
+	ErrMaxRunBranches = errors.New("runner: max run branches must be at least 1")
 	// ErrSessionTTL reports a session ttl of zero or less given through
 	// WithSessionTTL.
 	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
@@ -97,9 +115,8 @@ func (e *MissingHandlersError) Error() string {
 // Unwrap exposes ErrUnregisteredVerb.
 func (e *MissingHandlersError) Unwrap() error { return ErrUnregisteredVerb }
 
-// UnsupportedStepError names a Step the engine cannot execute: a `core.fork`
-// that runs its Branches at the same time, a `core.return` on the root Board, or a Step holding a region
-// its verb does not own. StepID is the Step's id on its Board, and Board the
+// UnsupportedStepError names a Step the engine cannot execute: a `core.return`
+// on the root Board, or a Step holding a region its verb does not own. StepID is the Step's id on its Board, and Board the
 // Block it sits on, or hatua.RootBoard.
 type UnsupportedStepError struct {
 	StepID string
@@ -194,7 +211,8 @@ type Option func(*Engine)
 // Template the engine resolves, alongside Hatua's core functions. A Host
 // builds host with expressions.HostFunctions, which refuses a name declared
 // twice: a registry is a map, so a duplicate would otherwise collapse before the
-// engine could report it.
+// engine could report it. A function may be called from several Branches of a
+// concurrent fork at once, so it guards any state it keeps.
 func WithFunctions(host expressions.Registry) Option {
 	return func(e *Engine) { e.host = host }
 }
@@ -213,6 +231,31 @@ func WithRunContext(keys []hatua.ContextKey) Option {
 // ErrRepeatCeiling.
 func WithRepeatCeiling(n int) Option {
 	return func(e *Engine) { e.repeatCeiling = n }
+}
+
+// WithMaxConcurrentBranches sets how many Branches of one fork run at once;
+// DefaultMaxConcurrentBranches when not given. The bound applies per fork:
+// the Branches beyond it wait for a slot, so Branches of a fork may overlap
+// but are never guaranteed to, and a Branch must not wait on a sibling's
+// progress: one that does blocks until the run's context ends. NewEngine
+// refuses a bound below 1 with ErrMaxConcurrentBranches.
+func WithMaxConcurrentBranches(n int) Option {
+	return func(e *Engine) { e.maxConcurrentBranches = n }
+}
+
+// WithMaxRunBranches sets how many Branch goroutines one run keeps alive at
+// once, across every concurrent fork it reaches however deeply nested;
+// DefaultMaxRunBranches when not given. It bounds what the per-fork bound
+// cannot: forks nested through Block calls multiply, one fork's Branches each
+// reaching another. Nothing waits for it. A Branch that finds the run's budget
+// spent runs on the goroutine walking its fork instead, after the Branches
+// started before it and before its later siblings start, so a nested fork
+// always progresses and the bound cannot deadlock. For the same reason a
+// Branch must not wait on a sibling's progress (a Handler polling for an
+// effect a sibling's Handler produces, or a rendezvous between siblings): one
+// that does blocks until the run's context ends. NewEngine refuses a budget below 1 with ErrMaxRunBranches.
+func WithMaxRunBranches(n int) Option {
+	return func(e *Engine) { e.maxRunBranches = n }
 }
 
 // WithStore makes every run persist its Run State and journal through store,
@@ -252,7 +295,7 @@ func WithResources(r *Resources) Option {
 // An Engine executes the root Board's Steps in order, descending into each
 // container it reaches and running each Block a Step calls. Every Step on the
 // root Board and on every Block it reaches, however deeply nested, must be one
-// the engine interprets — a `core.fork` with `concurrent: false`, `core.repeat`,
+// the engine interprets — `core.fork`, `core.repeat`,
 // `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`,
 // `core.fail`, `core.stop`, a Block call or, inside a Block, `core.return` — or
 // a Host Step whose verb has a Handler; a definition holding any other Step
@@ -277,6 +320,10 @@ type Engine struct {
 	context   []hatua.ContextKey
 	// repeatCeiling is the most body passes per entry into a `core.repeat`.
 	repeatCeiling int
+	// maxConcurrentBranches is the most Branches of one fork that run at once.
+	maxConcurrentBranches int
+	// maxRunBranches is the most Branch goroutines one run keeps alive at once.
+	maxRunBranches int
 	// emit is the Host's recorder, as WithRecorder gave it, or nil.
 	emit func(hatua.Execution)
 	// clock is the wall clock a run's record and journal read.
@@ -299,20 +346,24 @@ type Engine struct {
 //
 // It returns ErrNilRegistry when reg is nil, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
-// wrapping ErrSessionTTL when WithSessionTTL is given a ttl of zero or less,
-// and an error when a Host function given through WithFunctions shares a name
+// wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
+// bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
+// given a budget below 1, one wrapping ErrSessionTTL when WithSessionTTL is
+// given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
 // with a core function.
 func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
 	}
 	e := &Engine{
-		registry:      reg,
-		manifests:     slices.Clone(manifests),
-		byUse:         make(map[string]hatua.Manifest, len(manifests)),
-		repeatCeiling: DefaultRepeatCeiling,
-		sessionTTL:    DefaultSessionTTL,
-		sessionClock:  systemClock{},
+		registry:              reg,
+		manifests:             slices.Clone(manifests),
+		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
+		repeatCeiling:         DefaultRepeatCeiling,
+		maxConcurrentBranches: DefaultMaxConcurrentBranches,
+		maxRunBranches:        DefaultMaxRunBranches,
+		sessionTTL:            DefaultSessionTTL,
+		sessionClock:          systemClock{},
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
 	// ones, as in the SDK's validator, so a Step's fields are typed by the
@@ -331,6 +382,12 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
+	}
+	if e.maxConcurrentBranches < 1 {
+		return nil, fmt.Errorf("%w: %d", ErrMaxConcurrentBranches, e.maxConcurrentBranches)
+	}
+	if e.maxRunBranches < 1 {
+		return nil, fmt.Errorf("%w: %d", ErrMaxRunBranches, e.maxRunBranches)
 	}
 	if e.sessionTTL <= 0 {
 		return nil, fmt.Errorf("%w: %s", ErrSessionTTL, e.sessionTTL)
@@ -407,9 +464,15 @@ type RunInput struct {
 // `steps.<id>`; its `policy:` calls the Handler again, with the same
 // idempotency key and a rising attempt number, up to its `attempts`, and
 // bounds each call by its `timeout_ms`. A `core.fork` runs every Branch whose
-// `when` holds and every Branch with none, one after another in declaration
-// order, each from the variables as the fork started, merging what each
-// writes once it finishes; a `core.repeat` runs its
+// `when` holds and every Branch with none, each from the variables as the fork
+// started: possibly at the same time, though overlap is never guaranteed, so
+// a Branch must not wait on a sibling's progress; at most WithMaxConcurrentBranches at once and,
+// beyond the run's WithMaxRunBranches goroutines, on the goroutine walking the
+// fork, merging
+// what each wrote in declaration order once all have finished, and failing
+// with the first Branch to fail, which stops the others; or, with
+// `concurrent: false`, one after another in declaration order, merging what
+// each writes once it finishes; a `core.repeat` runs its
 // body, then again until its `until` holds, at most the engine's repeat
 // ceiling times per entry; a `core.for_each` runs its body once per element of
 // its list, binding `steps.<id>.item`; a `core.try` runs its body up to its
@@ -562,7 +625,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // does.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
 	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
-	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
+	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)
 	// failure is what the record names the run's failure by: the error of the
 	// Step that stopped it, before the cancellation is unwrapped from it or a
@@ -851,17 +914,16 @@ func reachableBoards(def hatua.Definition) []hatua.Board {
 }
 
 // executable reports whether the engine can run step on board: a `core.fork`
-// with `concurrent: false` holding only Branches, a `core.repeat` or `core.for_each`
-// holding only a body, a `core.try` holding only a body and a handler, or a
-// leaf that is a `core.end`, `core.fail`, `core.stop`, `core.set_var`,
-// `core.map`, a Block call, a `core.return` on a Block's Board, or a Host verb.
+// holding only Branches, whether it runs them concurrently or not, a
+// `core.repeat` or `core.for_each` holding only a body, a `core.try` holding
+// only a body and a handler, or a leaf that is a `core.end`, `core.fail`,
+// `core.stop`, `core.set_var`, `core.map`, a Block call, a `core.return` on a
+// Block's Board, or a Host verb.
 //
-// A fork that runs its Branches at the same time — every fork that does not
-// say `concurrent: false` — is not one the engine runs. A `core.return` on
-// the root Board has no Block call to end.
+// A `core.return` on the root Board has no Block call to end.
 func executable(board hatua.BoardID, step hatua.Step) bool {
 	if step.Use == hatua.ForkVerb {
-		return len(step.Steps) == 0 && len(step.Handler) == 0 && !step.RunsConcurrently()
+		return len(step.Steps) == 0 && len(step.Handler) == 0
 	}
 	if step.Use == hatua.RepeatVerb || step.Use == hatua.ForEachVerb {
 		return len(step.Branches) == 0 && len(step.Handler) == 0
