@@ -51,21 +51,23 @@ run never depends on timing.
 
 A concurrent fork's `ForkState` records the Branches it selected, the Base (the Board's variables as
 the fork started) and a concurrent marker, and no `Next` cursor: Branches finish in no order, so
-there is no position to continue from.
+there is no position to continue from. It stores no variables of any Branch. A commit is made under
+one lock for the whole run, so a sibling's commit can snapshot a Branch between a `core.set_var`'s
+write and the commit of its success: a stored snapshot can be ahead of the committed outputs, and
+no resume could read one safely.
 
 Resume runs every selected Branch again from the Base, evaluating no `when`. Within a Branch it
 replays a Host Step from the journal and executes every `core.set_var` again, in declaration order.
-A `core.set_var` records no output, and the Branch's stored variables can be ahead of the outputs
-that were committed, so resume starts from the Base and never from that snapshot. The Branch's
-variables come out as an uninterrupted run's whenever each `core.set_var` expression is a function of
+A `core.set_var` records no output, so the Base and the replayed outputs are the only record of a
+Branch's writes. The Branch's variables come out as an uninterrupted run's whenever each `core.set_var` expression is a function of
 the Base and the outputs replayed before it.
 
 Resume refuses with `UnresumableBranchError`, before any Step runs, a Branch that holds a
 `core.repeat`, `core.for_each`, `core.try`, nested `core.fork` or Block call in progress whose
 progress contains a `core.set_var` that cannot be re-derived: the passes already run are not run
 again, a failed attempt's writes stay while its outputs are dropped, a finished nested Branch's
-writes are merged nowhere a re-walk replays, and a Block's stored variables are no more a record of
-which writes committed than the Branch's. `Engine.Resume` documents the exact audit.
+writes are merged nowhere a re-walk replays, and a Block's stored variables are a snapshot a
+sibling's commit can take between a write and the commit of its success. `Engine.Resume` documents the exact audit.
 
 ## Considered Options
 
@@ -78,5 +80,6 @@ which writes committed than the Branch's. `Engine.Resume` documents the exact au
   depend on how far each sibling got before it was cancelled.
 - Refusing to resume a run stopped inside a concurrent fork: a long fork is the run most worth
   resuming, and a re-walk from the Base re-derives what the audit above allows.
-- Resuming from the Branch's stored variables: they can be ahead of the committed outputs, so a
-  replayed Step would read a value its output never produced.
+- Storing each Branch's variables at every commit and resuming from them: a snapshot can be ahead of
+  the committed outputs, so a replayed Step would read a value its output never produced, and a
+  snapshot no resume can read is only a copy of every Branch's variables made on each commit.

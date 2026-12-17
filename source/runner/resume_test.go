@@ -1614,11 +1614,11 @@ func TestResumeOfAConcurrentForkEndsWithTheVariablesOfAnUninterruptedRun(t *test
 	checkCommits(t, store, "run_1")
 }
 
-func TestResumeOfAConcurrentForkIgnoresABranchSnapshotAheadOfItsCommits(t *testing.T) {
+func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	want, _ := reference(t, def)
-	// A commit of the first Branch's snapshotted the second's variables after
-	// its mark_y wrote y and before mark_y's success was committed.
+	// The first Branch has committed every Step, and the second none: its
+	// mark_y may have written y, but the Run State holds only the fork's Base.
 	store := NewMemoryStore()
 	storeRunState(t, store, RunState{
 		RunID: "run_1", WorkflowID: "wf_concurrent", WorkflowVersion: 1, Trigger: "start",
@@ -1633,10 +1633,6 @@ func TestResumeOfAConcurrentForkIgnoresABranchSnapshotAheadOfItsCommits(t *testi
 		Forks: map[Path]ForkState{"split": {
 			Branches: []int{0, 1}, Concurrent: true,
 			Base: map[string]any{"x": "base", "y": "base"},
-			BranchVars: map[int]BranchState{
-				0: {Vars: map[string]any{"x": "base+|to cust-Ada", "y": "base"}, Wrote: []string{"x"}},
-				1: {Vars: map[string]any{"x": "base", "y": "base+"}, Wrote: []string{"y"}},
-			},
 		}},
 		Attempts: map[Path]int{"lookup": 1, "split.one": 1},
 	})

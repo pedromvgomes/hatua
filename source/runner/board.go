@@ -77,10 +77,8 @@ type walk struct {
 	// from is the walk the fork that runs this Branch is on, nil when that is
 	// the root walk.
 	from *walk
-	// fork is the Path of the fork whose Branch this walk runs, and index the
-	// Branch's position in the fork's declaration order.
-	fork  Path
-	index int
+	// fork is the Path of the fork whose Branch this walk runs.
+	fork Path
 	// concurrent reports that the fork runs its Branches at the same time. A
 	// re-walk of such a Branch starts from the fork's Base and executes each
 	// `core.set_var` whose success is committed again rather than replaying it
@@ -88,9 +86,9 @@ type walk struct {
 	concurrent bool
 }
 
-// branch is the walk Branch index of the fork at path runs on, started from w.
-func (w *walk) branch(path Path, index int) *walk {
-	return &walk{from: w, fork: path, index: index}
+// branch is the walk a Branch of the fork at path runs on, started from w.
+func (w *walk) branch(path Path) *walk {
+	return &walk{from: w, fork: path}
 }
 
 // steps runs list in order against scope. It stops at the first Step that
@@ -638,7 +636,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			// The Branch runs on a walk of its own; what it traces, and what a
 			// `core.return` in it bound, are the fork's.
 			branch := *b
-			branch.walk = b.walk.branch(path, i)
+			branch.walk = b.walk.branch(path)
 			b.persist.enterBranch(branch.walk, vars)
 			next, err := branch.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
 			b.trace, b.returned = branch.trace, branch.returned
@@ -690,14 +688,14 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 // that reaches here fails the fork.
 //
 // Each Branch's Steps commit their successes as any walk's do. Nothing records
-// how many Branches have finished, since they finish in no order: the Run
-// State holds the outputs each Branch's Steps committed, and each Branch's
-// variables as of the last commit, keyed by the Branch's index. A resumed fork
-// reads none of those variables. Every Branch it stored walks again from base,
-// a finished one included: a Step whose success is committed is replayed, and
-// a `core.set_var` so held writes its variable again (see reapply). Resume
-// refuses, before the walk, a Branch holding progress whose writes this cannot
-// re-derive (see Engine.Resume).
+// how many Branches have finished, since they finish in no order, and nothing
+// records a Branch's variables: a sibling's commit could snapshot them between
+// a write and the commit of its success. The Run State holds the outputs each
+// Branch's Steps committed. Every Branch a resumed fork stored walks again from
+// base, a finished one included: a Step whose success is committed is
+// replayed, and a `core.set_var` so held writes its variable again (see
+// reapply). Resume refuses, before the walk, a Branch holding progress whose
+// writes this cannot re-derive (see Engine.Resume).
 func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatua.Step, path Path, progress ForkState, base map[string]any) (flow, error) {
 	forkCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -737,11 +735,10 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 		}
 		vars[k] = branchVariables(base, nil)
 		branch := *b
-		branch.walk = b.walk.branch(path, i)
+		branch.walk = b.walk.branch(path)
 		branch.walk.concurrent = true
 		branch.trace, branch.returned = nil, nil
 		runs[k] = &branch
-		b.persist.enterBranch(branch.walk, vars[k])
 
 		wg.Add(1)
 		go func(run *boardRun, vars *variables, steps []hatua.Step) {

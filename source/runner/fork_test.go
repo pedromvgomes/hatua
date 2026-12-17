@@ -420,7 +420,7 @@ func TestConcurrentForkMergesInDeclarationOrderAndHidesSiblingWrites(t *testing.
 	}
 }
 
-func TestConcurrentForkPersistsEachBranchsVariablesAndMergesNothingOnFailure(t *testing.T) {
+func TestConcurrentForkPersistsItsBaseAndMergesNothingOnFailure(t *testing.T) {
 	store, _ := newTestStore()
 	firstDone := make(chan struct{})
 	engine, _ := storeEngine(t, sendHandlers(func(_ context.Context, to string) error {
@@ -460,10 +460,6 @@ func TestConcurrentForkPersistsEachBranchsVariablesAndMergesNothingOnFailure(t *
 		Branches:   []int{0, 1},
 		Concurrent: true,
 		Base:       base,
-		BranchVars: map[int]BranchState{
-			0: {Vars: map[string]any{"x": "first", "y": "base"}, Wrote: []string{"x"}},
-			1: {Vars: map[string]any{"x": "base", "y": "second"}, Wrote: []string{"y"}},
-		},
 	}
 	if got := state.Forks["split"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("fork state =\n%#v\nwant\n%#v", got, want)

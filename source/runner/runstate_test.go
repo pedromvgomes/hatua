@@ -639,7 +639,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 func TestEachWalkLeavesOnlyTheTryBodiesItEntered(t *testing.T) {
 	p := indexedPersister(nil)
 	p.enterBody(nil, "guard")
-	a, b := (*walk)(nil).branch("guard.split", 0), (*walk)(nil).branch("guard.split", 1)
+	a, b := (*walk)(nil).branch("guard.split"), (*walk)(nil).branch("guard.split")
 	p.enterBody(a, "guard.split.a")
 	p.enterBody(b, "guard.split.b")
 
@@ -684,7 +684,7 @@ func TestEachWalkLeavesOnlyTheTryBodiesItEntered(t *testing.T) {
 func TestAPruneKeepsTheAttemptNumbersOfOnlyItsOwnWalksTryBody(t *testing.T) {
 	paths := []Path{"split.a", "split.a.loop", "split.a.loop#0.s", "split.b", "split.b.loop", "split.b.loop#0.s"}
 	p := indexedPersister(paths)
-	a, b := (*walk)(nil).branch("split", 0), (*walk)(nil).branch("split", 1)
+	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
 	p.enterBody(a, "split.a")
 	p.enterBody(b, "split.b")
 	p.leaveBody(b, "split.b")
@@ -709,7 +709,7 @@ const (
 // Branch: a try whose body is a loop running one Host Step a pass, each pass
 // committed. It reports the first error a commit returned.
 func driveWalk(ctx context.Context, p *persister, i int) error {
-	w := (*walk)(nil).branch("split", 0)
+	w := (*walk)(nil).branch("split")
 	vars := branchVariables(nil, nil)
 	p.enterBranch(w, vars)
 	try := Path("split").child(hatua.RootBoard, fmt.Sprintf("t%d", i))

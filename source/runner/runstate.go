@@ -165,9 +165,11 @@ type ForkState struct {
 	// an impure function may answer differently the second time.
 	Branches []int `json:"branches,omitempty"`
 	// Concurrent reports that the fork runs Branches at the same time. Such a
-	// fork has no Next, Vars or Wrote: its Branches finish in no order, so
-	// each keeps its own variables in BranchVars, and what each has finished
-	// is the outputs its Steps committed.
+	// fork has no Next, Vars or Wrote, and stores no variables of any Branch:
+	// its Branches finish in no order, and a sibling's commit could snapshot a
+	// Branch between a write and the commit of its success. What each Branch
+	// has finished is the outputs its Steps committed, and a resumed fork
+	// starts every Branch from Base (see Engine.Resume).
 	Concurrent bool `json:"concurrent,omitempty"`
 	// Next is how many of Branches a fork with `concurrent: false` has
 	// finished. Their writes are in the Board's variables, so a resumed fork
@@ -181,22 +183,6 @@ type ForkState struct {
 	// Wrote the keys that Branch has written. Both are empty until a commit is
 	// made inside that Branch, and a resumed Branch with no Vars starts from
 	// Base.
-	Vars  map[string]any `json:"vars,omitempty"`
-	Wrote []string       `json:"wrote,omitempty"`
-	// BranchVars is the variables of each Branch of a concurrent fork that a
-	// commit has been made inside, by the Branch's index in declaration
-	// order, as its last commit left them. A Branch that has finished keeps
-	// its entry until the fork completes, since its writes reach the Board
-	// only then. A resumed fork reads none of them: a sibling's commit may
-	// snapshot a Branch between a write and the commit of its success, so
-	// every Branch starts again from Base (see Engine.Resume).
-	BranchVars map[int]BranchState `json:"branch_vars,omitempty"`
-}
-
-// BranchState is one Branch's variables, as a commit inside it left them, and
-// the keys it has written: those, and no others, reach the Board when the
-// fork joins.
-type BranchState struct {
 	Vars  map[string]any `json:"vars,omitempty"`
 	Wrote []string       `json:"wrote,omitempty"`
 }
@@ -268,13 +254,6 @@ func (s RunState) clone() RunState {
 			fork.Base = copyMap(fork.Base)
 			fork.Vars = copyMap(fork.Vars)
 			fork.Wrote = slices.Clone(fork.Wrote)
-			if fork.BranchVars != nil {
-				branches := make(map[int]BranchState, len(fork.BranchVars))
-				for i, branch := range fork.BranchVars {
-					branches[i] = BranchState{Vars: copyMap(branch.Vars), Wrote: slices.Clone(branch.Wrote)}
-				}
-				fork.BranchVars = branches
-			}
 			out.Forks[path] = fork
 		}
 	}
@@ -395,9 +374,9 @@ type persister struct {
 	// call's in progress, by the call's Path; every commit reads them.
 	rootVars  *variables
 	frameVars map[Path]*variables
-	// forkVars is the live variables of each Branch a fork in progress is
-	// running, by the fork's Path and the Branch's walk; every commit reads
-	// them too.
+	// forkVars is the live variables of the Branch each fork with
+	// `concurrent: false` in progress is running, by the fork's Path and the
+	// Branch's walk; every commit reads them too.
 	forkVars map[Path]map[*walk]*variables
 	// snapped is the number of writes each live variables had taken when its
 	// snapshot now in the Run State was made. A commit copies only the
@@ -663,25 +642,13 @@ func (p *persister) refreshVars() {
 		}
 	}
 	for path, branches := range p.forkVars {
-		for w, live := range branches {
-			vars, changed := p.snapshotIfWritten(live)
-			if !changed {
-				continue
-			}
-			fork := p.state.Forks[path]
-			if fork.Concurrent {
-				// The map is replaced, never written in place: a ForkState
-				// forkAt handed out shares it, and is read while siblings
-				// commit.
-				branchVars := make(map[int]BranchState, len(fork.BranchVars)+1)
-				maps.Copy(branchVars, fork.BranchVars)
-				branchVars[w.index] = BranchState{Vars: vars, Wrote: live.wroteKeys()}
-				fork.BranchVars = branchVars
-			} else {
+		for _, live := range branches {
+			if vars, changed := p.snapshotIfWritten(live); changed {
+				fork := p.state.Forks[path]
 				fork.Vars = vars
 				fork.Wrote = live.wroteKeys()
+				p.state.Forks[path] = fork
 			}
-			p.state.Forks[path] = fork
 		}
 	}
 }
@@ -876,10 +843,10 @@ func (p *persister) forked(path Path, branches []int, base map[string]any, concu
 	p.track(path)
 }
 
-// enterBranch notes that the fork at w's fork Path is running a Branch, on w,
-// whose variables are vars, which every commit reads into the fork's Vars —
-// into its BranchVars under w's index for a concurrent fork — until the
-// Branch finishes, or, for a concurrent fork, until the fork completes.
+// enterBranch notes that the fork with `concurrent: false` at w's fork Path is
+// running a Branch, on w, whose variables are vars, which every commit reads
+// into the fork's Vars until the Branch finishes. A concurrent fork's Branches
+// are never entered: the fork stores no variables of theirs.
 func (p *persister) enterBranch(w *walk, vars *variables) {
 	if p == nil {
 		return
