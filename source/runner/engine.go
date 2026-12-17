@@ -235,8 +235,10 @@ func WithRepeatCeiling(n int) Option {
 
 // WithMaxConcurrentBranches sets how many Branches of one fork run at once;
 // DefaultMaxConcurrentBranches when not given. The bound applies per fork:
-// the Branches beyond it wait for a slot. NewEngine refuses a bound below 1
-// with ErrMaxConcurrentBranches.
+// the Branches beyond it wait for a slot, so Branches of a fork may overlap
+// but are never guaranteed to, and a Branch must not wait on a sibling's
+// progress: one that does blocks until the run's context ends. NewEngine
+// refuses a bound below 1 with ErrMaxConcurrentBranches.
 func WithMaxConcurrentBranches(n int) Option {
 	return func(e *Engine) { e.maxConcurrentBranches = n }
 }
@@ -247,8 +249,11 @@ func WithMaxConcurrentBranches(n int) Option {
 // cannot: forks nested through Block calls multiply, one fork's Branches each
 // reaching another. Nothing waits for it. A Branch that finds the run's budget
 // spent runs on the goroutine walking its fork instead, after the Branches
-// started before it, so a nested fork always progresses and the bound cannot
-// deadlock. NewEngine refuses a budget below 1 with ErrMaxRunBranches.
+// started before it and before its later siblings start, so a nested fork
+// always progresses and the bound cannot deadlock. For the same reason a
+// Branch must not wait on a sibling's progress (a Handler polling for an
+// effect a sibling's Handler produces, or a rendezvous between siblings): one
+// that does blocks until the run's context ends. NewEngine refuses a budget below 1 with ErrMaxRunBranches.
 func WithMaxRunBranches(n int) Option {
 	return func(e *Engine) { e.maxRunBranches = n }
 }
@@ -460,7 +465,8 @@ type RunInput struct {
 // idempotency key and a rising attempt number, up to its `attempts`, and
 // bounds each call by its `timeout_ms`. A `core.fork` runs every Branch whose
 // `when` holds and every Branch with none, each from the variables as the fork
-// started: at the same time, at most WithMaxConcurrentBranches at once and,
+// started: possibly at the same time, though overlap is never guaranteed, so
+// a Branch must not wait on a sibling's progress; at most WithMaxConcurrentBranches at once and,
 // beyond the run's WithMaxRunBranches goroutines, on the goroutine walking the
 // fork, merging
 // what each wrote in declaration order once all have finished, and failing

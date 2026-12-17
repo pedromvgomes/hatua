@@ -31,7 +31,12 @@
 // goroutines alive (DefaultMaxRunBranches, 64, unless it says otherwise),
 // however many forks it nests through Block calls; a Branch that finds that
 // budget spent waits for nothing and runs on the goroutine walking its fork,
-// after the Branches started before it. Each Branch works on its own copy of the variables and the
+// after the Branches started before it. The Branches of a concurrent fork may
+// overlap in time but are never guaranteed to: those beyond the per-fork bound
+// wait for a slot, and a Branch that finds the budget spent runs before its
+// later siblings start. So a Branch must not wait on a sibling's progress (a
+// Handler polling for an effect a sibling's Handler produces, or a rendezvous
+// between siblings); one that does blocks until the run's context ends. Each Branch works on its own copy of the variables and the
 // copies merge into the Board in declaration order, last write wins, once every
 // Branch has finished. The first Branch to fail fails the fork and cancels its
 // siblings, and a failed fork merges nothing. A Handler of a concurrent fork's

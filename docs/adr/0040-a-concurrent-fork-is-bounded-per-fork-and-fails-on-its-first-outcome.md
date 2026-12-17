@@ -27,7 +27,12 @@ Branches itself, one after another, and always progresses. The goroutines runnin
 run's own walk and at most the budget's Branch goroutines, so at most budget + 1 Handlers of one
 run are in flight at once. A Branch run on the walking goroutine is one more Branch of its fork: it
 holds a slot, merges in declaration order and fails the fork as any Branch does, and a Branch after
-it that waits for a slot never starts once a sibling has failed.
+it that waits for a slot never starts once a sibling has failed. The Branches of a concurrent
+fork may overlap in time but are never guaranteed to: Branches beyond the per-fork bound wait for a
+slot, and a Branch that finds the run's budget spent runs on the goroutine walking the fork before
+its later siblings start. So a Branch must not wait on a sibling's progress (a Handler polling for
+an effect a sibling's Handler produces, or a rendezvous between siblings); one that does blocks
+until the run's context ends.
 
 **The first outcome by time wins.** The first Branch to fail, or to panic, fails the fork and
 cancels its siblings with the fork's own cause; every later error, a sibling's cancellation
@@ -91,6 +96,9 @@ sibling's commit can take between a write and the commit of its success. `Engine
   while its nested fork waits for one deadlocks as soon as the bound is reached. The run's budget is
   shared too but is never waited for, running a Branch beyond it on the goroutine walking its fork,
   so it cannot deadlock.
+- Guaranteeing that the Branches of a fork overlap, even past the budget: honouring it means
+  exceeding the cap the budget exists to keep. Starting only the last Branch inline, or retrying the
+  budget for the later siblings, neither gives overlap while other forks hold every token.
 - A cap on how deeply concurrent forks nest through Block calls: it limits depth, not width, so a
   shallow nesting of wide forks still multiplies, and it refuses definitions that run correctly.
 - `GOMAXPROCS` as the default bound: a Branch waits on I/O rather than the CPU, and the default would
