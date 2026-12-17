@@ -107,9 +107,8 @@ func (e *MissingHandlersError) Error() string {
 // Unwrap exposes ErrUnregisteredVerb.
 func (e *MissingHandlersError) Unwrap() error { return ErrUnregisteredVerb }
 
-// UnsupportedStepError names a Step the engine cannot execute: a `core.fork`
-// that runs its Branches at the same time, a `core.return` on the root Board, or a Step holding a region
-// its verb does not own. StepID is the Step's id on its Board, and Board the
+// UnsupportedStepError names a Step the engine cannot execute: a `core.return`
+// on the root Board, or a Step holding a region its verb does not own. StepID is the Step's id on its Board, and Board the
 // Block it sits on, or hatua.RootBoard.
 type UnsupportedStepError struct {
 	StepID string
@@ -270,7 +269,7 @@ func WithResources(r *Resources) Option {
 // An Engine executes the root Board's Steps in order, descending into each
 // container it reaches and running each Block a Step calls. Every Step on the
 // root Board and on every Block it reaches, however deeply nested, must be one
-// the engine interprets — a `core.fork` with `concurrent: false`, `core.repeat`,
+// the engine interprets — `core.fork`, `core.repeat`,
 // `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`,
 // `core.fail`, `core.stop`, a Block call or, inside a Block, `core.return` — or
 // a Host Step whose verb has a Handler; a definition holding any other Step
@@ -433,9 +432,12 @@ type RunInput struct {
 // `steps.<id>`; its `policy:` calls the Handler again, with the same
 // idempotency key and a rising attempt number, up to its `attempts`, and
 // bounds each call by its `timeout_ms`. A `core.fork` runs every Branch whose
-// `when` holds and every Branch with none, one after another in declaration
-// order, each from the variables as the fork started, merging what each
-// writes once it finishes; a `core.repeat` runs its
+// `when` holds and every Branch with none, each from the variables as the fork
+// started: at the same time, at most WithMaxConcurrentBranches at once, merging
+// what each wrote in declaration order once all have finished, and failing
+// with the first Branch to fail, which stops the others; or, with
+// `concurrent: false`, one after another in declaration order, merging what
+// each writes once it finishes; a `core.repeat` runs its
 // body, then again until its `until` holds, at most the engine's repeat
 // ceiling times per entry; a `core.for_each` runs its body once per element of
 // its list, binding `steps.<id>.item`; a `core.try` runs its body up to its
@@ -877,17 +879,16 @@ func reachableBoards(def hatua.Definition) []hatua.Board {
 }
 
 // executable reports whether the engine can run step on board: a `core.fork`
-// with `concurrent: false` holding only Branches, a `core.repeat` or `core.for_each`
-// holding only a body, a `core.try` holding only a body and a handler, or a
-// leaf that is a `core.end`, `core.fail`, `core.stop`, `core.set_var`,
-// `core.map`, a Block call, a `core.return` on a Block's Board, or a Host verb.
+// holding only Branches, whether it runs them concurrently or not, a
+// `core.repeat` or `core.for_each` holding only a body, a `core.try` holding
+// only a body and a handler, or a leaf that is a `core.end`, `core.fail`,
+// `core.stop`, `core.set_var`, `core.map`, a Block call, a `core.return` on a
+// Block's Board, or a Host verb.
 //
-// A fork that runs its Branches at the same time — every fork that does not
-// say `concurrent: false` — is not one the engine runs. A `core.return` on
-// the root Board has no Block call to end.
+// A `core.return` on the root Board has no Block call to end.
 func executable(board hatua.BoardID, step hatua.Step) bool {
 	if step.Use == hatua.ForkVerb {
-		return len(step.Steps) == 0 && len(step.Handler) == 0 && !step.RunsConcurrently()
+		return len(step.Steps) == 0 && len(step.Handler) == 0
 	}
 	if step.Use == hatua.RepeatVerb || step.Use == hatua.ForEachVerb {
 		return len(step.Branches) == 0 && len(step.Handler) == 0

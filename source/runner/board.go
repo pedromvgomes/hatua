@@ -7,6 +7,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -76,13 +77,15 @@ type walk struct {
 	// from is the walk the fork that runs this Branch is on, nil when that is
 	// the root walk.
 	from *walk
-	// fork is the Path of the fork whose Branch this walk runs.
-	fork Path
+	// fork is the Path of the fork whose Branch this walk runs, and index the
+	// Branch's position in the fork's declaration order.
+	fork  Path
+	index int
 }
 
-// branch is the walk a Branch of the fork at path runs on, started from w.
-func (w *walk) branch(path Path) *walk {
-	return &walk{from: w, fork: path}
+// branch is the walk Branch index of the fork at path runs on, started from w.
+func (w *walk) branch(path Path, index int) *walk {
+	return &walk{from: w, fork: path, index: index}
 }
 
 // steps runs list in order against scope. It stops at the first Step that
@@ -104,7 +107,7 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 	for _, step := range list {
 		if ctx.Err() != nil {
 			at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
-			err := newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+			err := interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 			b.record.cancelBefore(b.walk, step, err)
 			return flowNext, err
 		}
@@ -492,7 +495,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		if ctx.Err() != nil {
 			b.persist.abandonAttempt(path)
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
-			return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+			return interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
 		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
 		if err == nil {
@@ -537,9 +540,9 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 		at := fmt.Sprintf("while step %q ran", hatua.StepKey(b.board, step.ID))
 		cause := context.Cause(ctx)
 		if errors.Is(err, cause) {
-			return nil, newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w", stepErr))
+			return nil, interruption(ctx, at, fmt.Errorf("runner: run cancelled: %w", stepErr))
 		}
-		return nil, newCancelError(ctx, at, fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr))
+		return nil, interruption(ctx, at, fmt.Errorf("runner: run cancelled: %w: %w", cause, stepErr))
 	}
 	if bounded.Err() != nil {
 		return nil, b.fail(step, &TimeoutError{Err: err})
@@ -547,8 +550,9 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 	return nil, b.fail(step, err)
 }
 
-// fork runs a `core.fork` with `concurrent: false`: every Branch whose `when`
-// holds, and every Branch with none, one after another in declaration order.
+// fork runs a `core.fork`: every Branch whose `when` holds, and every Branch
+// with none — one after another in declaration order when the fork says
+// `concurrent: false`, and at the same time otherwise (see forkConcurrently).
 // Every `when` is evaluated against scope as the fork starts, before any
 // Branch runs, so no Branch's work decides whether another runs. A fork that
 // selects no Branch runs nothing and the run continues after it.
@@ -582,8 +586,11 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			return flowNext, err
 		}
 		base = scope.currentVars()
-		progress = ForkState{Branches: selected}
-		b.persist.forked(path, selected, base)
+		progress = ForkState{Branches: selected, Concurrent: step.RunsConcurrently()}
+		b.persist.forked(path, selected, base, progress.Concurrent)
+	}
+	if step.RunsConcurrently() {
+		return b.forkConcurrently(ctx, scope, step, path, progress, base)
 	}
 	// The floor keeps a Next below 0, which only a Store's own corruption
 	// stores, from indexing Branches out of range.
@@ -598,7 +605,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			// The Branch runs on a walk of its own; what it traces, and what a
 			// `core.return` in it bound, are the fork's.
 			branch := *b
-			branch.walk = b.walk.branch(path)
+			branch.walk = b.walk.branch(path, i)
 			b.persist.enterBranch(branch.walk, vars)
 			next, err := branch.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
 			b.trace, b.returned = branch.trace, branch.returned
@@ -617,6 +624,185 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 		}
 	}
 	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// forkConcurrently runs the Branches progress selected for the concurrent fork
+// step at path, each on a goroutine of its own and at most the Engine's
+// maxConcurrentBranches at once. The bound is the fork's own: a Branch waiting
+// for a slot is never held up by a nested fork's Branches, and a nested fork's
+// never by an enclosing one's. Branches take slots in declaration order.
+//
+// Each Branch runs on a walk of its own, in a Scope nested in scope, on its own
+// copy of base, the Board's variables as the fork started — or, for a Branch
+// the Run State holds variables for, those. It never reads a sibling's writes.
+//
+// The first Branch to fail, by time, fails the fork with its own error and
+// cancels the context its siblings run on with a *siblingFailed: a sibling's
+// Step stopped by it ends with a *cancelError the record and the journal name
+// as stopped by a sibling, never as a cancelled run, and a Branch still waiting
+// for a slot never starts, its Steps left for the record to skip. Every later
+// error, a sibling's cancellation included, is discarded. A failed fork merges
+// nothing, not even the writes of the Branches that had finished: a `core.try`
+// around it continues from the variables as they stood before the fork.
+//
+// The fork returns once every Branch it started has returned. A Branch that
+// panics cancels its siblings as a failure does, and its panic is raised again
+// on the goroutine walking the fork once they have all returned; the engine
+// recovers nothing. On success each Branch's writes are merged into the
+// Board's variables in declaration order, last wins, and the trace each Branch
+// built is appended to the fork's in declaration order.
+//
+// The validator refuses a `core.end` or a `core.return` that would end a
+// concurrent Branch, since which ended the run would depend on timing; one
+// that reaches here fails the fork.
+//
+// Each Branch's Steps commit their successes as any walk's do. Nothing records
+// how many Branches have finished, since they finish in no order: the Run
+// State holds each Branch's variables as of its last commit instead, keyed by
+// the Branch's index, and the outputs its Steps committed.
+func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatua.Step, path Path, progress ForkState, base map[string]any) (flow, error) {
+	forkCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+
+	var (
+		mu sync.Mutex
+		// failure is the first error a Branch reported, and panicked the first
+		// panic a Branch raised, with raised telling a nil panic value from none.
+		failure  error
+		panicked any
+		raised   bool
+	)
+	stop := func() { cancel(&siblingFailed{fork: path}) }
+	report := func(err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if failure == nil && !raised {
+			failure = err
+			stop()
+		}
+	}
+
+	runs := make([]*boardRun, len(progress.Branches))
+	vars := make([]*variables, len(progress.Branches))
+	slots := make(chan struct{}, b.engine.maxConcurrentBranches)
+	var wg sync.WaitGroup
+	for k, i := range progress.Branches {
+		// A Run State naming a Branch the fork does not have runs nothing for
+		// it.
+		if i < 0 || i >= len(step.Branches) {
+			continue
+		}
+		if !acquire(forkCtx, slots) {
+			at := fmt.Sprintf("before branch %d of step %q", i, hatua.StepKey(b.board, step.ID))
+			report(interruption(forkCtx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(forkCtx))))
+			break
+		}
+		vars[k] = branchVariables(base, nil)
+		if saved, ok := progress.BranchVars[i]; ok && saved.Vars != nil {
+			vars[k] = branchVariables(saved.Vars, saved.Wrote)
+		}
+		branch := *b
+		branch.walk = b.walk.branch(path, i)
+		branch.trace, branch.returned = nil, nil
+		runs[k] = &branch
+		b.persist.enterBranch(branch.walk, vars[k])
+
+		wg.Add(1)
+		go func(run *boardRun, vars *variables, steps []hatua.Step) {
+			defer wg.Done()
+			defer func() { <-slots }()
+			defer func() {
+				if r := recover(); r != nil {
+					mu.Lock()
+					defer mu.Unlock()
+					if !raised {
+						panicked, raised = r, true
+						stop()
+					}
+				}
+			}()
+			next, err := run.stepsAt(forkCtx, scope.branch(vars), steps, path)
+			if err == nil && next != flowNext {
+				err = b.fail(step, fmt.Errorf("runner: a branch of a concurrent %s ended the run or its block call", hatua.ForkVerb))
+			}
+			if err != nil {
+				report(err)
+			}
+		}(runs[k], vars[k], step.Branches[i].Steps)
+	}
+	wg.Wait()
+
+	for _, run := range runs {
+		if run != nil {
+			b.trace = append(b.trace, run.trace...)
+		}
+	}
+	if raised {
+		panic(panicked)
+	}
+	if failure != nil {
+		return flowNext, failure
+	}
+	for _, v := range vars {
+		if v != nil {
+			v.mergeInto(scope.vars)
+		}
+	}
+	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// acquire takes one of slots for a Branch about to start, and reports whether
+// it did: it gives up, holding none, once ctx is done, so a Branch waiting for
+// a slot when its fork is stopped never starts.
+func acquire(ctx context.Context, slots chan struct{}) bool {
+	select {
+	case slots <- struct{}{}:
+	case <-ctx.Done():
+		return false
+	}
+	if ctx.Err() != nil {
+		<-slots
+		return false
+	}
+	return true
+}
+
+// siblingFailed is the cause a concurrent fork cancels its Branches' context
+// with once one of them has failed. A Step it stops ends with a *cancelError,
+// which nothing in the Branch catches or retries, and which the fork discards:
+// the fork's error is the first failure, never a sibling's cancellation.
+type siblingFailed struct {
+	fork Path
+}
+
+func (e *siblingFailed) Error() string {
+	return fmt.Sprintf("runner: a sibling branch of fork %q failed", e.fork)
+}
+
+// siblingFailedReason is what the record says of a Step a sibling Branch's
+// failure stopped, in place of saying the run was cancelled.
+const siblingFailedReason = "a sibling branch failed"
+
+// interruption is the *cancelError of a walk whose context ctx is done,
+// stopped where at says, carrying err. When a concurrent fork stopped the
+// walk because a sibling Branch failed, the record says so; otherwise it says
+// the run was cancelled or its deadline passed, as newCancelError does.
+func interruption(ctx context.Context, at string, err error) *cancelError {
+	stopped := newCancelError(ctx, at, err)
+	var sibling *siblingFailed
+	if errors.As(context.Cause(ctx), &sibling) {
+		stopped.recorded = siblingFailedReason + " " + at
+	}
+	return stopped
+}
+
+// stoppedBySibling reports whether err stopped a Step because a sibling Branch
+// of a concurrent fork failed: a *cancelError whose cause is a
+// *siblingFailed. The run itself was not interrupted, so the Step failed.
+func stoppedBySibling(err error) bool {
+	var cancelled *cancelError
+	var sibling *siblingFailed
+	return errors.As(err, &cancelled) && errors.As(err, &sibling)
 }
 
 // selectBranches is the index of every Branch the fork step selects against
@@ -886,7 +1072,7 @@ func wait(ctx context.Context, step hatua.Step, d time.Duration) error {
 	}
 	if ctx.Err() != nil {
 		at := fmt.Sprintf("while step %q waited to retry", step.ID)
-		return newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+		return interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 	}
 	return nil
 }

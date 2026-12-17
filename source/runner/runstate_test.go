@@ -367,7 +367,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.start("s")
 	p.succeeded(nil, step, "s", nil)
 	p.ended(step, "s", nil)
-	p.forked("s", []int{0}, nil)
+	p.forked("s", []int{0}, nil, false)
 	p.enterBranch(&walk{fork: "s"}, &variables{})
 	p.enterLoop("s", []any{"a"})
 	p.enterBody(nil, "s")
@@ -447,7 +447,7 @@ func branchPersister(branch *variables) *persister {
 	root := &variables{}
 	root.set("r", 1)
 	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
-	p.forked("split", []int{0, 1}, nil)
+	p.forked("split", []int{0, 1}, nil, false)
 	p.enterBranch(&walk{fork: "split"}, branch)
 	p.refreshVars()
 	return p
@@ -536,13 +536,13 @@ func index(p *persister) map[Path][]Path {
 func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 	ctx := context.Background()
 	for name, enter := range map[string]func(p *persister, path Path){
-		"a fork's Branches": func(p *persister, path Path) { p.forked(path, []int{0}, nil) },
+		"a fork's Branches": func(p *persister, path Path) { p.forked(path, []int{0}, nil, false) },
 		"a fork's running Branch": func(p *persister, path Path) {
-			p.forked(path, []int{0}, nil)
+			p.forked(path, []int{0}, nil, false)
 			p.enterBranch(&walk{fork: path}, &variables{})
 		},
 		"a fork's finished Branch": func(p *persister, path Path) {
-			p.forked(path, []int{0, 1}, nil)
+			p.forked(path, []int{0, 1}, nil, false)
 			_ = p.branched(ctx, nil, path, 1)
 		},
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
@@ -639,7 +639,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 func TestEachWalkLeavesOnlyTheTryBodiesItEntered(t *testing.T) {
 	p := indexedPersister(nil)
 	p.enterBody(nil, "guard")
-	a, b := (*walk)(nil).branch("guard.split"), (*walk)(nil).branch("guard.split")
+	a, b := (*walk)(nil).branch("guard.split", 0), (*walk)(nil).branch("guard.split", 1)
 	p.enterBody(a, "guard.split.a")
 	p.enterBody(b, "guard.split.b")
 
@@ -684,7 +684,7 @@ func TestEachWalkLeavesOnlyTheTryBodiesItEntered(t *testing.T) {
 func TestAPruneKeepsTheAttemptNumbersOfOnlyItsOwnWalksTryBody(t *testing.T) {
 	paths := []Path{"split.a", "split.a.loop", "split.a.loop#0.s", "split.b", "split.b.loop", "split.b.loop#0.s"}
 	p := indexedPersister(paths)
-	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
+	a, b := (*walk)(nil).branch("split", 0), (*walk)(nil).branch("split", 1)
 	p.enterBody(a, "split.a")
 	p.enterBody(b, "split.b")
 	p.leaveBody(b, "split.b")
@@ -709,7 +709,7 @@ const (
 // Branch: a try whose body is a loop running one Host Step a pass, each pass
 // committed. It reports the first error a commit returned.
 func driveWalk(ctx context.Context, p *persister, i int) error {
-	w := (*walk)(nil).branch("split")
+	w := (*walk)(nil).branch("split", 0)
 	vars := branchVariables(nil, nil)
 	p.enterBranch(w, vars)
 	try := Path("split").child(hatua.RootBoard, fmt.Sprintf("t%d", i))
@@ -763,7 +763,7 @@ func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
 	for i := range branches {
 		branches[i] = i
 	}
-	p.forked("split", branches, nil)
+	p.forked("split", branches, nil, false)
 
 	var wg sync.WaitGroup
 	errs := make([]error, concurrentWalks)

@@ -1610,7 +1610,7 @@ func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
 	plain := hatua.Step{ID: "plain", Use: "crm.lookup"}
 	r := branchRecord([]hatua.Branch{{Steps: []hatua.Step{spin}}, {Steps: []hatua.Step{plain}}}, nil)
 	split := hatua.Step{ID: "split", Use: hatua.ForkVerb}
-	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
+	a, b := (*walk)(nil).branch("split", 0), (*walk)(nil).branch("split", 1)
 
 	r.start(nil, split)
 	r.start(a, spin)
@@ -1658,7 +1658,7 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 	var wg sync.WaitGroup
 	for i, loop := range loops {
 		wg.Go(func() {
-			w := (*walk)(nil).branch("split")
+			w := (*walk)(nil).branch("split", 0)
 			r.start(w, loop)
 			for pass := range walkPasses {
 				r.beginPass(w, loop, pass)

@@ -583,6 +583,7 @@ steps:
             with:
               to: other
 `)
+	holdRegion(&def.Steps[1])
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var unsupported *UnsupportedStepError
@@ -601,6 +602,13 @@ steps:
 	if got := rec.verbs(); len(got) != 0 {
 		t.Fatalf("handlers called = %v, want none", got)
 	}
+}
+
+// holdRegion gives step a body of Steps, a region no verb but a loop or a
+// `core.try` owns. Nothing the loader reads builds one on any other verb, but a
+// Definition built in Go can.
+func holdRegion(step *hatua.Step) {
+	step.Steps = []hatua.Step{{ID: "stray", Use: "mail.send", With: map[string]any{"to": "stray"}}}
 }
 
 func TestEngineRefusesAnUndeclaredTrigger(t *testing.T) {
@@ -1332,7 +1340,9 @@ func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, use, yaml string
 	}{
-		{"concurrent fork", "core.fork", `
+		{"host step holding a region", "mail.send", `
+          - { id: inner, use: mail.send, with: { to: a } }`},
+		{"fork holding a region", "core.fork", `
           - id: inner
             use: core.fork
             branches:
@@ -1370,6 +1380,7 @@ steps:
 			if err != nil {
 				t.Fatalf("LoadDefinition: %v", err)
 			}
+			holdRegion(&def.Steps[1].Branches[0].Steps[0])
 
 			result, err := engine.Run(context.Background(), *def, startInput())
 			var unsupported *UnsupportedStepError
@@ -2877,14 +2888,9 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
   - id: fan
     name: Fan
     steps:
-      - id: inner
-        use: core.fork
-        branches:
-          - label: A
-            steps: [{ id: a, use: mail.send, with: { to: a } }]
-          - label: B
-            steps: [{ id: b, use: mail.send, with: { to: b } }]`, `
+      - { id: inner, use: mail.send, with: { to: a } }`, `
   - { id: call, use: block.fan }`))
+		holdRegion(&def.Blocks[0].Steps[0])
 
 		result, err := engine.Run(context.Background(), def, startInput())
 		var unsupported *UnsupportedStepError
@@ -2916,7 +2922,7 @@ func TestExecutableAcceptsAReturnOnlyInsideABlock(t *testing.T) {
 	}
 }
 
-func TestExecutableRefusesAForkThatRunsItsBranchesConcurrently(t *testing.T) {
+func TestExecutableAcceptsAForkWhicheverItsTiming(t *testing.T) {
 	no, yes := false, true
 	branches := []hatua.Branch{
 		{When: "{{true}}", Steps: []hatua.Step{{ID: "a", Use: "mail.send"}}},
@@ -2925,16 +2931,15 @@ func TestExecutableRefusesAForkThatRunsItsBranchesConcurrently(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		concurrent *bool
-		want       bool
 	}{
-		{"concurrent left out", nil, false},
-		{"concurrent: true", &yes, false},
-		{"concurrent: false", &no, true},
+		{"concurrent left out", nil},
+		{"concurrent: true", &yes},
+		{"concurrent: false", &no},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			fork := hatua.Step{ID: "split", Use: hatua.ForkVerb, Concurrent: tc.concurrent, Branches: branches}
-			if got := executable(hatua.RootBoard, fork); got != tc.want {
-				t.Fatalf("executable = %t, want %t", got, tc.want)
+			if !executable(hatua.RootBoard, fork) {
+				t.Fatal("executable = false, want a fork with only Branches executable")
 			}
 		})
 	}
