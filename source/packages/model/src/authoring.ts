@@ -38,11 +38,10 @@ import { REPEAT_VERB, TRY_VERB } from './tree'
  * same path with a condition on it, and a Fork with none is a card with nothing
  * inside it and no way to put anything there.
  *
- * Two, and a **condition** fork rather than a parallel one — `when: ''` on the
- * first Branch is a condition nobody has written yet, and its absence on the
- * second is what makes that one the fallback. A parallel fork is the shape that
- * cannot be reached by editing one field, so the reachable shape is the one to
- * be born in.
+ * Two Branches with no `when`, so both always run, and no `concurrent` key, so
+ * they run at the same time — the shape a fork has when nothing on it has been
+ * set. A condition is something an author adds to a Branch, and running them
+ * one after another is something an author asks of the fork (ADR-0039).
  *
  * The labels are rendered copy and reach an end user's screen, so they are
  * written in the words on the screen rather than in this repository's
@@ -54,8 +53,8 @@ export function bornRegionsOf(use: string): Pick<Step, 'steps' | 'handler' | 'br
   if (use === FORK_VERB) {
     return {
       branches: [
-        { label: 'Condition', when: '', steps: [] },
-        { label: 'Otherwise', steps: [] },
+        { label: 'Branch 1', steps: [] },
+        { label: 'Branch 2', steps: [] },
       ],
     }
   }

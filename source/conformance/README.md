@@ -5,8 +5,8 @@ Fixtures both the TypeScript and Go implementations must agree on.
 This matters more than the codegen does. Generation guarantees the two languages
 share a _shape_; nothing guarantees they share _behaviour_. The rules that decide
 whether a workflow is valid — a required field left empty, a `ref` field with no
-reference, a non-final condition branch with no `when`, a connection whose type
-does not match its field — are cross-field and manifest-dependent. None is
+reference, a `core.return` in a branch of a concurrent fork, a connection whose
+type does not match its field — are cross-field and manifest-dependent. None is
 expressible in JSON Schema. Each is implemented once per language, and this
 corpus is the only thing keeping those implementations honest.
 
@@ -27,7 +27,11 @@ definition/rules/*.yaml     documents that parse and are still wrong — a requi
                             field empty, a fork with one branch, a block that
                             calls itself. Each scenario carries a definition and
                             the diagnostics both languages must report for it,
-                            compared as a sorted set
+                            compared as a sorted set. A file's `about:` states
+                            the rules its scenarios pin: fork-concurrency.yaml,
+                            for one, is which branches a fork runs, where a
+                            terminator may sit in them, and what crosses the
+                            join
 execution/*.yaml            must parse, the run-level `outcome` and `error` included
 manifest/*.yaml             must parse; which schema a file is held to comes
                             from its own `kind`, since a Run Context is a

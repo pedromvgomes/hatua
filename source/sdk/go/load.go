@@ -44,7 +44,7 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	if err := rejectIntegerSpellings(&raw); err != nil {
 		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
 	}
-	if err := rejectNullPolicy(&raw); err != nil {
+	if err := rejectStepKeys(&raw); err != nil {
 		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
 	}
 	if err := doc.Validate(); err != nil {
@@ -53,37 +53,44 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	return &doc, nil
 }
 
-// rejectNullPolicy refuses a Step whose `policy` is an explicit null. yaml.v3
-// never calls an Unmarshaler for a null node, so `policy:` decodes as no Policy
-// while the schema and zod refuse it; the raw node tree is the only place the
-// difference is still visible. It walks the Step tree alone, because a `policy`
-// key inside a Step's `with` is input data, not a Policy.
+// rejectStepKeys refuses a Step whose `policy` is an explicit null, or whose
+// `concurrent` is anything but a YAML 1.2 boolean. The raw node tree is the only
+// place either is still visible after the typed decode:
 //
-// The walk finds `steps`, `blocks`, `branches`, `handler` and `policy` by a key's
-// Value, so a mapping on its path whose keys are not plain string scalars is
-// refused: an alias key carries its anchor's name, a `<<` merge key brings in keys
-// the typed decode sees and this walk does not, and a tagged key such as
-// `!!binary cG9saWN5` decodes to a spelling (`policy`) its Value does not show.
-func rejectNullPolicy(doc *yaml.Node) error {
+//   - yaml.v3 never calls an Unmarshaler for a null node, so `policy:` and
+//     `concurrent:` decode as absent while the schema and zod refuse them.
+//   - yaml.v3 decodes a plain `yes`, `no`, `on` or `off` into a bool by YAML 1.1
+//     rules, where the builder reads a string and refuses it.
+//
+// It walks the Step tree alone, because a `policy` or `concurrent` key inside a
+// Step's `with` is input data.
+//
+// The walk finds `steps`, `blocks`, `branches`, `handler`, `policy` and
+// `concurrent` by a key's Value, so a mapping on its path whose keys are not
+// plain string scalars is refused: an alias key carries its anchor's name, a `<<`
+// merge key brings in keys the typed decode sees and this walk does not, and a
+// tagged key such as `!!binary cG9saWN5` decodes to a spelling (`policy`) its
+// Value does not show.
+func rejectStepKeys(doc *yaml.Node) error {
 	root := doc.Content[0]
 	if err := plainKeys(root); err != nil {
 		return err
 	}
-	if err := nullPolicyIn(valueOf(root, "steps")); err != nil {
+	if err := stepKeysIn(valueOf(root, "steps")); err != nil {
 		return err
 	}
 	for _, block := range itemsOf(valueOf(root, "blocks")) {
 		if err := plainKeys(block); err != nil {
 			return err
 		}
-		if err := nullPolicyIn(valueOf(block, "steps")); err != nil {
+		if err := stepKeysIn(valueOf(block, "steps")); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func nullPolicyIn(steps *yaml.Node) error {
+func stepKeysIn(steps *yaml.Node) error {
 	for _, step := range itemsOf(steps) {
 		step = deref(step)
 		if step.Kind != yaml.MappingNode {
@@ -97,9 +104,12 @@ func nullPolicyIn(steps *yaml.Node) error {
 			if key.Value == "policy" && value.Tag == "!!null" {
 				return fmt.Errorf("line %d: policy must be a mapping", key.Line)
 			}
+			if key.Value == "concurrent" && !(value.ShortTag() == "!!bool" && yaml12Bool.MatchString(value.Value)) {
+				return fmt.Errorf("line %d: concurrent must be true or false", key.Line)
+			}
 		}
 		for _, nested := range []*yaml.Node{valueOf(step, "steps"), valueOf(step, "handler")} {
-			if err := nullPolicyIn(nested); err != nil {
+			if err := stepKeysIn(nested); err != nil {
 				return err
 			}
 		}
@@ -107,13 +117,17 @@ func nullPolicyIn(steps *yaml.Node) error {
 			if err := plainKeys(branch); err != nil {
 				return err
 			}
-			if err := nullPolicyIn(valueOf(branch, "steps")); err != nil {
+			if err := stepKeysIn(valueOf(branch, "steps")); err != nil {
 				return err
 			}
 		}
 	}
 	return nil
 }
+
+// yaml12Bool is the YAML 1.2 core schema's boolean grammar, the one the
+// TypeScript builder reads with.
+var yaml12Bool = regexp.MustCompile(`^(?:true|True|TRUE|false|False|FALSE)$`)
 
 // plainKeys refuses a mapping whose keys are not all string scalars. A key
 // tagged otherwise decodes to a spelling its Value does not show, and a `<<`

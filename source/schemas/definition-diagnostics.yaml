@@ -55,15 +55,6 @@ codes:
       One branch is not a fork; it is the same path with a condition on it,
       which is not a thing a runner can do anything useful with.
 
-  - code: BRANCH_UNREACHABLE_AFTER
-    blocks: publish
-    message: >-
-      "{label}" has no condition, so nothing after it can ever run. Only the last
-      branch may be unconditional.
-    summary: >-
-      A condition fork is first-match-wins, so an unconditional branch before the
-      end swallows every branch behind it.
-
   - code: LOOP_HAS_NO_BODY
     blocks: publish
     message: "This loop repeats nothing. Add at least one Step inside it."
@@ -152,6 +143,36 @@ codes:
       Publish-blocking rather than edit-blocking: the rest of the Step is
       whole, and dropping the key is the whole fix.
 
+  - code: CONCURRENT_ON_NON_FORK
+    blocks: publish
+    message: "`concurrent` only applies to a fork. Remove it from this step."
+    summary: >-
+      A `concurrent:` key on a Step that is not `core.fork`. Only a fork has
+      branches to run at the same time. A rule rather than a schema refusal, so
+      the document still loads and the diagnostic sits on the Step that carries
+      the key — see ADR-0039.
+
+      Publish-blocking rather than edit-blocking: the rest of the Step is
+      whole, and dropping the key is the whole fix.
+
+  - code: RETURN_IN_CONCURRENT_BRANCH
+    blocks: publish
+    message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."
+    summary: >-
+      A `core.return` or `core.end` anywhere in the subtree of a branch of a
+      concurrent fork, nested forks included. Both carry a value out, and which
+      branch's would win depends on timing. Carries the offending Step as
+      `stepId`. A `core.return` inside a block the branch calls
+      (`use: block.<id>`) returns from that block and is not reported. A
+      `core.end` reachable through a block call, directly or through further
+      calls, ends the whole run and is reported once, on the call in the
+      branch, not on the `core.end`; `core.fail` and `core.stop`
+      are legal in every branch, and all four are legal in a fork with
+      `concurrent: false` — see ADR-0039.
+
+      Publish-blocking rather than edit-blocking: moving the Step out of the
+      branch, or setting `concurrent: false`, is ordinary building.
+
   # ---- blocks ---------------------------------------------------------------
 
   - code: BLOCK_UNKNOWN
@@ -186,9 +207,9 @@ codes:
     message: '"{name}" declares outputs, but a path through it can finish without returning.'
     summary: >-
       A path returns via a `core.return` at the Board's root level, or a
-      root-level fork that is exhaustive — an unconditional last branch — and
-      whose every branch returns. A fork whose every branch carries a `when` is
-      not exhaustive: first-match-wins means it can match none of them.
+      root-level fork in which some branch with no `when` always returns. A
+      branch with a `when` may not run, so it never counts: a fork ends a path
+      only when a branch that always runs does.
 
       A `core.repeat` DOES discharge it, and a `core.for_each` never does. That is
       one rule rather than two special cases: a repeat tests its `until` after the
@@ -209,8 +230,9 @@ codes:
     blocks: publish
     message: "Nothing after `core.return` can run."
     summary: >-
-      The same failure as an unconditional branch that swallows the ones behind
-      it, and reported the same way.
+      A Step after a `core.return` in the same list, or after a Step that
+      always returns, such as a fork whose branch with no `when` returns. The
+      return ends the block, so nothing behind it in that list can run.
 
   - code: STEP_AFTER_END
     blocks: publish

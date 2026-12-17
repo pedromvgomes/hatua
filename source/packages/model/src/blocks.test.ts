@@ -452,94 +452,65 @@ describe('every path returns', () => {
   })
 
   /*
-   * A condition fork, and it says so: exactly one branch runs, so the question
-   * is whether every one of them returns. Which fork this is comes from the
-   * branches — a fork where NO branch carries `when` is the parallel one — so a
-   * fixture that omits `when` is asking a different question from the one its
-   * name states.
+   * A fork runs every branch whose condition holds and every branch with none,
+   * so only a branch with no `when` is guaranteed to run — and ONE such branch
+   * that always returns ends the Block. Each fork here takes `concurrent: false`,
+   * because a return in a concurrent branch is a diagnostic of its own.
    */
-  it('accepts a condition fork whose every branch returns', () => {
+  const pick = (
+    branches: { when?: string; steps: WorkflowDefinition['steps'] }[],
+  ): WorkflowDefinition['steps'][number] => ({
+    id: 'fork',
+    use: 'core.fork',
+    concurrent: false,
+    branches: branches.map((branch, index) => ({ label: `B${index}`, ...branch })),
+  })
+
+  it('accepts a fork whose branch with no `when` returns, whatever its siblings do', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            { label: 'B', steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }] },
-          ],
-        },
+        pick([
+          { when: '{{ params.a }}', steps: [] },
+          { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+        ]),
       ]),
     ).toBe(true)
   })
 
   /*
-   * A condition fork is first-match-wins, so one whose every branch carries a
-   * `when` can match none of them and fall straight through. Crediting it both
-   * hides a block that can finish without returning and refuses publish to a
-   * Step legitimately placed after the fork.
+   * Every branch with a `when` may be false at once, so a fork whose returning
+   * branches all carry one can skip every return. Crediting it both hides a
+   * Block that can finish without returning and refuses publish to a Step
+   * legitimately placed after the fork.
    */
-  it('does not accept a fork that can match no branch at all', () => {
+  it('does not accept a fork whose every returning branch carries a `when`', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            {
-              label: 'B',
-              when: '{{ params.b }}',
-              steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }],
-            },
-          ],
-        },
+        pick([
+          { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { when: '{{ params.b }}', steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }] },
+        ]),
       ]),
     ).toBe(false)
   })
 
-  /*
-   * A parallel fork is the opposite quantifier from a condition one, for the
-   * opposite reason: every branch runs, so ONE that always returns ends the
-   * Block. Asking `every` here — which is what a fork read without its mode
-   * gets — refuses publish to a Block that does return on every path.
-   */
-  it('accepts a parallel fork where one branch returns', () => {
+  it('does not accept a fork whose only returning branch carries a `when`', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'Archive it',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            { label: 'Notify', steps: [{ id: 's1', use: 'component.email.send' }] },
-          ],
-        },
+        pick([
+          { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { steps: [{ id: 's1', use: 'component.email.send' }] },
+        ]),
       ]),
-    ).toBe(true)
+    ).toBe(false)
   })
 
   it('calls a Step after one unreachable, which is the same claim said twice', () => {
     const after = withBody([
-      {
-        id: 'fork',
-        use: 'core.fork',
-        branches: [
-          { label: 'Archive it', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
-          { label: 'Notify', steps: [{ id: 's1', use: 'component.email.send' }] },
-        ],
-      },
+      pick([
+        { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+        { steps: [{ id: 's1', use: 'component.email.send' }] },
+      ]),
       { id: 'later', use: 'component.email.send' },
     ])
     expect(
@@ -547,114 +518,50 @@ describe('every path returns', () => {
     ).toHaveLength(1)
   })
 
-  it('still refuses a parallel fork where no branch returns', () => {
+  it('still refuses a fork where no branch returns', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            { label: 'Archive it', steps: [{ id: 's1', use: 'component.email.send' }] },
-            { label: 'Notify', steps: [{ id: 's2', use: 'component.email.send' }] },
-          ],
-        },
+        pick([
+          { steps: [{ id: 's1', use: 'component.email.send' }] },
+          { steps: [{ id: 's2', use: 'component.email.send' }] },
+        ]),
       ]),
     ).toBe(false)
   })
 
-  it('does not call a Step after such a fork unreachable', () => {
+  it('does not call a Step after a fork whose returning branches all carry a `when` unreachable', () => {
     const after = withBody([
-      {
-        id: 'fork',
-        use: 'core.fork',
-        branches: [
-          {
-            label: 'A',
-            when: '{{ params.a }}',
-            steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-          },
-          {
-            label: 'B',
-            when: '{{ params.b }}',
-            steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }],
-          },
-        ],
-      },
+      pick([
+        { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+        { when: '{{ params.b }}', steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }] },
+      ]),
       { id: 'ret', use: 'core.return', with: { url: 'z' } },
     ])
     expect(codes(validateDefinition(after, CATALOGUE).all)).not.toContain('STEP_AFTER_RETURN')
   })
 
   /*
-   * `when: ""` is schema-legal, and the distinction the schema draws is absent
-   * versus present: a branch carrying an empty condition carries one nobody has
-   * written yet, so it is not the fallback. `malformedContainers` and
-   * `branchKeyword` read it the same way — one rule calling it the fallback
-   * while another calls it a condition is how a Fork ends up exhaustive on one
-   * screen and not on the next.
+   * A blank `when` is read as an absent one, by this rule, by the keyword over
+   * the branch and by the Go SDK alike: a blank Template is never checked, so a
+   * branch whose running hung on it would hang on text nothing validated.
    */
-  it('reads an empty `when` on the last branch as a condition, as the fork rule does', () => {
+  it('reads an empty or blank `when` as none, so a branch carrying one always runs', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            {
-              label: 'B',
-              when: '',
-              steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }],
-            },
-          ],
-        },
-      ]),
-    ).toBe(false)
-  })
-
-  it('reads a missing `when` on the last branch as the fallback', () => {
-    expect(
-      returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            {
-              label: 'B',
-              steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }],
-            },
-          ],
-        },
+        pick([
+          { when: '', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { steps: [] },
+        ]),
       ]),
     ).toBe(true)
-  })
-
-  it('refuses a condition fork where one branch does not', () => {
     expect(
       returned([
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            { label: 'B', steps: [] },
-          ],
-        },
+        pick([
+          { when: '  ', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { steps: [] },
+        ]),
       ]),
-    ).toBe(false)
+    ).toBe(true)
   })
 
   /*
@@ -731,22 +638,14 @@ describe('every path returns', () => {
     ])
   })
 
-  it('names every Step after a fork mixing a return with an end as after the return', () => {
+  it('names every Step after a fork whose unconditional branch returns as after the return', () => {
     expect(
       afterStop([
         { id: 'fetch', use: 'component.email.fetch' },
-        {
-          id: 'fork',
-          use: 'core.fork',
-          branches: [
-            {
-              label: 'A',
-              when: '{{ params.a }}',
-              steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }],
-            },
-            { label: 'B', steps: [{ id: 'e1', use: 'core.end' }] },
-          ],
-        },
+        pick([
+          { when: '{{ params.a }}', steps: [{ id: 'e1', use: 'core.end' }] },
+          { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+        ]),
         { id: 'later', use: 'component.email.fetch' },
         { id: 'last', use: 'core.end' },
       ]),

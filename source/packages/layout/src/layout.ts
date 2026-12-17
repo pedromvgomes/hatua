@@ -131,7 +131,7 @@ export interface Band extends Rect {
    * Which of the owner's Branches this is, when it is one.
    *
    * By index and never by matching the keyword: a fork of four conditions
-   * carries three bands all reading `else if`, and the legend has to name the
+   * carries four bands all reading `if`, and the legend has to name the
    * right one of them.
    */
   readonly branchIndex?: number

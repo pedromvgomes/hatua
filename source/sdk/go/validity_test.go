@@ -42,7 +42,9 @@ func everyCoreVerb() Definition {
 					}}}},
 				},
 			}},
-			{ID: "decide", Use: ForkVerb, Branches: []Branch{
+			// Sequential, because a core.end in a concurrent fork's branch is
+			// CodeReturnInConcurrentBranch.
+			{ID: "decide", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
 				{Label: "Busy", When: "{{ var.count > 1 }}", Steps: []Step{{ID: "stop", Use: EndVerb}}},
 				{Label: "Broken", When: "{{ var.count < 0 }}", Steps: []Step{{ID: "broken", Use: FailVerb, With: map[string]any{
 					"message": "The count went negative",
@@ -53,7 +55,6 @@ func everyCoreVerb() Definition {
 				{Label: "Runaway", When: "{{ var.count > 100 }}", Steps: []Step{
 					{ID: "runaway", Use: StopVerb, With: map[string]any{"message": "The count ran away"}},
 				}},
-				{Label: "Otherwise", Steps: []Step{}},
 			}},
 		},
 	}
@@ -392,4 +393,69 @@ func TestTwoHostFunctionsWithOneNameAreACollision(t *testing.T) {
 	doc := mapsOneEntry(`{{ crm.score("a@b.c", 2) }}`, "number")
 	assertOneCollision(t, ValidateDefinition(doc, nil,
 		Inputs{Functions: []expressions.FunctionSpec{crmScore, again}}), "crm.score")
+}
+
+// A try's handler inside a concurrent branch runs in that branch, so a
+// core.return or core.end in it races its siblings like one in the branch.
+func TestATerminatorInATryHandlerInAConcurrentBranchIsReported(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Steps: []Step{
+			{ID: "split", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "guard", Use: TryVerb,
+					Steps:   []Step{{ID: "work", Use: "component.note"}},
+					Handler: []Step{{ID: "done", Use: EndVerb}},
+				}}},
+				{Label: "B", Steps: []Step{{ID: "other", Use: "component.note"}}},
+			}},
+		},
+	}
+	found := ReturnsInConcurrentBranches(doc)
+	if len(found) != 1 || found[0].Code != CodeReturnInConcurrentBranch || found[0].StepID != "done" {
+		t.Fatalf("expected RETURN_IN_CONCURRENT_BRANCH on done, got %+v", found)
+	}
+}
+
+// A core.end in a block a concurrent branch calls, directly or through further
+// calls, ends the whole run, so it is reported once on the call in the branch.
+// A sequential fork, an unknown block and a cycle of calls report nothing.
+func TestAnEndReachedThroughBlockCallsIsReportedOnTheCall(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Blocks: []Block{
+			{ID: "ends", Steps: []Step{{ID: "guard", Use: TryVerb, Handler: []Step{
+				{ID: "end", Use: EndVerb},
+				{ID: "again", Use: EndVerb},
+			}}}},
+			{ID: "outer", Steps: []Step{{ID: "inner", Use: "block.ends"}}},
+			{ID: "returns", Steps: []Step{{ID: "ret", Use: ReturnVerb}}},
+			{ID: "a", Steps: []Step{{ID: "toB", Use: "block.b"}}},
+			{ID: "b", Steps: []Step{{ID: "toA", Use: "block.a"}}},
+		},
+		Steps: []Step{
+			{ID: "together", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "direct", Use: "block.ends"}}},
+				{Label: "B", Steps: []Step{{ID: "chained", Use: "block.outer"}}},
+				{Label: "C", Steps: []Step{
+					{ID: "returning", Use: "block.returns"},
+					{ID: "missing", Use: "block.nope"},
+					{ID: "loop", Use: "block.a"},
+				}},
+			}},
+			{ID: "in_turn", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
+				{Label: "D", Steps: []Step{{ID: "sequential", Use: "block.ends"}}},
+			}},
+		},
+	}
+	found := ReturnsInConcurrentBranches(doc)
+	var ids []string
+	for _, d := range found {
+		if d.Code != CodeReturnInConcurrentBranch || d.BlockID != "" {
+			t.Fatalf("unexpected diagnostic %+v", d)
+		}
+		ids = append(ids, d.StepID)
+	}
+	if len(ids) != 2 || ids[0] != "direct" || ids[1] != "chained" {
+		t.Fatalf("expected the calls direct and chained, got %v", ids)
+	}
 }

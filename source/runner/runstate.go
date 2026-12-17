@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -70,8 +71,8 @@ func (p Path) key() string {
 // what has not, as of the last Commit.
 //
 // It holds decisions, not only results. A host function may be impure, so
-// what a run decided — the instant it runs at, the Branch a fork took, the
-// list a `core.for_each` resolved, how many passes a `core.repeat` has run
+// what a run decided — the instant it runs at, the Branches a fork selected,
+// the list a `core.for_each` resolved, how many passes a `core.repeat` has run
 // and whether its `until` has held, what a `core.try` caught — is read back
 // as stored, never computed again.
 //
@@ -118,9 +119,8 @@ type RunState struct {
 	// skipped by a re-walk, its output replayed into the Scope; a Step that
 	// succeeded recording no output has an entry holding nil.
 	Outputs map[Path]map[string]any `json:"outputs,omitempty"`
-	// Forks is the index of the Branch each committed condition `core.fork`
-	// took, by Path, -1 when no Branch held.
-	Forks map[Path]int `json:"forks,omitempty"`
+	// Forks is the progress of each `core.fork` the run is inside, by Path.
+	Forks map[Path]ForkState `json:"forks,omitempty"`
 	// Loops is the progress of each `core.repeat` and `core.for_each` the
 	// run is inside, by Path.
 	Loops map[Path]LoopState `json:"loops,omitempty"`
@@ -154,6 +154,28 @@ type LoopState struct {
 	// it would add runs its body's Steps once more. A `core.for_each` is
 	// never Done.
 	Done bool `json:"done,omitempty"`
+}
+
+// ForkState is how far one `core.fork` has run.
+type ForkState struct {
+	// Branches is the index of every Branch the fork selected as it started —
+	// each whose `when` held, and each with none — in declaration order. A
+	// resumed fork runs these and evaluates no `when` again: a `when` calling
+	// an impure function may answer differently the second time.
+	Branches []int `json:"branches,omitempty"`
+	// Next is how many of Branches have finished. Their writes are in the
+	// Board's variables, so a resumed fork runs Branches[Next] onwards and
+	// none before it again.
+	Next int `json:"next,omitempty"`
+	// Base is the Board's variables as the fork started: every Branch starts
+	// from a copy of them, never from what a sibling wrote.
+	Base map[string]any `json:"base,omitempty"`
+	// Vars is the variables of the Branch running, Branches[Next], as the
+	// last commit inside it left them, and Wrote the keys that Branch has
+	// written. Both are empty until a commit is made inside that Branch, and a
+	// resumed Branch with no Vars starts from Base.
+	Vars  map[string]any `json:"vars,omitempty"`
+	Wrote []string       `json:"wrote,omitempty"`
 }
 
 // TryState is how far one `core.try` has run.
@@ -216,7 +238,16 @@ func (s RunState) clone() RunState {
 			out.Outputs[path] = copyMap(output)
 		}
 	}
-	out.Forks = maps.Clone(s.Forks)
+	if s.Forks != nil {
+		out.Forks = make(map[Path]ForkState, len(s.Forks))
+		for path, fork := range s.Forks {
+			fork.Branches = slices.Clone(fork.Branches)
+			fork.Base = copyMap(fork.Base)
+			fork.Vars = copyMap(fork.Vars)
+			fork.Wrote = slices.Clone(fork.Wrote)
+			out.Forks[path] = fork
+		}
+	}
 	out.Attempts = maps.Clone(s.Attempts)
 	if s.Loops != nil {
 		out.Loops = make(map[Path]LoopState, len(s.Loops))
@@ -268,7 +299,7 @@ func (p Path) within(root Path) bool {
 // boundary, committing how many passes have run; and the start of each
 // attempt of a Host Step, committing its attempt number. The last of these
 // means every decision the walk made on the way to a Handler — a fork's
-// Branch, a `for_each` list, a Block call's params, a try's handling — is
+// Branches, a `for_each` list, a Block call's params, a try's handling — is
 // durable before the Handler can cause anything, and that a resumed Step is
 // numbered one attempt higher than the one that was interrupted.
 //
@@ -277,7 +308,8 @@ func (p Path) within(root Path) bool {
 // entered nowhere: it was interrupted, not failed.
 //
 // Variables are not tracked as they are written: every commit reads the live
-// variables of the root Board and of each Block call in progress. A failed
+// variables of the root Board, of each Block call in progress and of the
+// Branch each fork in progress is running. A failed
 // `core.try` attempt's writes therefore stay in the variables of an
 // uninterrupted run, and a resume reads them as the last commit left them.
 //
@@ -320,6 +352,9 @@ type persister struct {
 	// call's in progress, by the call's Path; every commit reads them.
 	rootVars  *variables
 	frameVars map[Path]*variables
+	// forkVars is the live variables of the Branch each fork in progress is
+	// running, by the fork's Path; every commit reads them too.
+	forkVars map[Path]*variables
 	// snapped is the number of writes each live variables had taken when its
 	// snapshot now in the Run State was made. A commit copies only the
 	// variables written since, so the frames of Block calls the walk is not
@@ -362,6 +397,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
 		frameVars: map[Path]*variables{},
+		forkVars:  map[Path]*variables{},
 		children:  map[Path]map[Path]struct{}{},
 	}
 }
@@ -383,6 +419,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
 		frameVars: map[Path]*variables{},
+		forkVars:  map[Path]*variables{},
 		children:  map[Path]map[Path]struct{}{},
 	}
 	for path := range state.Outputs {
@@ -417,15 +454,15 @@ func (p *persister) committedOutput(path Path) (map[string]any, bool) {
 	return output, ok
 }
 
-// branchTaken is the Branch the condition fork at path took, and whether it
-// has taken one: a fork that has decided runs that Branch again rather than
-// evaluating its conditions.
-func (p *persister) branchTaken(path Path) (int, bool) {
+// forkAt is the progress of the fork at path, and whether it has any: a fork
+// that has progressed runs the Branches it selected from its Next rather than
+// evaluating their conditions.
+func (p *persister) forkAt(path Path) (ForkState, bool) {
 	if p == nil {
-		return 0, false
+		return ForkState{}, false
 	}
-	branch, ok := p.state.Forks[path]
-	return branch, ok
+	fork, ok := p.state.Forks[path]
+	return fork, ok
 }
 
 // loopAt is the progress of the loop at path, and whether it has any: a loop
@@ -556,6 +593,14 @@ func (p *persister) refreshVars() {
 			p.state.Frames[path] = frame
 		}
 	}
+	for path, live := range p.forkVars {
+		if vars, changed := p.snapshotIfWritten(live); changed {
+			fork := p.state.Forks[path]
+			fork.Vars = vars
+			fork.Wrote = live.wroteKeys()
+			p.state.Forks[path] = fork
+		}
+	}
 }
 
 // snapshotIfWritten is a snapshot of vars, and true, unless the Run State
@@ -576,6 +621,13 @@ func (p *persister) snapshotIfWritten(vars *variables) (map[string]any, bool) {
 func (p *persister) dropFrameVars(path Path) {
 	delete(p.snapped, p.frameVars[path])
 	delete(p.frameVars, path)
+}
+
+// dropForkVars forgets the live variables of the Branch the fork at path is
+// running.
+func (p *persister) dropForkVars(path Path) {
+	delete(p.snapped, p.forkVars[path])
+	delete(p.forkVars, path)
 }
 
 // start notes that the Step at path starts now.
@@ -610,6 +662,7 @@ func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any)
 		delete(p.state.Tries, path)
 		delete(p.state.Frames, path)
 		p.dropFrameVars(path)
+		p.dropForkVars(path)
 	}
 	if p.session != nil {
 		p.pending = append(p.pending, p.entry(step, path, hatua.StepSucceeded, output))
@@ -704,16 +757,52 @@ func (p *persister) handlerContext(ctx context.Context, path Path, attempt int) 
 	return ctx
 }
 
-// forked enters the Branch the condition fork at path took, -1 for none.
-func (p *persister) forked(path Path, branch int) {
+// forked enters the fork at path with the Branches it selected, by index in
+// declaration order, and base, the Board's variables as it started. Only a run
+// with a Session stores base, for the reason enterLoop stores its list only
+// then.
+func (p *persister) forked(path Path, branches []int, base map[string]any) {
 	if p == nil {
 		return
 	}
 	if p.state.Forks == nil {
-		p.state.Forks = map[Path]int{}
+		p.state.Forks = map[Path]ForkState{}
 	}
-	p.state.Forks[path] = branch
+	fork := ForkState{Branches: slices.Clone(branches)}
+	if p.session != nil {
+		fork.Base = copyMap(base)
+	}
+	p.state.Forks[path] = fork
 	p.track(path)
+}
+
+// enterBranch notes that the fork at path is running a Branch whose variables
+// are vars, which every commit until the Branch finishes reads into the fork's
+// Vars.
+func (p *persister) enterBranch(path Path, vars *variables) {
+	if p == nil {
+		return
+	}
+	p.forkVars[path] = vars
+	// The fork holds no snapshot of vars yet, whatever vars has taken.
+	delete(p.snapped, vars)
+}
+
+// branched commits that the fork at path has finished next of the Branches it
+// selected, the last of them merged into the Board's variables, dropping
+// everything that Branch entered beneath the fork. The Board's variables and
+// the count are committed together, so a resume neither runs that Branch again
+// nor loses what it wrote.
+func (p *persister) branched(ctx context.Context, path Path, next int) error {
+	if p == nil {
+		return nil
+	}
+	p.dropForkVars(path)
+	fork := p.state.Forks[path]
+	fork.Next, fork.Vars, fork.Wrote = next, nil, nil
+	p.state.Forks[path] = fork
+	p.prune(path, true)
+	return p.commit(ctx)
 }
 
 // enterLoop enters the `core.for_each` at path with the list it resolved,
@@ -897,6 +986,7 @@ func (p *persister) dropBeneath(path Path, attempts bool) (kept bool) {
 	delete(p.state.Tries, path)
 	delete(p.state.Frames, path)
 	p.dropFrameVars(path)
+	p.dropForkVars(path)
 	if attempts {
 		delete(p.state.Attempts, path)
 	}

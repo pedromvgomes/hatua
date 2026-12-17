@@ -289,7 +289,7 @@ $defs:
           nothing — see ADR-0014.
 
           Hatua treats most verbs as opaque, but interprets six structurally: `core.fork` creates
-          branches, `core.for_each` nests and exposes `item`, `core.repeat` nests and carries an
+          branches and runs every one whose `when` holds, `core.for_each` nests and exposes `item`, `core.repeat` nests and carries an
           `until:` condition, `core.try` nests TWICE — a body under `steps:` and a fallback under
           `handler:` — `core.map` derives its outputs from its own `entries` field rather than from
           its manifest, and `core.set_var` writes one of the Board's `vars` and is typed by that
@@ -333,8 +333,20 @@ $defs:
       branches:
         type: array
         minItems: 1
-        description: Fork children. Only meaningful on `core.fork`.
+        description: >-
+          Fork children. Only meaningful on `core.fork`, which runs EVERY branch whose `when`
+          holds; a branch with no `when` always runs. There is no first-match-wins and no else:
+          a fallback is an explicit `when` that negates the others. See ADR-0039.
         items: { $ref: "#/$defs/branch" }
+      concurrent:
+        type: boolean
+        description: >-
+          Whether a fork's selected branches run at the same time. Absent means true; `false`
+          runs them one after another in declaration order. Only meaningful on `core.fork`.
+
+          A structural key beside `branches:` rather than a field under `with:`: `with:` belongs
+          to the Component Manifest, and no manifest field is a boolean. Selection (`when`) and
+          timing (`concurrent`) are separate settings. See ADR-0039.
       steps:
         type: array
         description: >-
@@ -426,8 +438,8 @@ $defs:
       when:
         type: string
         description: >-
-          Condition expression. Absent on the fallback branch of a condition fork — order matters
-          there, first match wins, and the last branch may be unconditional.
+          Condition expression. The branch runs when it holds, alongside every other branch whose
+          condition holds. Absent, the branch always runs.
       steps:
         type: array
         items: { $ref: "#/$defs/step" }

@@ -228,6 +228,7 @@ steps:
       name: "{{triggers.start.name}}"
   - id: decide
     use: core.fork
+    concurrent: false
     branches:
       - label: Found
         when: "{{steps.lookup.customer == 'cust-Ada'}}"
@@ -235,6 +236,7 @@ steps:
           - id: stop
             use: core.end
       - label: Otherwise
+        when: "{{steps.lookup.customer != 'cust-Ada'}}"
         steps: []
   - id: notify
     use: mail.send
@@ -577,7 +579,9 @@ steps:
       - label: Other
         steps:
           - id: other
-            use: core.end
+            use: mail.send
+            with:
+              to: other
 `)
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -1161,6 +1165,7 @@ steps:
       name: "{{triggers.start.name}}"
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: VIP
         when: "{{triggers.start.vip}}"
@@ -1172,7 +1177,8 @@ steps:
             use: mail.send
             with:
               to: "{{var.route}}"
-      - label: Otherwise
+      - label: Standard
+        when: "{{!triggers.start.vip}}"
         steps:
           - id: standard
             use: mail.send
@@ -1215,7 +1221,7 @@ func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
 	}
 }
 
-func TestEngineRunsTheFallbackBranchWhenNoConditionHolds(t *testing.T) {
+func TestEngineSkipsABranchWhoseConditionDoesNotHold(t *testing.T) {
 	rec := &recorder{}
 	engine := newEngine(t, standardHandlers(rec))
 
@@ -1249,6 +1255,7 @@ triggers:
 steps:
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: Never
         when: "{{triggers.start.name == 'Bob'}}"
@@ -1258,7 +1265,7 @@ steps:
         when: "{{null}}"
         steps:
           - { id: never, use: mail.send, with: { to: never } }
-      - label: Otherwise
+      - label: Always
         steps:
           - { id: fallback, use: mail.send, with: { to: fallback } }
 `)
@@ -1325,7 +1332,7 @@ func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, use, yaml string
 	}{
-		{"parallel fork", "core.fork", `
+		{"concurrent fork", "core.fork", `
           - id: inner
             use: core.fork
             branches:
@@ -1351,11 +1358,13 @@ steps:
     with: { name: Ada }
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: Ada
         when: "{{triggers.start.name == 'Ada'}}"
         steps:` + tc.yaml + `
       - label: Otherwise
+        when: "{{triggers.start.name != 'Ada'}}"
         steps: []
 `))
 			if err != nil {
@@ -1926,6 +1935,7 @@ func TestEngineCoreEndInsideALoopStopsTheRun(t *testing.T) {
 	def := loadDefinition(t, strings.Replace(forEachDefinition, `      - id: send
         use: mail.send`, `      - id: decide
         use: core.fork
+        concurrent: false
         branches:
           - label: First
             when: "{{var.seen == 1}}"
@@ -1933,6 +1943,7 @@ func TestEngineCoreEndInsideALoopStopsTheRun(t *testing.T) {
               - id: stop
                 use: core.end
           - label: Otherwise
+            when: "{{var.seen != 1}}"
             steps: []
       - id: send
         use: mail.send`, 1))
@@ -2154,11 +2165,12 @@ func TestEngineTryNamesTheFailuresType(t *testing.T) {
 	forkBody := `
       - id: decide
         use: core.fork
+        concurrent: false
         branches:
           - label: Never
             when: "{{null}}"
             steps: [{ id: a, use: mail.send, with: { to: a } }]
-          - label: Otherwise
+          - label: Always
             steps: []`
 	eachBody := `
       - id: each
@@ -2218,11 +2230,13 @@ func TestEngineTryNamesTheInnermostStepThatFailed(t *testing.T) {
 		{"inside a fork", `
       - id: decide
         use: core.fork
+        concurrent: false
         branches:
           - label: Ada
             when: "{{triggers.start.name == 'Ada'}}"
             steps: [{ id: deep, use: crm.lookup, with: { name: x } }]
           - label: Otherwise
+            when: "{{triggers.start.name != 'Ada'}}"
             steps: []`, "error|deep|down"},
 		{"in a nested try's failing handler", `
       - id: inner
@@ -2377,12 +2391,14 @@ func TestEngineTryPassesACoreEndThrough(t *testing.T) {
 `, `    handler:
       - id: decide
         use: core.fork
+        concurrent: false
         branches:
           - label: Exhausted
             when: "{{var.tries == 3}}"
             steps:
               - { id: stop, use: core.end }
           - label: Otherwise
+            when: "{{var.tries != 3}}"
             steps: []
 `, 1)
 			}
@@ -2868,6 +2884,30 @@ func TestExecutableAcceptsAReturnOnlyInsideABlock(t *testing.T) {
 	}
 	if executable(hatua.RootBoard, hatua.Step{ID: "call", Use: "block.blk", Steps: []hatua.Step{ret}}) {
 		t.Fatal("a Block call holding a region is executable, want it refused")
+	}
+}
+
+func TestExecutableRefusesAForkThatRunsItsBranchesConcurrently(t *testing.T) {
+	no, yes := false, true
+	branches := []hatua.Branch{
+		{When: "{{true}}", Steps: []hatua.Step{{ID: "a", Use: "mail.send"}}},
+		{Steps: []hatua.Step{{ID: "b", Use: "mail.send"}}},
+	}
+	for _, tc := range []struct {
+		name       string
+		concurrent *bool
+		want       bool
+	}{
+		{"concurrent left out", nil, false},
+		{"concurrent: true", &yes, false},
+		{"concurrent: false", &no, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fork := hatua.Step{ID: "split", Use: hatua.ForkVerb, Concurrent: tc.concurrent, Branches: branches}
+			if got := executable(hatua.RootBoard, fork); got != tc.want {
+				t.Fatalf("executable = %t, want %t", got, tc.want)
+			}
+		})
 	}
 }
 

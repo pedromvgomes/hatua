@@ -12,7 +12,6 @@ export type DefinitionCode =
   | 'COMPONENT_UNKNOWN'
   | 'FORK_HAS_NO_BRANCHES'
   | 'FORK_NEEDS_TWO_BRANCHES'
-  | 'BRANCH_UNREACHABLE_AFTER'
   | 'LOOP_HAS_NO_BODY'
   | 'TRY_HAS_NO_BODY'
   | 'TRY_HAS_NO_HANDLER'
@@ -20,6 +19,8 @@ export type DefinitionCode =
   | 'REPEAT_HAS_NO_CONDITION'
   | 'VAR_UNKNOWN'
   | 'POLICY_NOT_ALLOWED'
+  | 'CONCURRENT_ON_NON_FORK'
+  | 'RETURN_IN_CONCURRENT_BRANCH'
   | 'BLOCK_UNKNOWN'
   | 'BLOCK_RECURSION'
   | 'RETURN_OUTSIDE_BLOCK'
@@ -66,12 +67,6 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     blocks: 'publish',
     message: 'A fork needs at least two branches — add the other path.',
   },
-  BRANCH_UNREACHABLE_AFTER: {
-    code: 'BRANCH_UNREACHABLE_AFTER',
-    blocks: 'publish',
-    message:
-      '"{label}" has no condition, so nothing after it can ever run. Only the last branch may be unconditional.',
-  },
   LOOP_HAS_NO_BODY: {
     code: 'LOOP_HAS_NO_BODY',
     blocks: 'publish',
@@ -107,6 +102,17 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     blocks: 'publish',
     message:
       'This step cannot retry or time out on its own. Remove its policy, or put it inside a try.',
+  },
+  CONCURRENT_ON_NON_FORK: {
+    code: 'CONCURRENT_ON_NON_FORK',
+    blocks: 'publish',
+    message: '`concurrent` only applies to a fork. Remove it from this step.',
+  },
+  RETURN_IN_CONCURRENT_BRANCH: {
+    code: 'RETURN_IN_CONCURRENT_BRANCH',
+    blocks: 'publish',
+    message:
+      '`core.return` and `core.end` cannot run inside a branch that runs at the same time as others.',
   },
   BLOCK_UNKNOWN: {
     code: 'BLOCK_UNKNOWN',

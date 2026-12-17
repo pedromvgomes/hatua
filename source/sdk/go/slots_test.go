@@ -144,7 +144,7 @@ func TestUpstreamOfExcludesSiblingBranches(t *testing.T) {
 			{ID: "s2", Use: "component.email.fetch"},
 			{ID: "s3", Use: "core.fork", Branches: []Branch{
 				{Label: "Has mail", Steps: []Step{{ID: "s4", Use: "component.agent.act"}}},
-				{Label: "Otherwise", Steps: []Step{{ID: "s7", Use: "core.end"}}},
+				{Label: "No mail", Steps: []Step{{ID: "s7", Use: "core.end"}}},
 			}},
 		},
 	}

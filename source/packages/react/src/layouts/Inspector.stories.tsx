@@ -141,6 +141,12 @@ const CATALOGUE: Manifest[] = [
   },
 ]
 
+/** The catalogue with the fork's own entry, which declares no fields. */
+const FORK_CATALOGUE: Manifest[] = [
+  ...CATALOGUE,
+  { kind: 'component', use: 'core.fork', name: 'Fork', fields: [], outputs: [] },
+]
+
 const token = 'tok_story' as EditToken
 const lease: Lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }
 
@@ -423,6 +429,47 @@ export const NoCatalogue: Story = {
 export const NotAWorkflowYet: Story = {
   args: { selected: { board: null, steps: ['s1'] } },
   parameters: wired(serving(HALF_WRITTEN)),
+}
+
+/** Two forks: one at its default timing, and one running its branches in order. */
+const FORKS = `id: wf_morning
+name: "Morning inbox triage"
+version: 4
+status: draft
+steps:
+  - id: f1
+    use: core.fork
+    name: "Tell everyone"
+    branches:
+      - label: "Ops"
+        steps: []
+      - label: "Support"
+        steps: []
+  - id: f2
+    use: core.fork
+    name: "One after another"
+    concurrent: false
+    branches:
+      - label: "First"
+        steps: []
+      - label: "Second"
+        steps: []
+`
+
+/**
+ * A fork, and the one setting it carries of its own: whether its branches run
+ * at the same time. On unless the document says otherwise, because a fork
+ * with no `concurrent` key runs them concurrently (ADR-0039).
+ */
+export const AFork: Story = {
+  args: { selected: { board: null, steps: ['f1'] } },
+  parameters: wired(serving(FORKS), FORK_CATALOGUE),
+}
+
+/** The same fork switched off, its branches running one after another in order. */
+export const AForkRunInOrder: Story = {
+  args: { selected: { board: null, steps: ['f2'] } },
+  parameters: wired(serving(FORKS), FORK_CATALOGUE),
 }
 
 /** Never resolves, so the state stays on screen to be looked at. */

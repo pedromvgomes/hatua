@@ -114,7 +114,6 @@ describe('NodeCard', () => {
     const fork: Step = {
       id: 'f',
       use: 'core.fork',
-      with: { mode: 'condition' },
       branches: [{ label: 'A', steps: [] }],
     }
     render(

@@ -1687,8 +1687,8 @@ function useViewport({
  * Steps a folded box is holding back; the count decides the edge.
  *
  * A Branch is found by the index `layout` put on the band and never by matching
- * the keyword: a fork of four conditions carries three bands all reading
- * `else if`, and the legend has to name the right one of them.
+ * the keyword: a fork of four conditions carries four bands all reading
+ * `if`, and the legend has to name the right one of them.
  *
  * **The dash needs a solid sibling.** A region is dashed when it does not always
  * run AND its Step owns more than one region. Dashed already means *placeholder*

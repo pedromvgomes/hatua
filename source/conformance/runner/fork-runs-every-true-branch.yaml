@@ -1,7 +1,8 @@
-# A condition fork runs the first Branch whose `when` holds, in Branch order,
-# even when a later Branch's `when` holds too. The run continues after the
-# fork, and the fork is traced after the Branch it ran.
-description: the first Branch whose condition holds is the only one that runs
+# A fork runs every Branch whose `when` holds, not only the first: with
+# `concurrent: false` they run one after another in declaration order. A
+# Branch whose `when` does not hold is skipped, the run continues after the
+# fork, and the fork is traced after the last Branch it ran.
+description: every Branch whose condition holds runs, in declaration order
 manifests:
   components:
     - kind: component
@@ -16,8 +17,8 @@ trigger: start
 payload: { count: 5 }
 
 workflow:
-  id: wf_fork_first
-  name: Fork first
+  id: wf_fork_every
+  name: Fork every
   version: 1
   status: published
   triggers:
@@ -29,6 +30,7 @@ workflow:
   steps:
     - id: split
       use: core.fork
+      concurrent: false
       branches:
         - label: Many
           when: "{{triggers.start.count > 10}}"
@@ -49,16 +51,17 @@ workflow:
 host:
   mail.send:
     - output: { sent: to some }
+    - output: { sent: to any }
     - output: { sent: to after }
 
 expect:
   status: succeeded
-  trace: [some, split, after]
+  trace: [some, any, split, after]
   execution:
     status: succeeded
     steps:
       split: succeeded
       many: skipped
       some: succeeded
-      any: skipped
+      any: succeeded
       after: succeeded

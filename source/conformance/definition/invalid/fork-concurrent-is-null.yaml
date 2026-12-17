@@ -1,0 +1,15 @@
+# expect: SCHEMA_INVALID
+#
+# A `concurrent` key with no value is a null, not an absent key. Leaving the key
+# out is how a fork says it runs its branches at the same time.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: split
+    use: core.fork
+    concurrent:
+    branches:
+      - { label: A, steps: [] }
+      - { label: B, steps: [] }

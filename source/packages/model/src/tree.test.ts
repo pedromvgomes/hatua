@@ -14,40 +14,38 @@ import { isContainer, nameOf, regionKey, regionsOf, summaryOf } from './tree'
 const fork = (branches: { label: string; when?: string }[]): Step => ({
   id: 'sort',
   use: 'core.fork',
-  with: { mode: 'condition' },
   branches: branches.map((branch) => ({ ...branch, steps: [] })),
 })
 
 const keywords = (step: Step) => [...regionsOf(step)].map((region) => region.keyword)
 
 describe('the word over a region', () => {
-  it('reads a condition fork off its Branches, because the schema has no mode field', () => {
+  it('says `if` over a Branch with a condition and `always` over one without', () => {
     expect(
-      keywords(fork([{ label: 'A', when: 'x' }, { label: 'B', when: 'y' }, { label: 'C' }])),
-    ).toEqual(['if', 'else if', 'else'])
+      keywords(fork([{ label: 'A', when: 'x' }, { label: 'B' }, { label: 'C', when: 'y' }])),
+    ).toEqual(['if', 'always', 'if'])
+    expect(keywords(fork([{ label: 'A' }, { label: 'B' }]))).toEqual(['always', 'always'])
   })
 
-  it('calls every Branch of a parallel fork `and`', () => {
-    expect(keywords(fork([{ label: 'A' }, { label: 'B' }]))).toEqual(['and', 'and'])
+  it('says the same words whether or not the fork runs its Branches at the same time', () => {
+    const sequential = { ...fork([{ label: 'A', when: 'x' }, { label: 'B' }]), concurrent: false }
+    expect(keywords(sequential)).toEqual(['if', 'always'])
   })
 
   /*
-   * The schema says `when` is "absent on the fallback branch", so the
-   * distinction it draws is presence and not truthiness. A Fork born carrying
-   * an unwritten condition is a condition fork with the condition still to
-   * write, and reading the empty string as absence calls it parallel — which is
-   * the one thing a fork with a fallback cannot be.
+   * A blank condition is read as an absent one, as the Go SDK reads it: a blank
+   * Template is never checked, so a Branch that ran on it would run on text
+   * nothing validated.
    */
-  it('reads an unwritten condition as a condition, not as its absence', () => {
-    expect(keywords(fork([{ label: 'A', when: '' }, { label: 'B' }]))).toEqual(['if', 'else'])
+  it('reads an empty or blank condition as no condition at all', () => {
     expect(
       keywords(
         fork([
-          { label: 'A', when: 'x' },
-          { label: 'B', when: '' },
+          { label: 'A', when: '' },
+          { label: 'B', when: '   ' },
         ]),
       ),
-    ).toEqual(['if', 'else if'])
+    ).toEqual(['always', 'always'])
   })
 
   it('says `attempt` over a try’s body and `loop` over everything else’s', () => {
@@ -85,8 +83,9 @@ describe('the word over a region', () => {
 describe('whether a region always runs', () => {
   const always = (step: Step) => [...regionsOf(step)].map((region) => region.always)
 
-  it('is false for every Branch, because a `when` is answered at run time', () => {
-    expect(always(fork([{ label: 'A', when: 'x' }, { label: 'B' }]))).toEqual([false, false])
+  it('is false for a Branch with a `when`, which is answered at run time, and true without', () => {
+    expect(always(fork([{ label: 'A', when: 'x' }, { label: 'B' }]))).toEqual([false, true])
+    expect(always(fork([{ label: 'A', when: ' ' }]))).toEqual([true])
   })
 
   it("is true for a `core.try`'s body and false for its handler", () => {

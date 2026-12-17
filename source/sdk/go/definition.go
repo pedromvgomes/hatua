@@ -12,9 +12,8 @@ import (
 
 // Types mirroring schemas/workflow-definition.schema.yaml.
 //
-// Hand-written for now rather than generated: the Go SDK is a scaffold, and the
-// conformance corpus — not codegen — is what proves these agree with the
-// TypeScript side. Generation lands when the SDK grows past this.
+// Hand-written rather than generated: the conformance corpus, not codegen, is
+// what proves these agree with the TypeScript side.
 
 // Status of one version. A workflow has at most one Published and at most one
 // Draft at a time; publishing archives the outgoing version.
@@ -146,6 +145,20 @@ type Step struct {
 	// Manifest and a Policy belongs to every Component alike. A core.* or
 	// block.* Step carrying one is CodePolicyNotAllowed (ADR-0038).
 	Policy *Policy `yaml:"policy,omitempty"`
+	// Concurrent is whether a core.fork runs its selected branches at the same
+	// time, and only meaningful there. Nil means true; false runs them one after
+	// another in declaration order. A pointer because an absent key and an
+	// explicit false are different documents to write back. A structural key
+	// beside Branches for the reason Until is one: FieldKindTypes has no
+	// mappable boolean. Any other Step carrying it is CodeConcurrentOnNonFork
+	// (ADR-0039).
+	Concurrent *bool `yaml:"concurrent,omitempty"`
+}
+
+// RunsConcurrently reports whether a core.fork runs its selected branches at
+// the same time, which is every fork that does not say `concurrent: false`.
+func (s Step) RunsConcurrently() bool {
+	return s.Concurrent == nil || *s.Concurrent
 }
 
 // Policy is how many times a Host Component Step's handler is called, the
@@ -283,12 +296,21 @@ func fitsInt(n int64) bool {
 	return int64(int(n)) == n
 }
 
-// Branch is one labelled path of a fork. Order matters in a condition fork:
-// first match wins, and the final branch may be unconditional.
+// Branch is one labelled path of a fork. A fork runs every branch whose When
+// holds, and a branch with no When always runs. Order is the sequence a fork
+// with `concurrent: false` runs them in, and decides which branch's write to a
+// variable wins at the join (ADR-0039).
 type Branch struct {
 	Label string `yaml:"label"`
 	When  string `yaml:"when,omitempty"`
 	Steps []Step `yaml:"steps"`
+}
+
+// Conditional reports whether the branch carries a condition. A blank When is
+// read as an absent one: a blank Template is never checked, so treating it as a
+// condition would make the branch's running depend on text nothing validated.
+func (b Branch) Conditional() bool {
+	return strings.TrimSpace(b.When) != ""
 }
 
 // BoardID says which Board a step sits on: a block's id, or "" for the root.

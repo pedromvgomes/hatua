@@ -216,6 +216,7 @@ export const STEP_KEY_ORDER = [
   'with',
   'policy',
   'branches',
+  'concurrent',
   'steps',
   'handler',
 ]

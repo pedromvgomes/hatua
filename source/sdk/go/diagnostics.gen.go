@@ -21,7 +21,6 @@ const (
 	CodeComponentUnknown         DefinitionCode = "COMPONENT_UNKNOWN"
 	CodeForkHasNoBranches        DefinitionCode = "FORK_HAS_NO_BRANCHES"
 	CodeForkNeedsTwoBranches     DefinitionCode = "FORK_NEEDS_TWO_BRANCHES"
-	CodeBranchUnreachableAfter   DefinitionCode = "BRANCH_UNREACHABLE_AFTER"
 	CodeLoopHasNoBody            DefinitionCode = "LOOP_HAS_NO_BODY"
 	CodeTryHasNoBody             DefinitionCode = "TRY_HAS_NO_BODY"
 	CodeTryHasNoHandler          DefinitionCode = "TRY_HAS_NO_HANDLER"
@@ -29,6 +28,8 @@ const (
 	CodeRepeatHasNoCondition     DefinitionCode = "REPEAT_HAS_NO_CONDITION"
 	CodeVarUnknown               DefinitionCode = "VAR_UNKNOWN"
 	CodePolicyNotAllowed         DefinitionCode = "POLICY_NOT_ALLOWED"
+	CodeConcurrentOnNonFork      DefinitionCode = "CONCURRENT_ON_NON_FORK"
+	CodeReturnInConcurrentBranch DefinitionCode = "RETURN_IN_CONCURRENT_BRANCH"
 	CodeBlockUnknown             DefinitionCode = "BLOCK_UNKNOWN"
 	CodeBlockRecursion           DefinitionCode = "BLOCK_RECURSION"
 	CodeReturnOutsideBlock       DefinitionCode = "RETURN_OUTSIDE_BLOCK"
@@ -63,7 +64,6 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeComponentUnknown:         {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "Nothing declares \"{use}\". It may no longer be available."},
 	CodeForkHasNoBranches:        {Code: CodeForkHasNoBranches, Blocks: BlocksPublish, Message: "This fork has no branches. Add the two paths it chooses between."},
 	CodeForkNeedsTwoBranches:     {Code: CodeForkNeedsTwoBranches, Blocks: BlocksPublish, Message: "A fork needs at least two branches — add the other path."},
-	CodeBranchUnreachableAfter:   {Code: CodeBranchUnreachableAfter, Blocks: BlocksPublish, Message: "\"{label}\" has no condition, so nothing after it can ever run. Only the last branch may be unconditional."},
 	CodeLoopHasNoBody:            {Code: CodeLoopHasNoBody, Blocks: BlocksPublish, Message: "This loop repeats nothing. Add at least one Step inside it."},
 	CodeTryHasNoBody:             {Code: CodeTryHasNoBody, Blocks: BlocksPublish, Message: "This try protects nothing. Add at least one Step to its body."},
 	CodeTryHasNoHandler:          {Code: CodeTryHasNoHandler, Blocks: BlocksPublish, Message: "This try has no handler, so a failure has nowhere to go. Add a Step to `handler:`."},
@@ -71,6 +71,8 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeRepeatHasNoCondition:     {Code: CodeRepeatHasNoCondition, Blocks: BlocksPublish, Message: "This repeat has no condition, so nothing ever ends it. Give it an `until`."},
 	CodeVarUnknown:               {Code: CodeVarUnknown, Blocks: BlocksPublish, Message: "No variable called \"{name}\" is declared on this board."},
 	CodePolicyNotAllowed:         {Code: CodePolicyNotAllowed, Blocks: BlocksPublish, Message: "This step cannot retry or time out on its own. Remove its policy, or put it inside a try."},
+	CodeConcurrentOnNonFork:      {Code: CodeConcurrentOnNonFork, Blocks: BlocksPublish, Message: "`concurrent` only applies to a fork. Remove it from this step."},
+	CodeReturnInConcurrentBranch: {Code: CodeReturnInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."},
 	CodeBlockUnknown:             {Code: CodeBlockUnknown, Blocks: BlocksPublish, Message: "No block called \"{name}\" is declared in this workflow."},
 	CodeBlockRecursion:           {Code: CodeBlockRecursion, Blocks: BlocksPublish, Message: "\"{name}\" calls itself, directly or through another block."},
 	CodeReturnOutsideBlock:       {Code: CodeReturnOutsideBlock, Blocks: BlocksPublish, Message: "`core.return` publishes a block's outputs, and this is not inside a block."},

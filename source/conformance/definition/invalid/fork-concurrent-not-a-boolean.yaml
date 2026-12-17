@@ -1,0 +1,15 @@
+# expect: SCHEMA_INVALID
+#
+# `concurrent` is a boolean. A quoted "no" is a string, and a string is not
+# read as one.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: split
+    use: core.fork
+    concurrent: "no"
+    branches:
+      - { label: A, steps: [] }
+      - { label: B, steps: [] }

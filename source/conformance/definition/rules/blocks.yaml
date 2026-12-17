@@ -118,7 +118,9 @@ scenarios:
       - { code: FORK_HAS_NO_BRANCHES, blocks: publish, stepId: s1 }
       - { code: FORK_NEEDS_TWO_BRANCHES, blocks: publish, stepId: s2 }
 
-  - name: an unconditional branch before the end swallows the ones behind it
+  - name: >-
+      an unconditional branch may sit before a conditional one, because a fork
+      runs every branch whose condition holds
     definition:
       id: wf
       name: W
@@ -129,9 +131,8 @@ scenarios:
           use: core.fork
           branches:
             - { label: Always, steps: [] }
-            - { label: Never, when: "{{ true }}", steps: [] }
-    expect:
-      - { code: BRANCH_UNREACHABLE_AFTER, blocks: publish, stepId: s1 }
+            - { label: Sometimes, when: "{{ true }}", steps: [] }
+    expect: []
 
   - name: a loop with no body repeats nothing
     definition:
@@ -236,8 +237,8 @@ scenarios:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
 
   - name: >-
-      every branch of a parallel fork runs, so one return in one branch
-      discharges the obligation
+      a branch with no condition always runs, so one return in it discharges the
+      obligation
     definition:
       id: wf
       name: W
@@ -249,6 +250,7 @@ scenarios:
           steps:
             - id: split
               use: core.fork
+              concurrent: false
               branches:
                 - label: A
                   steps: [{ id: ret, use: core.return, with: { url: "x" } }]
@@ -258,8 +260,8 @@ scenarios:
     expect: []
 
   - name: >-
-      exactly one branch of a condition fork runs, so a return in one of them
-      leaves the other path open
+      a branch with a condition may not run, so a return in it leaves the path
+      open
     definition:
       id: wf
       name: W
@@ -271,6 +273,7 @@ scenarios:
           steps:
             - id: pick
               use: core.fork
+              concurrent: false
               branches:
                 - label: A
                   when: "{{ true }}"
@@ -301,8 +304,8 @@ scenarios:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
 
   - name: >-
-      neither does a condition fork that can match no branch, and a step after
-      such a fork is NOT unreachable
+      neither does a fork whose every branch carries a condition, since all of
+      them may be false
     definition:
       id: wf
       name: W
@@ -317,6 +320,7 @@ scenarios:
           steps:
             - id: fork
               use: core.fork
+              concurrent: false
               branches:
                 - {
                     label: A,
@@ -332,7 +336,7 @@ scenarios:
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
 
-  - name: an exhaustive fork whose every branch returns does discharge it
+  - name: an unconditional branch that returns discharges it, whatever the conditional ones do
     definition:
       id: wf
       name: W
@@ -345,6 +349,7 @@ scenarios:
           steps:
             - id: fork
               use: core.fork
+              concurrent: false
               branches:
                 - {
                     label: A,

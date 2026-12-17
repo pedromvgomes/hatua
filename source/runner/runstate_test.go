@@ -35,7 +35,7 @@ var prunePaths = []Path{
 // indexedPersister is a persister holding an entry in every Run State map at
 // each of paths, indexed as the walk indexes them.
 func indexedPersister(paths []Path) *persister {
-	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.state = stateAt(paths)
 	for _, path := range paths {
 		p.track(path)
@@ -48,7 +48,7 @@ func indexedPersister(paths []Path) *persister {
 func stateAt(paths []Path) RunState {
 	state := RunState{
 		Outputs:  map[Path]map[string]any{},
-		Forks:    map[Path]int{},
+		Forks:    map[Path]ForkState{},
 		Loops:    map[Path]LoopState{},
 		Tries:    map[Path]TryState{},
 		Frames:   map[Path]Frame{},
@@ -56,7 +56,7 @@ func stateAt(paths []Path) RunState {
 	}
 	for _, path := range paths {
 		state.Outputs[path] = nil
-		state.Forks[path] = 0
+		state.Forks[path] = ForkState{}
 		state.Loops[path] = LoopState{}
 		state.Tries[path] = TryState{}
 		state.Frames[path] = Frame{}
@@ -343,8 +343,8 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	if _, ok := p.committedOutput("s"); ok {
 		t.Error("committedOutput found an output")
 	}
-	if branch, ok := p.branchTaken("s"); ok || branch != 0 {
-		t.Errorf("branchTaken = %d, %t; want 0, false", branch, ok)
+	if _, ok := p.forkAt("s"); ok {
+		t.Error("forkAt found progress")
 	}
 	if _, ok := p.loopAt("s"); ok {
 		t.Error("loopAt found progress")
@@ -366,7 +366,8 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.start("s")
 	p.succeeded(step, "s", nil)
 	p.ended(step, "s", nil)
-	p.forked("s", 0)
+	p.forked("s", []int{0}, nil)
+	p.enterBranch("s", &variables{})
 	p.enterLoop("s", []any{"a"})
 	p.enterBody("s")
 	p.leaveBody("s")
@@ -374,9 +375,10 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.handling("s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
 	for name, err := range map[string]error{
-		"passed": p.passed(ctx, "s", 1),
-		"commit": p.commit(ctx),
-		"finish": p.finish(ctx, StatusSucceeded),
+		"passed":   p.passed(ctx, "s", 1),
+		"branched": p.branched(ctx, "s", 1),
+		"commit":   p.commit(ctx),
+		"finish":   p.finish(ctx, StatusSucceeded),
 	} {
 		if err != nil {
 			t.Errorf("%s = %v, want nil", name, err)
@@ -398,7 +400,7 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 	root.set("r", 1)
 	outer.set("o", 1)
 	inner.set("i", 1)
-	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.enterFrame("outer", "greet", nil, outer)
 	p.enterFrame("outer.greet/inner", "greet", nil, inner)
 	p.refreshVars()
@@ -438,6 +440,75 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 	}
 }
 
+// branchPersister is a persister holding the root Board's variables, with the
+// fork at "split" entered and a Branch running on branch, snapshotted once.
+func branchPersister(branch *variables) *persister {
+	root := &variables{}
+	root.set("r", 1)
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p.forked("split", []int{0, 1}, nil)
+	p.enterBranch("split", branch)
+	p.refreshVars()
+	return p
+}
+
+func TestAFinishedBranchLeavesNoLiveVariablesBehind(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+	if got := p.state.Forks["split"].Vars; !reflect.DeepEqual(got, map[string]any{"b": float64(1)}) {
+		t.Fatalf("the running Branch's variables = %v, want b = 1", got)
+	}
+
+	if err := p.branched(context.Background(), "split", 1); err != nil {
+		t.Fatalf("branched: %v", err)
+	}
+	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the Branch finished: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
+	}
+	branch.set("b", 2)
+	p.refreshVars()
+	if got := p.state.Forks["split"].Vars; got != nil {
+		t.Errorf("a commit after the Branch finished stores its variables %v, want none", got)
+	}
+}
+
+func TestAFinishedForkLeavesNoLiveVariablesBehind(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+
+	p.succeeded(hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
+	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
+		t.Errorf("after the fork succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
+	}
+}
+
+func TestDropForkVarsForgetsTheBranchsSnapshotMark(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	p := branchPersister(branch)
+
+	p.dropForkVars("split")
+	if _, marked := p.snapped[branch]; marked || len(p.forkVars) != 0 {
+		t.Errorf("after dropForkVars: live variables %v, snapshot marks %v; want the Branch's gone", p.forkVars, p.snapped)
+	}
+}
+
+func TestEnteringABranchCopiesItsVariablesAtTheNextCommitWhateverWasSnapshotted(t *testing.T) {
+	branch := branchVariables(nil, nil)
+	branch.set("b", 1)
+	p := branchPersister(branch)
+
+	// The fork's progress holds no Vars, while the snapshot mark of branch
+	// still matches its write count.
+	p.state.Forks["split"] = ForkState{Branches: []int{0, 1}}
+	p.enterBranch("split", branch)
+	p.refreshVars()
+	if got := p.state.Forks["split"].Vars; !reflect.DeepEqual(got, map[string]any{"b": float64(1)}) {
+		t.Errorf("the entered Branch's variables = %v, want b = 1", got)
+	}
+}
+
 func TestParentIsThePathAStepOrPassWasMadeBeneath(t *testing.T) {
 	for path, want := range map[Path]Path{
 		"fetch":                   "",
@@ -464,7 +535,15 @@ func index(p *persister) map[Path][]Path {
 func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 	ctx := context.Background()
 	for name, enter := range map[string]func(p *persister, path Path){
-		"a fork's Branch":        func(p *persister, path Path) { p.forked(path, 0) },
+		"a fork's Branches": func(p *persister, path Path) { p.forked(path, []int{0}, nil) },
+		"a fork's running Branch": func(p *persister, path Path) {
+			p.forked(path, []int{0}, nil)
+			p.enterBranch(path, &variables{})
+		},
+		"a fork's finished Branch": func(p *persister, path Path) {
+			p.forked(path, []int{0, 1}, nil)
+			_ = p.branched(ctx, path, 1)
+		},
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
 		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, path, 1) },
 		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, path, 1) },
@@ -472,12 +551,15 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+			p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 			enter(p, "outer#0.inner")
 			p.prune("outer", true)
 			checkHeld(t, p.state, nil, nil)
 			if len(p.frameVars) != 0 {
 				t.Errorf("live Block call variables = %v, want none", p.frameVars)
+			}
+			if len(p.forkVars) != 0 {
+				t.Errorf("live Branch variables = %v, want none", p.forkVars)
 			}
 			// outer itself stays indexed under the root: prune drops what lies
 			// beneath a Path, never the Path.
@@ -502,7 +584,7 @@ func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *tes
 }
 
 func TestPruneLeavesIndexedExactlyThePathsHoldingTheAttemptNumbersItKeeps(t *testing.T) {
-	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.state.Attempts = map[Path]int{"t.a": 1, "t.a.x": 1}
 	p.state.Outputs = map[Path]map[string]any{"t.a.y": nil, "t.a.y.z": nil, "t.b": nil}
 	for _, path := range []Path{"t.a", "t.a.x", "t.a.y", "t.a.y.z", "t.b"} {
@@ -525,7 +607,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 	items := []any{"a", map[string]any{"k": "v"}}
 	params := map[string]any{"who": "Ada"}
 
-	bare := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	bare := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	bare.enterLoop("each", items)
 	bare.enterFrame("hello", "greet", params, &variables{})
 	if got := bare.state.Loops["each"]; !reflect.DeepEqual(got, LoopState{}) {
@@ -540,7 +622,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 		t.Fatalf("StartSession: %v", err)
 	}
 	defer session.Close(context.Background())
-	held := &persister{session: session, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	held := &persister{session: session, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	held.enterLoop("each", items)
 	held.enterFrame("hello", "greet", params, &variables{})
 	items[1].(map[string]any)["k"] = "changed"

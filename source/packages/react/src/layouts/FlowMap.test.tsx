@@ -45,7 +45,6 @@ steps:
   - id: sort
     use: core.fork
     name: "How urgent?"
-    with: { mode: condition }
     branches:
       - label: Urgent
         when: "{{ steps.fetch.count }} > 0"
@@ -62,7 +61,7 @@ steps:
               - id: shelve
                 use: component.email.send
                 name: "Shelve it"
-      - label: Otherwise
+      - label: Regardless
         steps: []
   - id: first
     use: block.alpha
@@ -258,7 +257,7 @@ describe('FlowMap', () => {
     // The fork's two Branches, the try's two regions — every region the
     // document carries, and never the ones the verb implies.
     expect(canvas().getByText('if')).toBeDefined()
-    expect(canvas().getByText('else')).toBeDefined()
+    expect(canvas().getByText('always')).toBeDefined()
     expect(canvas().getByText('attempt')).toBeDefined()
     expect(canvas().getByText('on failure')).toBeDefined()
     // The Branch's own label sits beside the keyword the fork's shape decides.
@@ -396,7 +395,7 @@ describe('building on the canvas', () => {
     mount(SOURCE, { onInsert: () => {} })
     await canvas().findByText('Fetch mail')
     expect(
-      canvas().getByRole('button', { name: 'Add the first Step to the “Otherwise” branch' }),
+      canvas().getByRole('button', { name: 'Add the first Step to the “Regardless” branch' }),
     ).toBeDefined()
   })
 

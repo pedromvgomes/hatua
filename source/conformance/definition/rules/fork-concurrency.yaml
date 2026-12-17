@@ -1,0 +1,431 @@
+about: >-
+  A fork, as both languages must report it.
+
+  A `core.fork` runs every branch whose `when` holds, and a branch with no
+  `when` (or a blank one) always runs. `concurrent: false` runs the selected
+  branches one after another in declaration order; absent or `true`, they run at
+  the same time. `concurrent` belongs to a fork alone, and any other Step
+  carrying it is CONCURRENT_ON_NON_FORK.
+
+  `core.return` and `core.end` carry a value out, so anywhere in a branch of a
+  concurrent fork, nested forks and loop bodies included, they are
+  RETURN_IN_CONCURRENT_BRANCH on the offending Step. A `core.return` in a block
+  that branch calls returns from that block and is not reported; a `core.end`
+  reached through a block call, directly or through further calls, ends the
+  whole run and is reported on the call in the branch. `core.fail`
+  and `core.stop` are legal in every branch, and all four are legal in a fork
+  with `concurrent: false`.
+
+  A fork ends a path only when a branch with no `when` always ends: a branch
+  with one may not run. Only `var.*` crosses the join, so a branch's outputs are
+  out of scope after the fork while a variable two branches write is not.
+
+  This file declares no `core.*` manifest, so every core verb is read against
+  the SDK's own.
+
+manifests:
+  - kind: component
+    use: component.note
+    name: Note
+    fields: []
+    outputs: []
+  - kind: component
+    use: component.lookup
+    name: Look up
+    fields: []
+    outputs:
+      - { k: name, label: Name, t: text }
+
+scenarios:
+  # ---- concurrent -------------------------------------------------------------
+
+  - name: a fork with no concurrent key and one with concurrent false are both whole
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: together
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: a, use: component.note }] }
+            - { label: B, when: "{{ true }}", steps: [{ id: b, use: component.note }] }
+        - id: in_turn
+          use: core.fork
+          concurrent: false
+          branches:
+            - { label: C, steps: [{ id: c, use: component.note }] }
+            - { label: D, when: "{{ true }}", steps: [{ id: d, use: component.note }] }
+    expect: []
+
+  - name: concurrent on a step that is not a fork is reported on that step
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: note, use: component.note, concurrent: false }
+        - id: each
+          use: core.repeat
+          until: "{{ true }}"
+          concurrent: true
+          steps: [{ id: inner, use: component.note }]
+    expect:
+      - { code: CONCURRENT_ON_NON_FORK, blocks: publish, stepId: note }
+      - { code: CONCURRENT_ON_NON_FORK, blocks: publish, stepId: each }
+
+  # ---- the terminators in a branch ---------------------------------------------
+
+  - name: a return in a branch of a fork with no concurrent key is reported on the return
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: split
+              use: core.fork
+              branches:
+                - { label: A, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
+                - { label: B, steps: [{ id: other, use: component.note }] }
+      steps: []
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
+
+  - name: an end in a branch of a concurrent true fork is reported on the end
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: split
+          use: core.fork
+          concurrent: true
+          branches:
+            - { label: A, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done }
+
+  - name: >-
+      a return or an end nested anywhere below a concurrent branch is reported,
+      even inside a fork that is not concurrent itself
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: outer
+              use: core.fork
+              branches:
+                - label: A
+                  when: "{{ true }}"
+                  steps:
+                    - id: inner
+                      use: core.fork
+                      concurrent: false
+                      branches:
+                        - { label: C, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
+                        - { label: D, steps: [{ id: other, use: component.note }] }
+                - label: B
+                  when: "{{ true }}"
+                  steps:
+                    - id: again
+                      use: core.repeat
+                      until: "{{ true }}"
+                      steps: [{ id: done, use: core.end }]
+      steps: []
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done, blockId: archive }
+
+  - name: a return in the handler of a try in a concurrent branch is reported on the return
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: split
+              use: core.fork
+              branches:
+                - label: A
+                  steps:
+                    - id: guard
+                      use: core.try
+                      steps: [{ id: work, use: component.note }]
+                      handler: [{ id: ret, use: core.return }]
+                - { label: B, steps: [{ id: other, use: component.note }] }
+      steps: []
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
+
+  - name: a concurrent fork nested in a sequential one is reported all the same
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: outer
+          use: core.fork
+          concurrent: false
+          branches:
+            - label: A
+              steps:
+                - id: inner
+                  use: core.fork
+                  branches:
+                    - { label: C, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
+                    - { label: D, steps: [{ id: other, use: component.note }] }
+            - { label: B, when: "{{ true }}", steps: [{ id: last, use: core.end }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done }
+
+  - name: a return in a block a concurrent branch calls returns from that block
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - { id: ret, use: core.return, with: { url: "x" } }
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: call, use: block.archive }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect: []
+
+  - name: an end in a block a concurrent branch calls is reported on the call
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: finish
+          steps:
+            - { id: done, use: core.end }
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: call, use: block.finish }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
+
+  - name: an end reached through two chained block calls is reported on the call in the branch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: outer
+          steps:
+            - { id: inner, use: block.finish }
+        - id: finish
+          steps:
+            - id: guard
+              use: core.try
+              steps: [{ id: work, use: component.note }]
+              handler: [{ id: done, use: core.end }]
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: call, use: block.outer }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
+
+  - name: a block that ends the run is legal to call from a fork that is not concurrent
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: finish
+          steps:
+            - { id: done, use: core.end }
+      steps:
+        - id: split
+          use: core.fork
+          concurrent: false
+          branches:
+            - { label: A, steps: [{ id: call, use: block.finish }] }
+            - { label: B, steps: [{ id: other, use: component.note }] }
+    expect: []
+
+  - name: a fail and a stop are legal in a concurrent branch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - label: Bad
+              when: "{{ true }}"
+              steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+            - label: Halt
+              when: "{{ true }}"
+              steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+            - { label: Other, steps: [{ id: other, use: component.note }] }
+    expect: []
+
+  - name: all four terminators are legal in a fork that is not concurrent
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          steps:
+            - id: split
+              use: core.fork
+              concurrent: false
+              branches:
+                - { label: Return, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
+                - { label: End, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
+                - label: Fail
+                  when: "{{ true }}"
+                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+                - label: Stop
+                  when: "{{ true }}"
+                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+      steps: []
+    expect: []
+
+  # ---- whether a fork ends the path --------------------------------------------
+
+  - name: an unconditional branch that always ends discharges a block's obligation to return
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: split
+              use: core.fork
+              branches:
+                - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+                - label: B
+                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+      steps: []
+    expect: []
+
+  - name: a conditional branch that always ends does not, because it may not run
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: archive
+          outputs: [{ k: url, label: URL, t: text }]
+          steps:
+            - id: split
+              use: core.fork
+              branches:
+                - { label: A, steps: [{ id: other, use: component.note }] }
+                - label: B
+                  when: "{{ true }}"
+                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+      steps: []
+    expect:
+      - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
+
+  - name: a blank when is read as no when, so its branch always runs and ends the path
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+            - label: B
+              when: ""
+              steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+        - { id: later, use: component.note }
+    expect:
+      - { code: STEP_AFTER_END, blocks: publish, stepId: later }
+
+  # ---- what crosses the join ---------------------------------------------------
+
+  - name: a variable two sibling branches write is read after the fork
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      vars:
+        - { key: count, t: number, value: 0 }
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - label: A
+              steps: [{ id: one, use: core.set_var, with: { key: count, value: "{{ 1 }}" } }]
+            - label: B
+              when: "{{ true }}"
+              steps: [{ id: two, use: core.set_var, with: { key: count, value: "{{ 2 }}" } }]
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: count, value: "{{ var.count }}", type: number }
+    expect: []
+
+  - name: a branch's output is in scope inside the branch and out of scope after the fork
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - label: A
+              steps:
+                - { id: look, use: component.lookup }
+                - id: inside
+                  use: core.map
+                  with:
+                    entries:
+                      - { key: name, value: "{{ steps.look.name }}", type: text }
+            - { label: B, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+        - id: after
+          use: core.map
+          with:
+            entries:
+              - { key: name, value: "{{ steps.look.name }}", type: text }
+    expect:
+      - { code: EXPR_UNKNOWN_REFERENCE, blocks: publish, stepId: after, fieldKey: entries.name }

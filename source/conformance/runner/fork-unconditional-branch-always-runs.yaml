@@ -1,6 +1,7 @@
-# The last Branch of a condition fork may carry no `when`: it runs when no
-# Branch before it holds.
-description: the unconditional last Branch runs when no condition holds
+# A Branch with no `when` always runs, wherever it sits among the Branches
+# and whether or not another Branch's `when` holds. It is not a fallback:
+# here it is first, and a conditional Branch after it runs too.
+description: a Branch with no condition always runs
 manifests:
   components:
     - kind: component
@@ -12,11 +13,11 @@ manifests:
         - { k: sent, label: Sent, t: text }
 
 trigger: start
-payload: { count: 0 }
+payload: { count: 5 }
 
 workflow:
-  id: wf_fork_fallback
-  name: Fork fallback
+  id: wf_fork_always
+  name: Fork always
   version: 1
   status: published
   triggers:
@@ -28,30 +29,37 @@ workflow:
   steps:
     - id: split
       use: core.fork
+      concurrent: false
       branches:
+        - label: Always
+          steps:
+            - { id: always, use: mail.send, with: { to: always } }
         - label: Many
           when: "{{triggers.start.count > 10}}"
           steps:
             - { id: many, use: mail.send, with: { to: many } }
-        - label: Otherwise
+        - label: Some
+          when: "{{triggers.start.count > 1}}"
           steps:
-            - { id: fallback, use: mail.send, with: { to: fallback } }
+            - { id: some, use: mail.send, with: { to: some } }
     - id: after
       use: mail.send
       with: { to: after }
 
 host:
   mail.send:
-    - output: { sent: to fallback }
+    - output: { sent: to always }
+    - output: { sent: to some }
     - output: { sent: to after }
 
 expect:
   status: succeeded
-  trace: [fallback, split, after]
+  trace: [always, some, split, after]
   execution:
     status: succeeded
     steps:
       split: succeeded
+      always: succeeded
       many: skipped
-      fallback: succeeded
+      some: succeeded
       after: succeeded

@@ -25,7 +25,7 @@ export const ALL_REGIONS = workflow('all regions', {
     {
       id: 'sort',
       use: 'core.fork',
-      with: { mode: 'condition' },
+      concurrent: false,
       branches: [
         {
           label: 'Has new mail',
@@ -47,7 +47,7 @@ export const ALL_REGIONS = workflow('all regions', {
             },
           ],
         },
-        { label: 'Otherwise', steps: [{ id: 'quiet', use: 'core.end' }] },
+        { label: 'Nothing new', steps: [{ id: 'quiet', use: 'core.end' }] },
       ],
     },
     { id: 'digest', use: 'component.email.send', with: {} },
@@ -99,7 +99,7 @@ export const EMPTY_REGIONS = workflow('empty regions', {
     {
       id: 'wide',
       use: 'core.fork',
-      with: { mode: 'parallel' },
+      concurrent: false,
       branches: [
         { label: 'One', steps: [{ id: 'a', use: 'core.end' }] },
         { label: 'Two', steps: [] },
@@ -126,7 +126,6 @@ export const DEEP = workflow('deep', {
         {
           id: 'pick',
           use: 'core.fork',
-          with: { mode: 'condition' },
           branches: [
             {
               label: 'Risky',
@@ -148,7 +147,7 @@ export const DEEP = workflow('deep', {
                 },
               ],
             },
-            { label: 'Otherwise', steps: [] },
+            { label: 'Otherwise', when: '{{var.risky}} == false', steps: [] },
           ],
         },
       ],
@@ -170,7 +169,7 @@ export const MIXED_REGIONS = workflow('mixed regions', {
     {
       id: 'confused',
       use: 'core.fork',
-      with: { mode: 'condition' },
+      concurrent: false,
       branches: [
         { label: 'One', when: '{{var.go}}', steps: [{ id: 'in_branch', use: 'core.end' }] },
         { label: 'Two', steps: [{ id: 'in_other', use: 'core.end' }] },

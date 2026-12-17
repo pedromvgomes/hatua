@@ -1,6 +1,7 @@
-# Variables belong to the Board, not to the container a write sits in: a
-# core.set_var inside a Branch is read after the fork, and the run ends with
-# it.
+# Variables belong to the Board, not to the container a write sits in. A
+# Branch writes its own copy of them, and its writes reach the Board once it
+# finishes: a core.set_var inside a Branch is read after the fork, and the run
+# ends with it.
 description: a variable written inside a Branch is read after the fork
 manifests:
   components:
@@ -31,6 +32,7 @@ workflow:
   steps:
     - id: split
       use: core.fork
+      concurrent: false
       branches:
         - label: VIP
           when: "{{triggers.start.vip}}"
@@ -38,7 +40,8 @@ workflow:
             - id: mark
               use: core.set_var
               with: { key: route, value: priority }
-        - label: Otherwise
+        - label: Standard
+          when: "{{!triggers.start.vip}}"
           steps: []
     - id: notify
       use: mail.send

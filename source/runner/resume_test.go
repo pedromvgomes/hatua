@@ -96,10 +96,10 @@ func (h *resumeHarness) wrap(run Handler) Handler {
 }
 
 // resumeDefinition holds every kind of Step a resume re-enters. Each
-// container makes a decision a re-walk would make differently if it were
-// computed again: the fork's Branch unsets the flag it is chosen by, the
-// for_each's body replaces the list it iterates, and the Block's variable is
-// written from its params.
+// container makes a decision a re-walk could make differently if it read the
+// wrong variables: the fork's Branch unsets the flag it is chosen by, in its
+// own copy until it finishes, the for_each's body replaces the list it
+// iterates, and the Block's variable is written from its params.
 const resumeDefinition = `
 id: wf_resume
 name: Resume
@@ -138,6 +138,7 @@ steps:
     with: { name: "{{triggers.start.name}}" }
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: Flagged
         when: "{{var.flag}}"
@@ -151,7 +152,8 @@ steps:
           - id: mark
             use: core.set_var
             with: { key: trail, value: "{{var.trail}}|{{steps.vip.sent}}" }
-      - label: Otherwise
+      - label: Unflagged
+        when: "{{!var.flag}}"
         steps:
           - id: other
             use: mail.send
@@ -751,6 +753,7 @@ vars:
 steps:
   - id: split
     use: core.fork
+    concurrent: false
     branches:
       - label: Flagged
         when: "{{var.flag}}"
@@ -758,7 +761,8 @@ steps:
           - id: flagged
             use: mail.send
             with: { to: flagged }
-      - label: Otherwise
+      - label: Unflagged
+        when: "{{!var.flag}}"
         steps:
           - id: other
             use: mail.send
@@ -801,7 +805,7 @@ func TestResumeOfAForkWhoseStoredBranchIsNoneOfItsBranchesRunsNone(t *testing.T)
 			store := NewMemoryStore()
 			storeRunState(t, store, RunState{
 				RunID: "run_1", WorkflowID: "wf_fork", WorkflowVersion: 1, Trigger: "start",
-				Now: startInput().Now, Vars: map[string]any{"flag": true}, Forks: map[Path]int{"split": taken},
+				Now: startInput().Now, Vars: map[string]any{"flag": true}, Forks: map[Path]ForkState{"split": {Branches: []int{taken}}},
 			})
 			rec := &recorder{}
 			engine, _ := storeEngine(t, standardHandlers(rec), store)
@@ -819,6 +823,209 @@ func TestResumeOfAForkWhoseStoredBranchIsNoneOfItsBranchesRunsNone(t *testing.T)
 				}
 			}
 		})
+	}
+}
+
+// branchesDefinition runs two Branches of one fork, both selected. Each writes
+// `last` and the second reads it, so a resume that runs the first Branch again,
+// loses what it wrote, or starts the second from it shows in `seen`, `last`
+// and the mail after the fork.
+const branchesDefinition = `
+id: wf_branches
+name: Branches
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: last, t: text, value: start }
+  - { key: seen, t: text, value: "" }
+  - { key: first, t: text, value: "" }
+steps:
+  - id: split
+    use: core.fork
+    concurrent: false
+    branches:
+      - label: One
+        when: "{{true}}"
+        steps:
+          - id: one
+            use: mail.send
+            with: { to: one }
+          - id: first_wrote
+            use: core.set_var
+            with: { key: last, value: "{{steps.one.sent}}" }
+          - id: first_mark
+            use: core.set_var
+            with: { key: first, value: done }
+      - label: Two
+        steps:
+          - id: saw
+            use: core.set_var
+            with: { key: seen, value: "{{var.last}}" }
+          - id: two
+            use: mail.send
+            with: { to: two }
+          - id: second_wrote
+            use: core.set_var
+            with: { key: last, value: "{{steps.two.sent}}" }
+  - id: after
+    use: mail.send
+    with: { to: "{{var.first}}|{{var.seen}}|{{var.last}}" }
+`
+
+func TestResumeOfAForkCarriesOnFromTheBranchThatWasRunning(t *testing.T) {
+	def := loadDefinition(t, branchesDefinition)
+	want, wantCalls := reference(t, def)
+	wantVars := map[string]any{"first": "done", "seen": "start", "last": "to two"}
+	if want.Status != StatusSucceeded || !reflect.DeepEqual(want.Vars, wantVars) {
+		t.Fatalf("reference run = %s, %v, vars %v; want succeeded with %v", want.Status, want.Err, want.Vars, wantVars)
+	}
+
+	for _, stopAt := range []Path{"split.one", "split.two", "after"} {
+		t.Run(string(stopAt), func(t *testing.T) {
+			h := newResumeHarness(stopAt)
+			engine, store := interrupt(t, h, def)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+			}
+			if !reflect.DeepEqual(result.Vars, want.Vars) {
+				t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+			}
+			checkResumed(t, h, wantCalls)
+			checkCommits(t, store, "run_1")
+		})
+	}
+}
+
+func TestRunCommitsAFinishedBranchWithTheBoardVariablesItMerged(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
+	if _, err := engine.Run(context.Background(), loadDefinition(t, branchesDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	var between *RunState
+	for _, c := range store.accepted() {
+		if fork, ok := c.state.Forks["split"]; ok && fork.Next == 1 {
+			between = &c.state
+			break
+		}
+	}
+	if between == nil {
+		t.Fatal("no commit records the first Branch finished")
+	}
+	fork := between.Forks["split"]
+	wantFork := ForkState{Branches: []int{0, 1}, Next: 1, Base: map[string]any{"last": "start", "seen": "", "first": ""}}
+	if !reflect.DeepEqual(fork, wantFork) {
+		t.Errorf("fork progress =\n%#v\nwant\n%#v", fork, wantFork)
+	}
+	if want := map[string]any{"last": "to one", "seen": "", "first": "done"}; !reflect.DeepEqual(between.Vars, want) {
+		t.Errorf("Board variables = %v, want the first Branch's writes merged: %v", between.Vars, want)
+	}
+	for path := range between.Outputs {
+		if path.within("split") {
+			t.Errorf("output %s of the finished Branch is kept", path)
+		}
+	}
+}
+
+func TestARefusedCommitBetweenBranchesFailsTheForkAsALostSession(t *testing.T) {
+	def := loadDefinition(t, branchesDefinition)
+	probe, _ := newSpyStore()
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), probe)
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	between := 0
+	for i, c := range probe.accepted() {
+		if fork, ok := c.state.Forks["split"]; ok && fork.Next == 1 {
+			between = i + 1
+			break
+		}
+	}
+	if between == 0 {
+		t.Fatal("no commit records the first Branch finished")
+	}
+
+	store, _ := newSpyStore()
+	store.refuse = func(n int) error {
+		if n == between {
+			return errors.New("the backend is unreachable")
+		}
+		return nil
+	}
+	engine, _ = storeEngine(t, newResumeHarness("").handlers(), store)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "split" {
+		t.Fatalf("Run = %s at %q, %v; want failed at split with a lost Session", result.Status, result.FailedStep, err)
+	}
+	if got := forkProgress(store, "split"); slices.Contains(got, 2) {
+		t.Errorf("fork progress = %v, want the second Branch never started", got)
+	}
+}
+
+// forkProgress is every Next the commits store records for the fork at path,
+// in the order they were committed, one entry per change.
+func forkProgress(store *spyStore, path Path) []int {
+	var nexts []int
+	for _, c := range store.accepted() {
+		fork, ok := c.state.Forks[path]
+		if ok && (len(nexts) == 0 || nexts[len(nexts)-1] != fork.Next) {
+			nexts = append(nexts, fork.Next)
+		}
+	}
+	return nexts
+}
+
+func TestAForkCommitsBetweenItsSelectedBranchesAndNeverAfterTheLast(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		def  string
+		want []int
+	}{
+		{"two selected", branchesDefinition, []int{0, 1}},
+		{"one selected", strings.Replace(branchesDefinition, "- label: Two\n", "- label: Two\n        when: \"{{false}}\"\n", 1), []int{0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
+			if _, err := engine.Run(context.Background(), loadDefinition(t, tc.def), startInput()); err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			if got := forkProgress(store, "split"); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("committed fork progress = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestResumeBetweenBranchesRunsOnlyTheBranchesNotFinished(t *testing.T) {
+	def := loadDefinition(t, branchesDefinition)
+	store := NewMemoryStore()
+	storeRunState(t, store, RunState{
+		RunID: "run_1", WorkflowID: "wf_branches", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+		Vars: map[string]any{"last": "to one", "seen": "", "first": "done"},
+		Forks: map[Path]ForkState{"split": {
+			Branches: []int{0, 1}, Next: 1,
+			Base: map[string]any{"last": "start", "seen": "", "first": ""},
+		}},
+	})
+	h := newResumeHarness("")
+	engine, _ := storeEngine(t, h.handlers(), store)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if want := map[Path]int{"split.two": 1, "after": 1}; !reflect.DeepEqual(h.calls, want) {
+		t.Errorf("handler calls = %v, want %v", h.calls, want)
+	}
+	if want := map[string]any{"first": "done", "seen": "start", "last": "to two"}; !reflect.DeepEqual(result.Vars, want) {
+		t.Errorf("vars = %v, want %v", result.Vars, want)
 	}
 }
 

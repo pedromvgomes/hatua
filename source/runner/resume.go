@@ -59,16 +59,19 @@ var (
 //
 // The resumed run reads the Trigger, its payload, the Run Context and the
 // run's instant from the Run State, never from the Engine's clock, and the
-// variables of the root Board and of each Block call in progress as the last
-// Commit left them. A variable a failed `core.try` attempt wrote after that
-// Commit is not among them: what was not committed did not happen.
+// variables of the root Board, of each Block call in progress and of each
+// fork's running Branch as the last Commit left them. A variable a failed
+// `core.try` attempt wrote after that Commit is not among them: what was not
+// committed did not happen.
 //
 // It then walks def from the root Board as Run does, by Path:
 //
 //   - a Step whose success the Run State holds is not run: the output it
 //     recorded is replayed into the Scope, and a container or Block call so
 //     held is skipped whole;
-//   - a condition `core.fork` that chose a Branch takes it again;
+//   - a `core.fork` in progress runs the Branches it selected, evaluating no
+//     `when`, from the first that had not finished, each finished one's writes
+//     already in the Board's variables;
 //   - a `core.repeat` or `core.for_each` in progress continues at the pass it
 //     stored, a `core.for_each` over the list it stored, and a `core.repeat`
 //     counting the passes it already ran against its ceiling;

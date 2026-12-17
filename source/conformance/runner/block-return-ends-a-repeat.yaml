@@ -32,6 +32,7 @@ workflow:
               with: { key: n, value: "{{var.n + 1}}" }
             - id: check
               use: core.fork
+              concurrent: false
               branches:
                 - label: Enough
                   when: "{{var.n >= 2}}"
@@ -39,7 +40,8 @@ workflow:
                     - id: done
                       use: core.return
                       with: { total: "{{var.n}}" }
-                - label: Otherwise
+                - label: Not yet
+                  when: "{{var.n < 2}}"
                   steps: []
         - id: never
           use: core.return

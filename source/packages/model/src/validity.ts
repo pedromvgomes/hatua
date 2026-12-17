@@ -50,6 +50,7 @@ import {
 import {
   type BoardId,
   boards,
+  conditional,
   own,
   REPEAT_VERB,
   regionsOf,
@@ -285,20 +286,13 @@ export function malformedContainers(
       // that helps differs.
       if (branches.length === 0) out.push(raise('FORK_HAS_NO_BRANCHES', subject))
       else if (branches.length < 2) out.push(raise('FORK_NEEDS_TWO_BRANCHES', subject))
+    }
 
-      // A condition fork is "first match wins", so a branch with no `when`
-      // before the end swallows every branch after it: they can never be
-      // reached. The LAST branch may be unconditional — that is the fallback,
-      // and it is the documented shape.
-      // Presence and not truthiness, which is the distinction the schema draws:
-      // a branch whose condition is still empty carries one nobody has written
-      // yet, and is not the fallback.
-      if (branches.some((branch) => branch.when !== undefined)) {
-        branches.forEach((branch, index) => {
-          if (branch.when !== undefined || index === branches.length - 1) return
-          out.push(raise('BRANCH_UNREACHABLE_AFTER', subject, { label: branch.label }))
-        })
-      }
+    // Only a fork has branches to run at the same time. Publish-blocking rather
+    // than refused by the schema, so the document still loads and the
+    // diagnostic sits on the Step carrying the key.
+    if (step.concurrent !== undefined && step.use !== FORK_VERB) {
+      out.push(raise('CONCURRENT_ON_NON_FORK', subject))
     }
 
     // One code for both loop verbs: the mistake is the same and so is the fix,
@@ -416,8 +410,9 @@ function loopListType(
  * A call to a Block never terminates the caller's path, even when every path
  * through the Block ends the run: validation reads one Board at a time.
  *
- * A `core.fork` discharges the obligation only when EVERY branch does, which is
- * the same all-paths reasoning `scopeFor` applies to what a Step can read.
+ * A `core.fork` discharges the obligation only when a branch with no `when`
+ * does. A fork runs every branch whose condition holds, and a branch with one
+ * may not run, so only an unconditional branch is guaranteed to.
  *
  * The two loop verbs answer differently, and the difference is the whole rule.
  * A `core.for_each` never discharges it: a return inside its body exits the
@@ -454,8 +449,7 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
      * and that path leaves the body without finishing it and enters the handler
      * instead. So the guarantee is the conjunction: every path out of a try goes
      * through the body OR through the handler, and a region that may skip its
-     * return leaves one of them open. That is the Fork's all-branches reasoning,
-     * asked of two regions where one of them is conditional.
+     * return leaves one of them open.
      */
     if (step.use === TRY_VERB) {
       return (
@@ -465,43 +459,70 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
 
     if (step.use !== FORK_VERB) return false
 
-    const branches = step.branches ?? []
-    if (branches.length === 0) return false
-
     /*
-     * Which fork this is, read from the branches because the schema has no mode
-     * field — the same question `regionsOf` and `branchUnreachableAfter` ask,
-     * and asked the same way. A fork where NO branch carries `when` is the
-     * parallel one.
-     *
-     * Presence rather than truthiness, which is how `malformedContainers` and
-     * `branchKeyword` read it too. One rule treating `when: ""` as the fallback
-     * while another treats it as a condition refuses publish to a Block that
-     * does return on every path.
+     * ONE unconditional branch that always ends is enough, because it always
+     * runs. A branch with a `when` may not run, so it never counts. Asking every
+     * branch instead refuses publish to a Block that does return on every path,
+     * and leaves a Step after such a fork unreported when it can never run.
      */
-    if (branches.some((branch) => branch.when !== undefined)) {
-      // A condition fork is first-match-wins, so one whose every branch carries
-      // a `when` can match none of them and fall straight through. Only an
-      // unconditional last branch — the fallback — makes it exhaustive, and the
-      // schema says that branch MAY be unconditional rather than must be.
-      // Without this the obligation is discharged by a fork that can skip every
-      // path, and a Step legitimately placed after such a fork is refused
-      // publish as unreachable.
-      if (branches.at(-1)?.when !== undefined) return false
-
-      // Exactly one branch runs, so every one of them has to carry a return.
-      return branches.every((branch) => alwaysEnds(branch.steps, terminators))
-    }
-
-    /*
-     * Every branch of a parallel fork runs, so ONE that always returns ends the
-     * Block — which is the opposite quantifier from the condition fork above,
-     * for the opposite reason. Asking `every` here refuses publish to a Block
-     * that does return on every path, and leaves a Step placed after such a
-     * fork unreported when it can never run.
-     */
-    return branches.some((branch) => alwaysEnds(branch.steps, terminators))
+    return (step.branches ?? []).some(
+      (branch) => !conditional(branch) && alwaysEnds(branch.steps, terminators),
+    )
   })
+}
+
+/** The verb that ends the run and carries its outcome out. */
+const END_VERB = 'core.end'
+
+/**
+ * A `core.return` or `core.end` anywhere in a branch of a concurrent fork,
+ * nested forks included. Both carry a value out, and which branch's would win
+ * depends on timing. `core.fail` and `core.stop` stay legal: the first failure
+ * cancels the siblings and fails the fork.
+ *
+ * A `core.return` in a Block a branch calls returns from that Block, not from
+ * the fork's Board, so it is not reported. A `core.end` in that Block, or in
+ * any Block it calls in turn, ends the whole run, so it races exactly as one
+ * written in the branch does: it is reported once, on the call, because the
+ * same Block may be called legally from outside a concurrent branch
+ * (ADR-0039).
+ */
+export function returnsInConcurrentBranches(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  // Whether a `core.end` is reachable from a Block, through every region and
+  // every Block it calls. `seen` holds the Blocks this search has entered, so
+  // a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
+  const blockEnds = (id: string, seen: Set<string>): boolean => {
+    const block = blockOf(doc, id)
+    if (block === undefined || seen.has(id)) return false
+    seen.add(id)
+    for (const step of walkSteps(block.steps)) {
+      const called = blockIdOf(step.use)
+      if (step.use === END_VERB || (called !== null && blockEnds(called, seen))) return true
+    }
+    return false
+  }
+  const walk = (board: BoardId, steps: readonly Step[], concurrent: boolean) => {
+    for (const step of steps) {
+      const called = blockIdOf(step.use)
+      if (
+        concurrent &&
+        (step.use === RETURN_VERB ||
+          step.use === END_VERB ||
+          (called !== null && blockEnds(called, new Set())))
+      ) {
+        out.push(raise('RETURN_IN_CONCURRENT_BRANCH', { stepId: step.id, ...boardOn(board) }))
+      }
+      // Once inside a concurrent branch, everything below is: a nested
+      // `concurrent: false` fork still runs beside its enclosing siblings.
+      const inBranch = concurrent || (step.use === FORK_VERB && step.concurrent !== false)
+      for (const region of regionsOf(step)) {
+        walk(board, region.steps, region.kind === 'branch' ? inBranch : concurrent)
+      }
+    }
+  }
+  for (const board of boards(doc)) walk(board.id, board.steps, false)
+  return out
 }
 
 /**
@@ -703,8 +724,7 @@ const blockOn = (doc: WorkflowDefinition, board: BoardId): Block | undefined =>
 /*
  * Deliberately NOT a rule: a Branch with no Steps.
  *
- * "Do nothing on this path" is a legitimate and common design — an `else` that
- * exists precisely so the other branch does not run — and the schema allows it
+ * "Do nothing on this path" is a legitimate design, and the schema allows it
  * (`steps` has no `minItems`). Flagging it would put a permanent error on a
  * workflow that is finished and correct, which is how a validation marker stops
  * being read at all.
@@ -832,7 +852,7 @@ export function expressionRules(
     // `FIELD_KIND_TYPES` has no mappable boolean. So no manifest names them and
     // `slotsForStep` cannot yield them.
     for (const branch of step.branches ?? []) {
-      if (branch.when !== undefined) check(whenSlot(branch.when))
+      if (conditional(branch)) check(whenSlot(branch.when ?? ''))
     }
     if (typeof step.until === 'string') check(repeatSlot(step.until))
   }
@@ -901,6 +921,7 @@ export function validateDefinition(
     ...unknownComponents(doc, manifests),
     ...missingRequiredFields(doc, manifests),
     ...malformedContainers(doc, manifests),
+    ...returnsInConcurrentBranches(doc),
     ...misplacedPolicies(doc),
     ...blockRules(doc),
     ...malformedTriggerInputs(doc),

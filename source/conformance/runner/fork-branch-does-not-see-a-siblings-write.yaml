@@ -1,0 +1,57 @@
+# Every Branch starts from the variables as they stood when the fork started.
+# A Branch reads its own writes at once, but never a sibling's, even one that
+# ran before it: the second Branch reads `route` as it was before the fork,
+# and the first Branch's write reaches the Board when the fork joins.
+description: a Branch does not see a write its sibling made
+manifests:
+  components: []
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_isolated
+  name: Fork isolated
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: route, t: text, value: start }
+    - { key: own, t: text, value: none }
+    - { key: seen, t: text, value: none }
+  steps:
+    - id: split
+      use: core.fork
+      concurrent: false
+      branches:
+        - label: First
+          steps:
+            - id: write
+              use: core.set_var
+              with: { key: route, value: first }
+            - id: reread
+              use: core.set_var
+              with: { key: own, value: "{{var.route}}" }
+        - label: Second
+          steps:
+            - id: look
+              use: core.set_var
+              with: { key: seen, value: "{{var.route}}" }
+
+host: {}
+
+expect:
+  status: succeeded
+  trace: [write, reread, look, split]
+  vars:
+    route: first
+    own: first
+    seen: start
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      write: succeeded
+      reread: succeeded
+      look: succeeded

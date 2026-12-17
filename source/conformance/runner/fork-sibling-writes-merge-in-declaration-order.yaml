@@ -1,0 +1,68 @@
+# Each Branch's writes reach the Board once it finishes, in declaration order,
+# so when two Branches write one variable the later Branch's write stands. A
+# variable only one Branch writes keeps that write, and a Branch that is not
+# selected writes nothing.
+description: sibling writes merge in declaration order and the last one wins
+manifests:
+  components: []
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_merge
+  name: Fork merge
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: winner, t: text, value: none }
+    - { key: first_only, t: text, value: none }
+    - { key: second_only, t: text, value: none }
+  steps:
+    - id: split
+      use: core.fork
+      concurrent: false
+      branches:
+        - label: First
+          steps:
+            - id: first_wins
+              use: core.set_var
+              with: { key: winner, value: first }
+            - id: first_mark
+              use: core.set_var
+              with: { key: first_only, value: first }
+        - label: Second
+          steps:
+            - id: second_wins
+              use: core.set_var
+              with: { key: winner, value: second }
+            - id: second_mark
+              use: core.set_var
+              with: { key: second_only, value: second }
+        - label: Never
+          when: "{{false}}"
+          steps:
+            - id: never_wins
+              use: core.set_var
+              with: { key: winner, value: never }
+
+host: {}
+
+expect:
+  status: succeeded
+  trace: [first_wins, first_mark, second_wins, second_mark, split]
+  vars:
+    winner: second
+    first_only: first
+    second_only: second
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      first_wins: succeeded
+      first_mark: succeeded
+      second_wins: succeeded
+      second_mark: succeeded
+      never_wins: skipped

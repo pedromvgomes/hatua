@@ -42,7 +42,6 @@ steps:
   - id: s2
     use: core.fork
     name: "How urgent?"
-    with: { mode: condition }
     branches:
       - label: Urgent
         when: "{{ steps.s1.count > 10 }}"
@@ -71,6 +70,7 @@ steps:
                 use: component.agent.classify
                 name: "Classify"
       - label: Otherwise
+        when: "{{ steps.s1.count <= 10 }}"
         steps: []
   - id: s8
     use: block.archive_entry
@@ -125,7 +125,7 @@ steps:
   - id: s6
     use: core.fork
     name: "Worth going on?"
-    with: { mode: condition }
+    concurrent: false
     branches:
       - label: Broken
         when: "{{ steps.s1.count < 0 }}"
@@ -135,6 +135,7 @@ steps:
             name: "Give up"
             with: { message: "The count made no sense" }
       - label: Otherwise
+        when: "{{ steps.s1.count >= 0 }}"
         steps: []
   - id: s5
     use: core.end

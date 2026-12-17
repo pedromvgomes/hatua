@@ -148,7 +148,7 @@ export const step = z.strictObject({
   },
   /**
    * The manifest verb. Its root says who declares it and there are only three: `core.` is Hatua's, `component.` is the Host's, `block.` names a Block in this document. Nothing sits at the root itself, so a Host may declare `component.block.render` and collide with nothing — see ADR-0014.
-   * Hatua treats most verbs as opaque, but interprets six structurally: `core.fork` creates branches, `core.for_each` nests and exposes `item`, `core.repeat` nests and carries an `until:` condition, `core.try` nests TWICE — a body under `steps:` and a fallback under `handler:` — `core.map` derives its outputs from its own `entries` field rather than from its manifest, and `core.set_var` writes one of the Board's `vars` and is typed by that var's declaration rather than by a manifest field.
+   * Hatua treats most verbs as opaque, but interprets six structurally: `core.fork` creates branches and runs every one whose `when` holds, `core.for_each` nests and exposes `item`, `core.repeat` nests and carries an `until:` condition, `core.try` nests TWICE — a body under `steps:` and a fallback under `handler:` — `core.map` derives its outputs from its own `entries` field rather than from its manifest, and `core.set_var` writes one of the Board's `vars` and is typed by that var's declaration rather than by a manifest field.
    * The four nesting verbs drive reference scope and derived layout; `core.map` drives reference scope alone; `core.set_var` drives neither and is here because its `value` is a Slot no manifest can type.
    * `core.try` retries its whole body under the `attempts` and `backoff_ms` in its own `with:`, then falls back to its handler. Retrying a single handler call is a Host Component Step's own `policy:`, spent before any enclosing try sees the failure — see ADR-0038.
    * Two of them BIND a name for the children they own, and both bind it the same way: as an output of the container Step itself, read as `{{steps.<container id>.<k>}}`. A loop's `item` and a try's `error` therefore cost no namespace root and no bare token — ADR-0014 closed the roots precisely so a structural idea could not take a word away from users — and two nested containers cannot shadow each other, because two Steps cannot share an id on one Board.
@@ -167,11 +167,16 @@ export const step = z.strictObject({
     return policy.optional()
   },
   /**
-   * Fork children. Only meaningful on `core.fork`.
+   * Fork children. Only meaningful on `core.fork`, which runs EVERY branch whose `when` holds; a branch with no `when` always runs. There is no first-match-wins and no else: a fallback is an explicit `when` that negates the others. See ADR-0039.
    */
   get branches() {
     return z.array(branch).min(1).optional()
   },
+  /**
+   * Whether a fork's selected branches run at the same time. Absent means true; `false` runs them one after another in declaration order. Only meaningful on `core.fork`.
+   * A structural key beside `branches:` rather than a field under `with:`: `with:` belongs to the Component Manifest, and no manifest field is a boolean. Selection (`when`) and timing (`concurrent`) are separate settings. See ADR-0039.
+   */
+  concurrent: z.boolean().optional(),
   /**
    * Loop children, nested directly with no branch wrapper. On `core.for_each` and `core.repeat`, and a `core.try`'s protected body.
    */
@@ -219,7 +224,7 @@ export type Policy = z.infer<typeof policy>
 export const branch = z.strictObject({
   label: z.string(),
   /**
-   * Condition expression. Absent on the fallback branch of a condition fork — order matters there, first match wins, and the last branch may be unconditional.
+   * Condition expression. The branch runs when it holds, alongside every other branch whose condition holds. Absent, the branch always runs.
    */
   when: z.string().optional(),
   get steps() {

@@ -1,0 +1,15 @@
+# expect: SCHEMA_INVALID
+#
+# A plain `yes` is a boolean only by YAML 1.1 rules. The YAML 1.2 core schema
+# both SDKs read with makes it the string "yes", which `concurrent` refuses.
+id: wf
+name: W
+version: 1
+status: draft
+steps:
+  - id: split
+    use: core.fork
+    concurrent: yes
+    branches:
+      - { label: A, steps: [] }
+      - { label: B, steps: [] }

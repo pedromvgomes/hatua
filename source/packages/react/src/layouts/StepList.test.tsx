@@ -43,7 +43,7 @@ steps:
           - id: s3
             use: component.chat.post
             name: "Ping the channel"
-      - label: Otherwise
+      - label: Regardless
         steps: []
   - id: s4
     use: core.for_each
@@ -178,12 +178,11 @@ describe('StepList', () => {
   })
 
   it('names the Branches with the keyword the fork implies', async () => {
-    // Read from whether any Branch carries `when`, because the schema has no
-    // mode field: "absent on the fallback branch of a condition fork".
+    // `if` for a Branch with a `when`, `always` for one without.
     mount(host())
     await screen.findByText('Fetch mail')
     expect(screen.getByText('if')).toBeDefined()
-    expect(screen.getByText('else')).toBeDefined()
+    expect(screen.getByText('always')).toBeDefined()
     expect(screen.getByText('loop')).toBeDefined()
     expect(screen.getByText('{{ steps.s1.count > 10 }}')).toBeDefined()
   })
@@ -210,7 +209,7 @@ describe('StepList', () => {
     await screen.findByText('Fetch mail')
 
     expect(
-      screen.getByRole('button', { name: 'Add the first Step to the “Otherwise” branch' }),
+      screen.getByRole('button', { name: 'Add the first Step to the “Regardless” branch' }),
     ).toBeDefined()
     // ...and then it is a control rather than a label.
     expect(screen.queryByText('Drop a Step here')).toBeNull()

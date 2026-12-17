@@ -1,5 +1,5 @@
 # Every section exercised: multiple triggers, a null connection ref, an
-# expression var, a condition fork with a fallback branch, a mapping step, a
+# expression var, a fork whose branches run one after another, a mapping step, a
 # nested loop, and a `core.try` with both of its regions.
 #
 # The `when:` below reads `{{ steps.s2.count > 0 }}`, not `{{steps.s2.count}} > 0`. That is a
@@ -52,8 +52,7 @@ steps:
   - id: s3
     use: core.fork
     name: Fork on new mail
-    with:
-      mode: condition
+    concurrent: false
     branches:
       - label: Has new mail
         when: "{{ steps.s2.count > 0 }}"
@@ -76,7 +75,8 @@ steps:
             name: Send digest
             with:
               connection: mailbox
-      - label: Otherwise
+      - label: No new mail
+        when: "{{ steps.s2.count == 0 }}"
         steps: []
   - id: s8
     use: core.map

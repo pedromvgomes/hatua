@@ -33,7 +33,7 @@ export const DOC: WorkflowDefinition = {
       id: 's3',
       use: 'core.fork',
       name: 'Fork on new mail',
-      with: { mode: 'condition' },
+      concurrent: false,
       branches: [
         {
           label: 'Has new mail',
@@ -61,7 +61,11 @@ export const DOC: WorkflowDefinition = {
             },
           ],
         },
-        { label: 'Otherwise', steps: [{ id: 's7', use: 'core.end', name: 'End' }] },
+        {
+          label: 'No new mail',
+          when: '{{steps.s2.count}} == 0',
+          steps: [{ id: 's7', use: 'core.end', name: 'End' }],
+        },
       ],
     },
   ],
