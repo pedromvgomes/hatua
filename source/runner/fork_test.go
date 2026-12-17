@@ -568,3 +568,102 @@ func TestConcurrentBranchReachingAnEndFailsTheForkRatherThanPanicking(t *testing
 		t.Fatalf("next = %v, err = %v; want a *StepError at split", next, err)
 	}
 }
+
+func TestRunBranchBudgetBoundsHandlersAcrossForksNestedThroughBlocks(t *testing.T) {
+	// Every Handler blocks the goroutine it runs on, and the only goroutines
+	// that run Steps are the run's own walk and at most budget Branch
+	// goroutines, so at most budget+1 Handlers are in flight. The first wave
+	// reaches it: the root fork's first two Branches take the budget, the
+	// third runs on the root walk, and each walks down to a leaf on its own.
+	// Unbounded, every one of the 3*2*2 leaves would be in flight at once.
+	const budget, leaves = 2, 12
+	g := newGauge(budget + 1)
+	engine, _ := storeEngine(t, sendHandlers(func(context.Context, string) error { return g.run() }), nil, WithMaxRunBranches(budget))
+	def := loadDefinition(t, blockDefinition(`
+  - id: leaf
+    name: Leaf
+    steps:
+      - id: split
+        use: core.fork
+        branches:
+          - label: One
+            steps: [{ id: one, use: mail.send, with: { to: one } }]
+          - label: Two
+            steps: [{ id: two, use: mail.send, with: { to: two } }]
+  - id: mid
+    name: Mid
+    steps:
+      - id: split
+        use: core.fork
+        branches:
+          - label: One
+            steps: [{ id: one, use: block.leaf }]
+          - label: Two
+            steps: [{ id: two, use: block.leaf }]`, `
+  - id: split
+    use: core.fork
+    branches:
+      - label: One
+        steps: [{ id: one, use: block.mid }]
+      - label: Two
+        steps: [{ id: two, use: block.mid }]
+      - label: Three
+        steps: [{ id: three, use: block.mid }]`))
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if g.most != budget+1 || g.began != leaves {
+		t.Fatalf("at most %d in flight of %d started, want %d of %d", g.most, g.began, budget+1, leaves)
+	}
+}
+
+func TestNestedForkUnderASpentRunBudgetRunsItsBranchesOnItsWalk(t *testing.T) {
+	// The budget of 1 goes to the outer fork's first Branch, which holds it
+	// until a and b have met, so the second Branch and both inner forks find it
+	// spent. b arriving proves the second Branch's inner fork ran under the
+	// spent budget instead of waiting for it.
+	meet := newBarrier(2)
+	engine, _ := storeEngine(t, sendHandlers(func(_ context.Context, to string) error {
+		if to == "a" || to == "b" {
+			return meet.arrive()
+		}
+		return nil
+	}), nil, WithMaxRunBranches(1))
+	def := loadDefinition(t, twoVarDefinition(`
+  - id: outer
+    use: core.fork
+    branches:
+      - label: A
+        steps:
+          - id: inner_a
+            use: core.fork
+            branches:
+              - label: A1
+                steps:
+                  - { id: set_a1, use: core.set_var, with: { key: x, value: a1 } }
+                  - { id: a, use: mail.send, with: { to: a } }
+              - label: A2
+                steps: [{ id: set_a2, use: core.set_var, with: { key: y, value: a2 } }]
+      - label: B
+        steps:
+          - id: inner_b
+            use: core.fork
+            branches:
+              - label: B1
+                steps: [{ id: b, use: mail.send, with: { to: b } }]
+              - label: B2
+                steps: [{ id: set_b2, use: core.set_var, with: { key: y, value: b2 } }]`))
+
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := map[string]any{"x": "a1", "y": "b2"}; !reflect.DeepEqual(result.Vars, want) {
+		t.Fatalf("vars = %v, want %v: each fork merges in declaration order", result.Vars, want)
+	}
+	want := []string{"set_a1", "a", "set_a2", "inner_a", "b", "set_b2", "inner_b", "outer"}
+	if !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}

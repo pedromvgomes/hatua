@@ -27,7 +27,11 @@
 // goroutines of their own. At most WithMaxConcurrentBranches Branches of one
 // fork run at once (DefaultMaxConcurrentBranches, 8, unless it says otherwise);
 // the bound is per fork, so a nested fork never waits on a slot its parent's
-// Branch holds. Each Branch works on its own copy of the variables and the
+// Branch holds. The run as a whole keeps at most WithMaxRunBranches Branch
+// goroutines alive (DefaultMaxRunBranches, 64, unless it says otherwise),
+// however many forks it nests through Block calls; a Branch that finds that
+// budget spent waits for nothing and runs on the goroutine walking its fork,
+// after the Branches started before it. Each Branch works on its own copy of the variables and the
 // copies merge into the Board in declaration order, last write wins, once every
 // Branch has finished. The first Branch to fail fails the fork and cancels its
 // siblings, and a failed fork merges nothing. A Handler of a concurrent fork's

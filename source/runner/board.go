@@ -60,6 +60,11 @@ type boardRun struct {
 	// walk, and a Branch's own for the Steps of a fork's Branch. A Block call
 	// runs on its caller's.
 	walk *walk
+	// runBranches holds a token for every Branch goroutine the run has alive,
+	// shared by the boardRun of every Board the run reaches; its capacity is the
+	// Engine's maxRunBranches. It is nil on a boardRun built outside
+	// Engine.Run, whose every concurrent Branch gets a goroutine.
+	runBranches chan struct{}
 }
 
 // walk names one sequential walk of a run's definition, the handle the record
@@ -330,7 +335,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	}
 	b.persist.enterFrame(path, block.ID, params, inner.vars)
 
-	callee := &boardRun{engine: b.engine, def: b.def, board: block.ID, handlers: b.handlers, trace: b.trace, at: path, persist: b.persist, walk: b.walk}
+	callee := &boardRun{engine: b.engine, def: b.def, board: block.ID, handlers: b.handlers, trace: b.trace, at: path, persist: b.persist, walk: b.walk, runBranches: b.runBranches}
 	next, err := callee.steps(ctx, inner, block.Steps)
 	b.trace = callee.trace
 	if err != nil || next == flowEnd {
@@ -663,6 +668,15 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 // for a slot is never held up by a nested fork's Branches, and a nested fork's
 // never by an enclosing one's. Branches take slots in declaration order.
 //
+// The run as a whole keeps at most the Engine's maxRunBranches Branch
+// goroutines alive, however many forks it nests through Block calls. A Branch
+// that finds that budget spent does not wait for it: it runs on the goroutine
+// walking the fork, holding its slot, and the Branches after it start once it
+// returns. A nested fork under a spent budget therefore runs its Branches
+// itself, one after another, and always progresses. Waiting for the budget
+// instead would deadlock once every token is held by a Branch whose nested
+// fork waits for one.
+//
 // Each Branch runs on a walk of its own, in a Scope nested in scope, on its own
 // copy of base, the Board's variables as the fork started. It never reads a
 // sibling's writes.
@@ -718,6 +732,28 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 		}
 	}
 
+	// runBranch walks one Branch's steps on run, reporting its failure and
+	// recovering its panic for the fork to raise once every Branch has returned.
+	runBranch := func(run *boardRun, vars *variables, steps []hatua.Step) {
+		defer func() {
+			if r := recover(); r != nil {
+				mu.Lock()
+				defer mu.Unlock()
+				if !raised {
+					panicked, raised = r, true
+					stop()
+				}
+			}
+		}()
+		next, err := run.stepsAt(forkCtx, scope.branch(vars), steps, path)
+		if err == nil && next != flowNext {
+			err = b.fail(step, fmt.Errorf("runner: a branch of a concurrent %s ended the run or its block call", hatua.ForkVerb))
+		}
+		if err != nil {
+			report(err)
+		}
+	}
+
 	runs := make([]*boardRun, len(progress.Branches))
 	vars := make([]*variables, len(progress.Branches))
 	slots := make(chan struct{}, b.engine.maxConcurrentBranches)
@@ -740,27 +776,19 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 		branch.trace, branch.returned = nil, nil
 		runs[k] = &branch
 
+		// With the run's budget spent the Branch runs here, so the loop starts
+		// the next Branch only once it returns.
+		if !b.takeRunBranch() {
+			runBranch(runs[k], vars[k], step.Branches[i].Steps)
+			<-slots
+			continue
+		}
 		wg.Add(1)
 		go func(run *boardRun, vars *variables, steps []hatua.Step) {
 			defer wg.Done()
 			defer func() { <-slots }()
-			defer func() {
-				if r := recover(); r != nil {
-					mu.Lock()
-					defer mu.Unlock()
-					if !raised {
-						panicked, raised = r, true
-						stop()
-					}
-				}
-			}()
-			next, err := run.stepsAt(forkCtx, scope.branch(vars), steps, path)
-			if err == nil && next != flowNext {
-				err = b.fail(step, fmt.Errorf("runner: a branch of a concurrent %s ended the run or its block call", hatua.ForkVerb))
-			}
-			if err != nil {
-				report(err)
-			}
+			defer b.releaseRunBranch()
+			runBranch(run, vars, steps)
 		}(runs[k], vars[k], step.Branches[i].Steps)
 	}
 	wg.Wait()
@@ -782,6 +810,28 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 		}
 	}
 	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// takeRunBranch takes a token for one Branch goroutine from the run's budget,
+// and reports whether it did. It never waits: a spent budget reports false at
+// once. A boardRun with no budget always takes one.
+func (b *boardRun) takeRunBranch() bool {
+	if b.runBranches == nil {
+		return true
+	}
+	select {
+	case b.runBranches <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+// releaseRunBranch returns the token takeRunBranch took.
+func (b *boardRun) releaseRunBranch() {
+	if b.runBranches != nil {
+		<-b.runBranches
+	}
 }
 
 // acquire takes one of slots for a Branch about to start, and reports whether

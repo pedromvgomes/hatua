@@ -33,6 +33,11 @@ const DefaultRepeatCeiling = 1000
 // between hosts.
 const DefaultMaxConcurrentBranches = 8
 
+// DefaultMaxRunBranches is the most Branch goroutines one run keeps alive at
+// once, across every concurrent fork it reaches, unless WithMaxRunBranches
+// sets another.
+const DefaultMaxRunBranches = 64
+
 // DefaultSessionTTL is how long a run's Execution Session holds the run
 // without a renewal, unless WithSessionTTL sets another. The run renews it
 // about every third of that.
@@ -48,6 +53,9 @@ var (
 	// ErrMaxConcurrentBranches reports a concurrency bound below 1 given
 	// through WithMaxConcurrentBranches.
 	ErrMaxConcurrentBranches = errors.New("runner: max concurrent branches must be at least 1")
+	// ErrMaxRunBranches reports a run-wide Branch budget below 1 given through
+	// WithMaxRunBranches.
+	ErrMaxRunBranches = errors.New("runner: max run branches must be at least 1")
 	// ErrSessionTTL reports a session ttl of zero or less given through
 	// WithSessionTTL.
 	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
@@ -232,6 +240,18 @@ func WithMaxConcurrentBranches(n int) Option {
 	return func(e *Engine) { e.maxConcurrentBranches = n }
 }
 
+// WithMaxRunBranches sets how many Branch goroutines one run keeps alive at
+// once, across every concurrent fork it reaches however deeply nested;
+// DefaultMaxRunBranches when not given. It bounds what the per-fork bound
+// cannot: forks nested through Block calls multiply, one fork's Branches each
+// reaching another. Nothing waits for it. A Branch that finds the run's budget
+// spent runs on the goroutine walking its fork instead, after the Branches
+// started before it, so a nested fork always progresses and the bound cannot
+// deadlock. NewEngine refuses a budget below 1 with ErrMaxRunBranches.
+func WithMaxRunBranches(n int) Option {
+	return func(e *Engine) { e.maxRunBranches = n }
+}
+
 // WithStore makes every run persist its Run State and journal through store,
 // under an Execution Session it holds for the length of the run. Without it a
 // run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
@@ -296,6 +316,8 @@ type Engine struct {
 	repeatCeiling int
 	// maxConcurrentBranches is the most Branches of one fork that run at once.
 	maxConcurrentBranches int
+	// maxRunBranches is the most Branch goroutines one run keeps alive at once.
+	maxRunBranches int
 	// emit is the Host's recorder, as WithRecorder gave it, or nil.
 	emit func(hatua.Execution)
 	// clock is the wall clock a run's record and journal read.
@@ -319,9 +341,9 @@ type Engine struct {
 // It returns ErrNilRegistry when reg is nil, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
 // wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
-// bound below 1, one
-// wrapping ErrSessionTTL when WithSessionTTL is given a ttl of zero or less,
-// and an error when a Host function given through WithFunctions shares a name
+// bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
+// given a budget below 1, one wrapping ErrSessionTTL when WithSessionTTL is
+// given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
 // with a core function.
 func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
 	if reg == nil {
@@ -333,6 +355,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
 		repeatCeiling:         DefaultRepeatCeiling,
 		maxConcurrentBranches: DefaultMaxConcurrentBranches,
+		maxRunBranches:        DefaultMaxRunBranches,
 		sessionTTL:            DefaultSessionTTL,
 		sessionClock:          systemClock{},
 	}
@@ -356,6 +379,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.maxConcurrentBranches < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrMaxConcurrentBranches, e.maxConcurrentBranches)
+	}
+	if e.maxRunBranches < 1 {
+		return nil, fmt.Errorf("%w: %d", ErrMaxRunBranches, e.maxRunBranches)
 	}
 	if e.sessionTTL <= 0 {
 		return nil, fmt.Errorf("%w: %s", ErrSessionTTL, e.sessionTTL)
@@ -433,7 +459,9 @@ type RunInput struct {
 // idempotency key and a rising attempt number, up to its `attempts`, and
 // bounds each call by its `timeout_ms`. A `core.fork` runs every Branch whose
 // `when` holds and every Branch with none, each from the variables as the fork
-// started: at the same time, at most WithMaxConcurrentBranches at once, merging
+// started: at the same time, at most WithMaxConcurrentBranches at once and,
+// beyond the run's WithMaxRunBranches goroutines, on the goroutine walking the
+// fork, merging
 // what each wrote in declaration order once all have finished, and failing
 // with the first Branch to fail, which stops the others; or, with
 // `concurrent: false`, one after another in declaration order, merging what
@@ -590,7 +618,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // does.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
 	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
-	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist}
+	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)
 	// failure is what the record names the run's failure by: the error of the
 	// Step that stopped it, before the cancellation is unwrapped from it or a

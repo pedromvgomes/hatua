@@ -15,6 +15,20 @@ slots of its own, so nested forks cannot deadlock on each other. The default is 
 I/O, and a default that follows the machine makes the same run behave differently between hosts. A
 bound below 1 is refused by `NewEngine` with `ErrMaxConcurrentBranches`.
 
+**The run has a Branch budget that nothing waits for.** A per-fork bound does not bound the run:
+the validator refuses only cycles of Block calls, so Blocks b1..b10 each holding a concurrent fork
+of 8 Branches that call the next Block would start 8^10 goroutines and Handler calls at once.
+`WithMaxRunBranches` is how many Branch goroutines one run keeps alive at once, across every fork
+it reaches; the default is 64, `DefaultMaxRunBranches`, and a budget below 1 is refused by
+`NewEngine` with `ErrMaxRunBranches`. A Branch takes a token after its fork's slot, without
+waiting: when none is free it runs on the goroutine walking its fork, holding its slot, and that
+fork starts its next Branch once it returns. So a nested fork under a spent budget runs its
+Branches itself, one after another, and always progresses. The goroutines running Steps are the
+run's own walk and at most the budget's Branch goroutines, so at most budget + 1 Handlers of one
+run are in flight at once. A Branch run on the walking goroutine is one more Branch of its fork: it
+holds a slot, merges in declaration order and fails the fork as any Branch does, and a Branch after
+it that waits for a slot never starts once a sibling has failed.
+
 **The first outcome by time wins.** The first Branch to fail, or to panic, fails the fork and
 cancels its siblings with the fork's own cause; every later error, a sibling's cancellation
 included, is discarded.
@@ -73,8 +87,12 @@ sibling's commit can take between a write and the commit of its success. `Engine
 
 ## Considered Options
 
-- A pool of slots shared by every fork of a run: a Branch holding a slot while its nested fork waits
-  for one deadlocks as soon as the bound is reached.
+- A pool of slots shared by every fork of a run that a Branch waits for: a Branch holding a slot
+  while its nested fork waits for one deadlocks as soon as the bound is reached. The run's budget is
+  shared too but is never waited for, running a Branch beyond it on the goroutine walking its fork,
+  so it cannot deadlock.
+- A cap on how deeply concurrent forks nest through Block calls: it limits depth, not width, so a
+  shallow nesting of wide forks still multiplies, and it refuses definitions that run correctly.
 - `GOMAXPROCS` as the default bound: a Branch waits on I/O rather than the CPU, and the default would
   differ between hosts.
 - Merging in completion order: the result would depend on timing.
