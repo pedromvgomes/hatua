@@ -4,8 +4,20 @@
 description: a failing Branch fails a concurrent fork
 manifests:
   components:
-    - { kind: component, use: work.bad, name: Bad, fields: [], outputs: [{ k: done, label: Done, t: text }] }
-    - { kind: component, use: work.after, name: After, fields: [], outputs: [{ k: done, label: Done, t: text }] }
+    - {
+        kind: component,
+        use: work.bad,
+        name: Bad,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
+    - {
+        kind: component,
+        use: work.after,
+        name: After,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
 
 trigger: start
 payload: {}

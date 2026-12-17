@@ -5,10 +5,34 @@
 description: a concurrent fork runs every Branch whose condition holds
 manifests:
   components:
-    - { kind: component, use: mail.one, name: One, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
-    - { kind: component, use: mail.two, name: Two, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
-    - { kind: component, use: mail.three, name: Three, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
-    - { kind: component, use: mail.after, name: After, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
+    - {
+        kind: component,
+        use: mail.one,
+        name: One,
+        fields: [],
+        outputs: [{ k: sent, label: Sent, t: text }],
+      }
+    - {
+        kind: component,
+        use: mail.two,
+        name: Two,
+        fields: [],
+        outputs: [{ k: sent, label: Sent, t: text }],
+      }
+    - {
+        kind: component,
+        use: mail.three,
+        name: Three,
+        fields: [],
+        outputs: [{ k: sent, label: Sent, t: text }],
+      }
+    - {
+        kind: component,
+        use: mail.after,
+        name: After,
+        fields: [],
+        outputs: [{ k: sent, label: Sent, t: text }],
+      }
 
 trigger: start
 payload: { count: 5 }

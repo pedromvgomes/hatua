@@ -4,8 +4,20 @@
 description: concurrent sibling writes merge in declaration order and the last one wins
 manifests:
   components:
-    - { kind: component, use: work.a, name: A, fields: [], outputs: [{ k: done, label: Done, t: text }] }
-    - { kind: component, use: work.b, name: B, fields: [], outputs: [{ k: done, label: Done, t: text }] }
+    - {
+        kind: component,
+        use: work.a,
+        name: A,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
+    - {
+        kind: component,
+        use: work.b,
+        name: B,
+        fields: [],
+        outputs: [{ k: done, label: Done, t: text }],
+      }
 
 trigger: start
 payload: {}
