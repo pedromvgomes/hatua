@@ -33,6 +33,9 @@ slot, and a Branch that finds the run's budget spent runs on the goroutine walki
 its later siblings start. So a Branch must not wait on a sibling's progress (a Handler polling for
 an effect a sibling's Handler produces, or a rendezvous between siblings); one that does blocks
 until the run's context ends.
+A Branch run on the walking goroutine delays the Branches declared after it until it returns,
+even when a token frees up elsewhere in the run meanwhile, so a long one makes the fork take about
+the sum of its Branches' durations rather than the longest.
 
 **The first outcome by time wins.** The first Branch to fail, or to panic, fails the fork and
 cancels its siblings with the fork's own cause; every later error, a sibling's cancellation
