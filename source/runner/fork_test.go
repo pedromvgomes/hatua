@@ -17,7 +17,10 @@ import (
 
 // forkWait bounds every wait a fork test's Handlers make on one another, so a
 // Branch that never arrives fails the test instead of hanging it. No test
-// sleeps for it: each wait ends as soon as what it waits for happens.
+// sleeps for it: each wait ends as soon as what it waits for happens. The one
+// timed wait is gaugeSettle, because proving a bound holds means giving a
+// Branch the bound should keep out a chance to arrive, and nothing signals
+// that it never will.
 const forkWait = 5 * time.Second
 
 // await blocks until ch is closed, or fails with what it waited for once
@@ -147,23 +150,25 @@ func TestConcurrentForkRunsItsBranchesAtOnceAndJoinsWhenAllHaveEnded(t *testing.
 	}
 }
 
-// gaugeSettle is how long a gauge holds a Handler for the rest of its Branches
-// to start. It is the only way out of the hold when a bound keeps them from
-// starting, so it is short next to forkWait.
+// gaugeSettle is how long a gauge holds a full first wave of Handlers, so a
+// Branch beyond the bound that nothing keeps from starting arrives while they
+// are still in flight. It is short next to forkWait.
 const gaugeSettle = 100 * time.Millisecond
 
-// gauge counts the Handlers in flight. Each one it admits waits for all of
-// total to have started, or for gaugeSettle to pass, so that more than bound in
-// flight shows whenever nothing stops it.
+// gauge counts the Handlers in flight. Each one it admits waits for bound of
+// them to be in flight at once, then holds for gaugeSettle, so a fork that
+// does not limit its Branches shows more than bound in flight. Handlers after
+// the first wave find the bound already reached and only hold.
 type gauge struct {
 	mu                    sync.Mutex
-	total                 int
+	bound                 int
 	inFlight, most, began int
-	all                   chan struct{}
+	filled                bool
+	full                  chan struct{}
 }
 
-func newGauge(total int) *gauge {
-	return &gauge{total: total, all: make(chan struct{})}
+func newGauge(bound int) *gauge {
+	return &gauge{bound: bound, full: make(chan struct{})}
 }
 
 func (g *gauge) run() error {
@@ -171,25 +176,27 @@ func (g *gauge) run() error {
 	g.inFlight++
 	g.began++
 	g.most = max(g.most, g.inFlight)
-	if g.began == g.total {
-		close(g.all)
+	if g.inFlight == g.bound && !g.filled {
+		g.filled = true
+		close(g.full)
 	}
 	g.mu.Unlock()
+	defer func() {
+		g.mu.Lock()
+		g.inFlight--
+		g.mu.Unlock()
+	}()
 
-	select {
-	case <-g.all:
-	case <-time.After(gaugeSettle):
+	if err := await(g.full, fmt.Sprintf("%d Branches in flight", g.bound)); err != nil {
+		return err
 	}
-
-	g.mu.Lock()
-	g.inFlight--
-	g.mu.Unlock()
+	time.Sleep(gaugeSettle)
 	return nil
 }
 
 func TestConcurrentForkRunsNoMoreBranchesAtOnceThanItsBound(t *testing.T) {
 	const bound, total = 2, 5
-	g := newGauge(total)
+	g := newGauge(bound)
 	engine, _ := storeEngine(t, sendHandlers(func(context.Context, string) error { return g.run() }), nil, WithMaxConcurrentBranches(bound))
 	var branches strings.Builder
 	for i := range total {
