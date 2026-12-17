@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -308,8 +309,8 @@ func (p Path) within(root Path) bool {
 // entered nowhere: it was interrupted, not failed.
 //
 // Variables are not tracked as they are written: every commit reads the live
-// variables of the root Board, of each Block call in progress and of the
-// Branch each fork in progress is running. A failed
+// variables of the root Board, of each Block call in progress and of each
+// Branch a fork in progress is running. A failed
 // `core.try` attempt's writes therefore stay in the variables of an
 // uninterrupted run, and a resume reads them as the last commit left them.
 //
@@ -325,10 +326,23 @@ func (p Path) within(root Path) bool {
 // what lies beneath a Path visits only that Path's descendants, never the
 // entries of the rest of the run.
 //
-// The walk is sequential, so one goroutine uses a persister; only lose, and
-// ownsLoss reading what never changes, are also called from the Session's
-// keepalive and from a Handler's Checkpoint calls.
+// What is particular to one walk — the `core.try` bodies it is running, and
+// the variables of the Branch it runs — is kept by its *walk, so what one
+// Branch enters and leaves never changes how a sibling's entries are pruned.
+//
+// The walk of each Branch may call a persister from a goroutine of its own,
+// so every method guards the persister with mu. mu is held across each
+// Session.Commit too: a Commit reads the Run State nothing else changes while
+// it runs, and commits racing from several walks reach the Session one at a
+// time, each expecting the Version the one before it stored. Without that, two
+// commits expect one Version and the second fails as a lost Session. lose,
+// and ownsLoss, ownsStop, runOwner and handlerContext, reading only what is
+// fixed before the walk starts, take no lock: the Session's keepalive and a
+// Handler's Checkpoint calls also call lose.
 type persister struct {
+	// mu guards every field below it.
+	mu sync.Mutex
+
 	runID     string
 	clock     func() time.Time
 	session   Session
@@ -352,18 +366,20 @@ type persister struct {
 	// call's in progress, by the call's Path; every commit reads them.
 	rootVars  *variables
 	frameVars map[Path]*variables
-	// forkVars is the live variables of the Branch each fork in progress is
-	// running, by the fork's Path; every commit reads them too.
-	forkVars map[Path]*variables
+	// forkVars is the live variables of each Branch a fork in progress is
+	// running, by the fork's Path and the Branch's walk; every commit reads
+	// them too.
+	forkVars map[Path]map[*walk]*variables
 	// snapped is the number of writes each live variables had taken when its
 	// snapshot now in the Run State was made. A commit copies only the
 	// variables written since, so the frames of Block calls the walk is not
 	// inside cost nothing per commit.
 	snapped map[*variables]uint64
-	// bodies is the Path of each `core.try` whose body is running, outermost
-	// first. Only a try's retry runs a Path again, so the attempt numbers
-	// beneath one stay until its body is done with.
-	bodies []Path
+	// bodies is the Path of each `core.try` whose body a walk is running,
+	// outermost first, by walk; a walk running none has no entry. Only a
+	// try's retry runs a Path again, so the attempt numbers beneath one stay
+	// until its body is done with.
+	bodies map[*walk][]Path
 	// children indexes every Path the Run State holds an entry at, or holds
 	// one beneath, under its parent Path, the root Board's Steps under "".
 	// prune walks it from the Path it prunes, so its work is the size of what
@@ -397,7 +413,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
 		frameVars: map[Path]*variables{},
-		forkVars:  map[Path]*variables{},
+		forkVars:  map[Path]map[*walk]*variables{},
 		children:  map[Path]map[Path]struct{}{},
 	}
 }
@@ -419,7 +435,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
 		frameVars: map[Path]*variables{},
-		forkVars:  map[Path]*variables{},
+		forkVars:  map[Path]map[*walk]*variables{},
 		children:  map[Path]map[Path]struct{}{},
 	}
 	for path := range state.Outputs {
@@ -450,6 +466,8 @@ func (p *persister) committedOutput(path Path) (map[string]any, bool) {
 	if p == nil {
 		return nil, false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	output, ok := p.state.Outputs[path]
 	return output, ok
 }
@@ -461,6 +479,8 @@ func (p *persister) forkAt(path Path) (ForkState, bool) {
 	if p == nil {
 		return ForkState{}, false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	fork, ok := p.state.Forks[path]
 	return fork, ok
 }
@@ -472,6 +492,8 @@ func (p *persister) loopAt(path Path) (LoopState, bool) {
 	if p == nil {
 		return LoopState{}, false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	loop, ok := p.state.Loops[path]
 	return loop, ok
 }
@@ -482,6 +504,8 @@ func (p *persister) tryAt(path Path) (TryState, bool) {
 	if p == nil {
 		return TryState{}, false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	try, ok := p.state.Tries[path]
 	return try, ok
 }
@@ -493,6 +517,8 @@ func (p *persister) frameAt(path Path) (Frame, bool) {
 	if p == nil {
 		return Frame{}, false
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	frame, ok := p.state.Frames[path]
 	return frame, ok
 }
@@ -506,6 +532,13 @@ func (p *persister) frameAt(path Path) (Frame, bool) {
 // cancelled run stops, and a Commit that has not returned by the bound fails
 // as any refused Commit does.
 func (p *persister) write(ctx context.Context) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.writeLocked(ctx)
+}
+
+// writeLocked is write for a caller holding mu.
+func (p *persister) writeLocked(ctx context.Context) error {
 	if p.session == nil {
 		p.pending = nil
 		return nil
@@ -538,7 +571,14 @@ func (p *persister) commit(ctx context.Context) error {
 	if p == nil {
 		return nil
 	}
-	if err := p.write(ctx); err != nil {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.commitLocked(ctx)
+}
+
+// commitLocked is commit for a caller holding mu.
+func (p *persister) commitLocked(ctx context.Context) error {
+	if err := p.writeLocked(ctx); err != nil {
 		return p.lose(err)
 	}
 	return nil
@@ -593,12 +633,14 @@ func (p *persister) refreshVars() {
 			p.state.Frames[path] = frame
 		}
 	}
-	for path, live := range p.forkVars {
-		if vars, changed := p.snapshotIfWritten(live); changed {
-			fork := p.state.Forks[path]
-			fork.Vars = vars
-			fork.Wrote = live.wroteKeys()
-			p.state.Forks[path] = fork
+	for path, branches := range p.forkVars {
+		for _, live := range branches {
+			if vars, changed := p.snapshotIfWritten(live); changed {
+				fork := p.state.Forks[path]
+				fork.Vars = vars
+				fork.Wrote = live.wroteKeys()
+				p.state.Forks[path] = fork
+			}
 		}
 	}
 }
@@ -623,10 +665,12 @@ func (p *persister) dropFrameVars(path Path) {
 	delete(p.frameVars, path)
 }
 
-// dropForkVars forgets the live variables of the Branch the fork at path is
+// dropForkVars forgets the live variables of every Branch the fork at path is
 // running.
 func (p *persister) dropForkVars(path Path) {
-	delete(p.snapped, p.forkVars[path])
+	for _, live := range p.forkVars[path] {
+		delete(p.snapped, live)
+	}
 	delete(p.forkVars, path)
 }
 
@@ -635,6 +679,8 @@ func (p *persister) start(path Path) {
 	if p == nil || p.session == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.started[path] = p.clock()
 }
 
@@ -642,11 +688,14 @@ func (p *persister) start(path Path) {
 // under `steps.<id>`, in the Run State and the journal, for the next commit.
 // A Step that holds others — a container or a Block call — has finished with
 // them, so everything beneath it is dropped: its own output is what a re-walk
-// replays, and nothing its children recorded is readable after it.
-func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any) {
+// replays, and nothing its children recorded is readable after it. w is the
+// walk step ran on.
+func (p *persister) succeeded(w *walk, step hatua.Step, path Path, output map[string]any) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.session != nil {
 		output = copyMap(normalizeMap(output))
 		if p.state.Outputs == nil {
@@ -656,7 +705,7 @@ func (p *persister) succeeded(step hatua.Step, path Path, output map[string]any)
 		p.track(path)
 	}
 	if holdsSteps(step) {
-		p.prune(path, true)
+		p.prune(w, path, true)
 		delete(p.state.Forks, path)
 		delete(p.state.Loops, path)
 		delete(p.state.Tries, path)
@@ -677,6 +726,8 @@ func (p *persister) ended(step hatua.Step, path Path, err error) {
 	if p == nil || p.session == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if err != nil && !p.interrupted(err) {
 		p.pending = append(p.pending, p.entry(step, path, hatua.StepFailed, nil))
 	}
@@ -718,12 +769,14 @@ func (p *persister) beginAttempt(ctx context.Context, path Path) (int, error) {
 	if p == nil {
 		return 1, nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Attempts == nil {
 		p.state.Attempts = map[Path]int{}
 	}
 	p.state.Attempts[path]++
 	p.track(path)
-	return p.state.Attempts[path], p.commit(ctx)
+	return p.state.Attempts[path], p.commitLocked(ctx)
 }
 
 // abandonAttempt uncounts the attempt beginAttempt last counted at path, for
@@ -734,6 +787,8 @@ func (p *persister) abandonAttempt(path Path) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Attempts[path]--; p.state.Attempts[path] <= 0 {
 		delete(p.state.Attempts, path)
 	}
@@ -765,6 +820,8 @@ func (p *persister) forked(path Path, branches []int, base map[string]any) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Forks == nil {
 		p.state.Forks = map[Path]ForkState{}
 	}
@@ -776,14 +833,22 @@ func (p *persister) forked(path Path, branches []int, base map[string]any) {
 	p.track(path)
 }
 
-// enterBranch notes that the fork at path is running a Branch whose variables
-// are vars, which every commit until the Branch finishes reads into the fork's
-// Vars.
-func (p *persister) enterBranch(path Path, vars *variables) {
+// enterBranch notes that the fork at w's fork Path is running a Branch, on w,
+// whose variables are vars, which every commit until the Branch finishes reads
+// into the fork's Vars.
+func (p *persister) enterBranch(w *walk, vars *variables) {
 	if p == nil {
 		return
 	}
-	p.forkVars[path] = vars
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.forkVars == nil {
+		p.forkVars = map[Path]map[*walk]*variables{}
+	}
+	if p.forkVars[w.fork] == nil {
+		p.forkVars[w.fork] = map[*walk]*variables{}
+	}
+	p.forkVars[w.fork][w] = vars
 	// The fork holds no snapshot of vars yet, whatever vars has taken.
 	delete(p.snapped, vars)
 }
@@ -792,17 +857,19 @@ func (p *persister) enterBranch(path Path, vars *variables) {
 // selected, the last of them merged into the Board's variables, dropping
 // everything that Branch entered beneath the fork. The Board's variables and
 // the count are committed together, so a resume neither runs that Branch again
-// nor loses what it wrote.
-func (p *persister) branched(ctx context.Context, path Path, next int) error {
+// nor loses what it wrote. w is the walk the fork runs on.
+func (p *persister) branched(ctx context.Context, w *walk, path Path, next int) error {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.dropForkVars(path)
 	fork := p.state.Forks[path]
 	fork.Next, fork.Vars, fork.Wrote = next, nil, nil
 	p.state.Forks[path] = fork
-	p.prune(path, true)
-	return p.commit(ctx)
+	p.prune(w, path, true)
+	return p.commitLocked(ctx)
 }
 
 // enterLoop enters the `core.for_each` at path with the list it resolved,
@@ -813,6 +880,8 @@ func (p *persister) enterLoop(path Path, items []any) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
@@ -826,11 +895,13 @@ func (p *persister) enterLoop(path Path, items []any) {
 
 // passed commits that the loop at path has completed n passes, dropping
 // everything its last pass's body entered: a later pass reads nothing an
-// earlier one recorded.
-func (p *persister) passed(ctx context.Context, path Path, n int) error {
+// earlier one recorded. w is the walk the loop runs on.
+func (p *persister) passed(ctx context.Context, w *walk, path Path, n int) error {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
@@ -838,63 +909,84 @@ func (p *persister) passed(ctx context.Context, path Path, n int) error {
 	loop.Next = n
 	p.state.Loops[path] = loop
 	p.track(path)
-	p.prune(path.pass(n-1), true)
-	return p.commit(ctx)
+	p.prune(w, path.pass(n-1), true)
+	return p.commitLocked(ctx)
 }
 
 // untilHeld commits that the `core.repeat` at path has run n passes and its
 // `until` held after the last, dropping everything that pass's body entered.
 // It commits before the repeat's own completion, so a run that stops between
 // the two resumes into a repeat that completes without evaluating `until`
-// again.
-func (p *persister) untilHeld(ctx context.Context, path Path, n int) error {
+// again. w is the walk the repeat runs on.
+func (p *persister) untilHeld(ctx context.Context, w *walk, path Path, n int) error {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
 	p.state.Loops[path] = LoopState{Next: n, Done: true}
 	p.track(path)
-	p.prune(path.pass(n-1), true)
-	return p.commit(ctx)
+	p.prune(w, path.pass(n-1), true)
+	return p.commitLocked(ctx)
 }
 
-// enterBody notes that the body of the `core.try` at path is running.
-func (p *persister) enterBody(path Path) {
+// enterBody notes that w is running the body of the `core.try` at path.
+func (p *persister) enterBody(w *walk, path Path) {
 	if p == nil {
 		return
 	}
-	p.bodies = append(p.bodies, path)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.bodies == nil {
+		p.bodies = map[*walk][]Path{}
+	}
+	p.bodies[w] = append(p.bodies[w], path)
 }
 
-// leaveBody notes that the body of the `core.try` at path is done with. It
-// does nothing when that body is not the innermost one running, so a try
+// leaveBody notes that w is done with the body of the `core.try` at path. It
+// does nothing when that body is not the innermost one w is running, so a try
 // leaves its body once whichever way it ends.
-func (p *persister) leaveBody(path Path) {
-	if p == nil || len(p.bodies) == 0 || p.bodies[len(p.bodies)-1] != path {
-		return
-	}
-	p.bodies = p.bodies[:len(p.bodies)-1]
-}
-
-// retry drops everything the failed attempt of the try at path entered beneath
-// it, so a re-walk during the next attempt runs its body afresh. The attempt
-// numbers stay: they count across retries.
-func (p *persister) retry(path Path) {
+func (p *persister) leaveBody(w *walk, path Path) {
 	if p == nil {
 		return
 	}
-	p.prune(path, false)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	bodies := p.bodies[w]
+	if len(bodies) == 0 || bodies[len(bodies)-1] != path {
+		return
+	}
+	if len(bodies) == 1 {
+		delete(p.bodies, w)
+		return
+	}
+	p.bodies[w] = bodies[:len(bodies)-1]
 }
 
-// handling enters that the try at path is running its handler, which reads
-// failure as `steps.<id>.error`, and drops what its body entered.
-func (p *persister) handling(path Path, failure map[string]any) {
+// retry drops everything the failed attempt of the try at path, on w, entered
+// beneath it, so a re-walk during the next attempt runs its body afresh. The
+// attempt numbers stay: they count across retries.
+func (p *persister) retry(w *walk, path Path) {
 	if p == nil {
 		return
 	}
-	p.prune(path, true)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(w, path, false)
+}
+
+// handling enters that the try at path, on w, is running its handler, which
+// reads failure as `steps.<id>.error`, and drops what its body entered.
+func (p *persister) handling(w *walk, path Path, failure map[string]any) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.prune(w, path, true)
 	if p.state.Tries == nil {
 		p.state.Tries = map[Path]TryState{}
 	}
@@ -909,6 +1001,8 @@ func (p *persister) enterFrame(path Path, block string, params map[string]any, v
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if p.state.Frames == nil {
 		p.state.Frames = map[Path]Frame{}
 	}
@@ -929,6 +1023,8 @@ func (p *persister) outcome(entries map[string]any) {
 	if p == nil {
 		return
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	p.state.Outcome = nil
 	if len(entries) > 0 {
 		p.state.Outcome = copyMap(normalizeMap(entries))
@@ -941,6 +1037,8 @@ func (p *persister) endedWith() map[string]any {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return copyMap(p.state.Outcome)
 }
 
@@ -951,20 +1049,23 @@ func (p *persister) finish(ctx context.Context, status Status) error {
 	if p == nil {
 		return nil
 	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	if status == StatusSucceeded {
 		p.state.Status = StatusSucceeded
 	}
-	return p.commit(ctx)
+	return p.commitLocked(ctx)
 }
 
-// prune drops what the Run State holds beneath root. It drops the attempt
-// numbers there too when attempts is set, unless root is inside a try body
-// still running, whose retry would run those Paths again.
+// prune drops what the Run State holds beneath root, which w reached. It
+// drops the attempt numbers there too when attempts is set, unless root is
+// inside a try body w is still running, whose retry would run those Paths
+// again.
 //
 // It visits root's descendants in the index and nothing else, so its work
 // does not grow with what the run holds elsewhere.
-func (p *persister) prune(root Path, attempts bool) {
-	attempts = attempts && !p.inBody(root)
+func (p *persister) prune(w *walk, root Path, attempts bool) {
+	attempts = attempts && !p.inBody(w, root)
 	for child := range p.children[root] {
 		if !p.dropBeneath(child, attempts) {
 			delete(p.children[root], child)
@@ -1022,12 +1123,18 @@ func (p *persister) track(path Path) {
 	}
 }
 
-// inBody reports whether path is the body of a running try, or inside one.
-func (p *persister) inBody(path Path) bool {
-	for _, body := range p.bodies {
-		if path == body || path.within(body) {
-			return true
+// inBody reports whether path is the body of a try w is running, or inside
+// one. A walk is inside every body the walk it branched from is running.
+func (p *persister) inBody(w *walk, path Path) bool {
+	for {
+		for _, body := range p.bodies[w] {
+			if path == body || path.within(body) {
+				return true
+			}
 		}
+		if w == nil {
+			return false
+		}
+		w = w.from
 	}
-	return false
 }

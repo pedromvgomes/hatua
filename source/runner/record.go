@@ -4,6 +4,7 @@ import (
 	"errors"
 	"maps"
 	"reflect"
+	"sync"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -11,14 +12,17 @@ import (
 )
 
 // WithRecorder hands the Host the Workflow Execution of every run as it is
-// built. emit is called synchronously, on the goroutine running Engine.Run,
-// with an independent deep copy of the record each time it changes: when the
-// run starts, when each Step starts, completes or fails, when each pass of a
-// loop starts and ends, and when the run ends. Nothing the run does afterwards
-// changes a copy it has handed out, so emit may keep it.
+// built. emit is called synchronously with an independent deep copy of the
+// record each time it changes: when the run starts, when each Step starts,
+// completes or fails, when each pass of a loop starts and ends, and when the
+// run ends. Nothing the run does afterwards changes a copy it has handed out,
+// so emit may keep it.
 //
-// An Engine running several runs at once calls emit from each of them, so an
-// emit that shares state across runs guards it itself.
+// A run calls emit one call at a time, each copy after the one before it, but
+// not always from the goroutine running Engine.Run: the record changes on
+// whichever goroutine walks the Step that changed it. An Engine running
+// several runs at once calls emit from each of them concurrently, so an emit
+// that shares state across runs guards it itself.
 func WithRecorder(emit func(hatua.Execution)) Option {
 	return func(e *Engine) { e.emit = emit }
 }
@@ -58,9 +62,20 @@ const stampLayout = "2006-01-02T15:04:05.000Z07:00"
 // holding it stops — a fork's untaken Branch, a try's handler that did not
 // run, everything after a failure or a `core.end` — is `skipped`.
 //
+// Each walk enters a Step's account in the list it stands in: the run's root
+// list, or the list of the innermost loop pass it is inside. A walk that
+// branched from another stands, until it begins a pass of its own, in the list
+// the walk it branched from stands in, which is where a fork's Branches are
+// listed.
+//
+// Every method may be called from any walk's goroutine. mu guards the whole
+// record, and is held while emit runs, so the copies emit receives are handed
+// out one at a time and in the order the record changed.
+//
 // A nil *record records nothing: the Steps of a Block run on a boardRun
 // without one.
 type record struct {
+	mu    sync.Mutex
 	clock func() time.Time
 	emit  func(hatua.Execution)
 	// byUse is the manifest each verb's fields are typed by, read for the
@@ -85,11 +100,10 @@ type record struct {
 	// owner is the run's own identity, which tells its `core.fail`s and
 	// `core.stop`s from another run's.
 	owner *runOwner
-	// frames is the list each Step the run reaches is found in: the root
-	// list first, then the steps of each loop pass the run is inside.
-	frames []*frame
-	// passes is the loop pass each frame after the root one belongs to.
-	passes []*iterationEntry
+	// passes is each loop pass a walk is inside, outermost first, by walk:
+	// the innermost one's steps are the list that walk's Steps are found in.
+	// A walk inside no pass of its own has no entry.
+	passes map[*walk][]*iterationEntry
 }
 
 // frame is one flat list of Step entries: the run's `steps`, or one loop
@@ -140,7 +154,6 @@ func newRecord(e *Engine, def hatua.Definition, in RunInput, lost func(error) bo
 		owner:    owner,
 	}
 	r.started = r.clock()
-	r.frames = []*frame{r.root}
 	r.changed()
 	return r
 }
@@ -185,18 +198,33 @@ func flatChildren(step hatua.Step) []hatua.Step {
 	return nil
 }
 
-// entry is step's account in the list the run is in, or nil when there is
-// none.
-func (r *record) entry(step hatua.Step) *stepEntry {
-	if r == nil {
-		return nil
+// list is the list w stands in: the steps of the innermost loop pass it, or
+// the walk it branched from, is inside, or the root list.
+func (r *record) list(w *walk) *frame {
+	for {
+		if passes := r.passes[w]; len(passes) > 0 {
+			return passes[len(passes)-1].steps
+		}
+		if w == nil {
+			return r.root
+		}
+		w = w.from
 	}
-	return r.frames[len(r.frames)-1].byID[step.ID]
 }
 
-// start marks step running.
-func (r *record) start(step hatua.Step) {
-	entry := r.entry(step)
+// entry is step's account in the list w stands in, or nil when there is none.
+func (r *record) entry(w *walk, step hatua.Step) *stepEntry {
+	return r.list(w).byID[step.ID]
+}
+
+// start marks step, walked by w, running.
+func (r *record) start(w *walk, step hatua.Step) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
 	if entry == nil {
 		return
 	}
@@ -207,22 +235,32 @@ func (r *record) start(step hatua.Step) {
 // finish marks step succeeded, or failed with err, and skips each of its
 // flat children still pending: a Branch the fork did not take, a handler the
 // try did not run, and whatever a failure or a `core.end` left unstarted.
-func (r *record) finish(step hatua.Step, err error) {
-	entry := r.entry(step)
+func (r *record) finish(w *walk, step hatua.Step, err error) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
 	if entry == nil {
 		return
 	}
 	entry.durationMS = since(entry.started, r.clock())
 	entry.status, entry.err = outcome(err, r.lost(err), r.owner)
-	r.skip(flatChildren(step))
+	r.skip(w, flatChildren(step))
 	r.changed()
 }
 
 // cancelBefore marks step, which a cancelled run stopped before starting,
 // failed with err: it is the Step the run stopped at, and the record has no
 // other place to say why.
-func (r *record) cancelBefore(step hatua.Step, err error) {
-	entry := r.entry(step)
+func (r *record) cancelBefore(w *walk, step hatua.Step, err error) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
 	if entry == nil {
 		return
 	}
@@ -234,8 +272,13 @@ func (r *record) cancelBefore(step hatua.Step, err error) {
 // field step's manifest declares `kind: secret` replaced by
 // SecretPlaceholder. resolved itself is left as it is: it is what the Handler
 // receives.
-func (r *record) input(step hatua.Step, resolved map[string]any) {
-	if entry := r.entry(step); entry != nil {
+func (r *record) input(w *walk, step hatua.Step, resolved map[string]any) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.entry(w, step); entry != nil {
 		entry.input = copyValue(expressions.Normalize(masked(resolved, r.byUse[step.Use])))
 	}
 }
@@ -263,8 +306,13 @@ func masked(resolved map[string]any, manifest hatua.Manifest) map[string]any {
 }
 
 // output records what step recorded under `steps.<id>`.
-func (r *record) output(step hatua.Step, output map[string]any) {
-	if entry := r.entry(step); entry != nil && output != nil {
+func (r *record) output(w *walk, step hatua.Step, output map[string]any) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if entry := r.entry(w, step); entry != nil && output != nil {
 		entry.output = copyValue(expressions.Normalize(output))
 	}
 }
@@ -272,50 +320,65 @@ func (r *record) output(step hatua.Step, output map[string]any) {
 // attempt returns a try's body, and the flat children of everything in it, to
 // pending, so the record holds only the attempt that runs last. Before the first
 // attempt every entry is already pending, so the call changes nothing.
-func (r *record) attempt(step hatua.Step) {
+func (r *record) attempt(w *walk, step hatua.Step) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	for _, child := range flatList(step.Steps) {
-		if entry := r.entry(child); entry != nil {
+		if entry := r.entry(w, child); entry != nil {
 			*entry = stepEntry{id: entry.id, status: hatua.StepPending}
 		}
 	}
 }
 
-// skip marks each of steps still pending skipped.
-func (r *record) skip(steps []hatua.Step) {
+// skip marks each of steps, in the list w stands in, still pending skipped.
+func (r *record) skip(w *walk, steps []hatua.Step) {
 	for _, step := range steps {
-		if entry := r.entry(step); entry != nil && entry.status == hatua.StepPending {
+		if entry := r.entry(w, step); entry != nil && entry.status == hatua.StepPending {
 			entry.status = hatua.StepSkipped
 		}
 	}
 }
 
-// beginPass starts pass index of loop, with every Step of its body pending,
-// and makes its list the one the run is in until endPass.
-func (r *record) beginPass(loop hatua.Step, index int) {
+// beginPass starts pass index of loop, walked by w, with every Step of its
+// body pending, and makes its list the one w stands in until endPass.
+func (r *record) beginPass(w *walk, loop hatua.Step, index int) {
 	if r == nil {
 		return
 	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	pass := &iterationEntry{index: index, status: hatua.StepRunning, started: r.clock(), steps: newFrame(loop.Steps)}
-	if entry := r.entry(loop); entry != nil {
+	if entry := r.entry(w, loop); entry != nil {
 		entry.iterations = append(entry.iterations, pass)
 	}
-	r.frames = append(r.frames, pass.steps)
-	r.passes = append(r.passes, pass)
+	if r.passes == nil {
+		r.passes = map[*walk][]*iterationEntry{}
+	}
+	r.passes[w] = append(r.passes[w], pass)
 	r.changed()
 }
 
-// endPass ends the pass beginPass started: succeeded, or failed with err, and
-// every Step of it still pending skipped.
-func (r *record) endPass(err error) {
-	if r == nil || len(r.passes) == 0 {
+// endPass ends the pass beginPass last started on w: succeeded, or failed
+// with err, and every Step of it still pending skipped.
+func (r *record) endPass(w *walk, err error) {
+	if r == nil {
 		return
 	}
-	pass := r.passes[len(r.passes)-1]
-	r.passes = r.passes[:len(r.passes)-1]
-	r.frames = r.frames[:len(r.frames)-1]
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	passes := r.passes[w]
+	if len(passes) == 0 {
+		return
+	}
+	pass := passes[len(passes)-1]
+	if len(passes) == 1 {
+		delete(r.passes, w)
+	} else {
+		r.passes[w] = passes[:len(passes)-1]
+	}
 	pass.durationMS = since(pass.started, r.clock())
 	pass.status, pass.err = outcome(err, r.lost(err), r.owner)
 	pass.steps.skipPending()
@@ -328,6 +391,8 @@ func (r *record) endPass(err error) {
 // Step, so the run's `error` is the one its failing Step carries and is
 // redacted alike.
 func (r *record) end(status Status, ended map[string]any, failure error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	r.finished = r.clock()
 	r.outcome = copyMap(ended)
 	r.status = hatua.RunFailed
@@ -353,15 +418,23 @@ func (f *frame) skipPending() {
 	}
 }
 
-// changed hands the Host a copy of the record, when it asked for one.
+// changed hands the Host a copy of the record, when it asked for one. Its
+// caller holds mu, so emit runs one call at a time.
 func (r *record) changed() {
 	if r.emit != nil {
-		r.emit(r.execution())
+		r.emit(r.executionLocked())
 	}
 }
 
 // execution is the record as a Workflow Execution, sharing nothing with it.
 func (r *record) execution() hatua.Execution {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.executionLocked()
+}
+
+// executionLocked is execution for a caller holding mu.
+func (r *record) executionLocked() hatua.Execution {
 	x := hatua.Execution{
 		RunID:     r.runID,
 		Status:    r.status,

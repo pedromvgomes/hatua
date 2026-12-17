@@ -55,6 +55,34 @@ type boardRun struct {
 	// every Board the run reaches. It is nil on a boardRun built outside
 	// Engine.Run, which persists nothing.
 	persist *persister
+	// walk is the walk this boardRun's Steps run on: nil for the run's root
+	// walk, and a Branch's own for the Steps of a fork's Branch. A Block call
+	// runs on its caller's.
+	walk *walk
+}
+
+// walk names one sequential walk of a run's definition, the handle the record
+// and the persister key what is particular to it by: the position the record
+// enters a Step's account at, the `core.try` bodies it is running, and the
+// variables of the Branch it runs. The run's root walk is the nil *walk, and
+// each Branch a fork runs walks on one of its own, so a loop, a try or a Block
+// call inside one Branch never moves where a sibling's Steps are recorded or
+// how their attempt numbers are pruned.
+//
+// A walk starts where the walk it branched from stands: inside the loop passes
+// and try bodies that walk is inside, which do not change until the fork
+// joins.
+type walk struct {
+	// from is the walk the fork that runs this Branch is on, nil when that is
+	// the root walk.
+	from *walk
+	// fork is the Path of the fork whose Branch this walk runs.
+	fork Path
+}
+
+// branch is the walk a Branch of the fork at path runs on, started from w.
+func (w *walk) branch(path Path) *walk {
+	return &walk{from: w, fork: path}
 }
 
 // steps runs list in order against scope. It stops at the first Step that
@@ -77,7 +105,7 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 		if ctx.Err() != nil {
 			at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
 			err := newCancelError(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
-			b.record.cancelBefore(step, err)
+			b.record.cancelBefore(b.walk, step, err)
 			return flowNext, err
 		}
 		next, err := b.step(ctx, scope, step, parent.child(b.board, step.ID))
@@ -110,11 +138,11 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
-	b.record.start(step)
+	b.record.start(b.walk, step)
 	b.persist.start(path)
 	next, err := b.execute(ctx, scope, step, path)
 	b.persist.ended(step, path, err)
-	b.record.finish(step, err)
+	b.record.finish(b.walk, step, err)
 	return next, err
 }
 
@@ -167,7 +195,7 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 // a commit that fails fails step with the run's own loss it ended the run
 // with.
 func (b *boardRun) complete(ctx context.Context, step hatua.Step, path Path, output map[string]any) error {
-	b.persist.succeeded(step, path, output)
+	b.persist.succeeded(b.walk, step, path, output)
 	if err := b.persist.commit(ctx); err != nil {
 		return b.fail(step, err)
 	}
@@ -184,12 +212,12 @@ func (b *boardRun) complete(ctx context.Context, step hatua.Step, path Path, out
 // nothing beneath a completed one, so its children are neither traced nor
 // replayed, and the record marks the ones it lists skipped.
 func (b *boardRun) replay(scope *Scope, step hatua.Step, output map[string]any) {
-	b.record.start(step)
+	b.record.start(b.walk, step)
 	if recordsOutput(step) {
 		scope.RecordOutput(step.ID, output)
 	}
 	b.traced(step, output)
-	b.record.finish(step, nil)
+	b.record.finish(b.walk, step, nil)
 }
 
 // recordsOutput reports whether step records its output under `steps.<id>` in
@@ -205,7 +233,7 @@ func recordsOutput(step hatua.Step) bool {
 // traced traces step as completed with output, and records the output.
 func (b *boardRun) traced(step hatua.Step, output map[string]any) {
 	b.trace = append(b.trace, StepResult{ID: step.ID, Use: step.Use, Output: output})
-	b.record.output(step, output)
+	b.record.output(b.walk, step, output)
 }
 
 // fail is the *StepError for step, on this Board, failing with err.
@@ -247,7 +275,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	var params map[string]any
 	if frame, ok := b.persist.frameAt(path); ok {
 		params = frame.Params
-		b.record.input(step, params)
+		b.record.input(b.walk, step, params)
 		inner = scope.callee(params)
 		for key, value := range frame.Vars {
 			inner.SetVar(key, value)
@@ -258,7 +286,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 			return flowNext, b.fail(step, err)
 		}
 		params = resolved
-		b.record.input(step, params)
+		b.record.input(b.walk, step, params)
 		inner = scope.callee(params)
 		for _, v := range block.Vars {
 			value, err := seedValue(inner, v)
@@ -270,7 +298,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	}
 	b.persist.enterFrame(path, block.ID, params, inner.vars)
 
-	callee := &boardRun{engine: b.engine, def: b.def, board: block.ID, handlers: b.handlers, trace: b.trace, at: path, persist: b.persist}
+	callee := &boardRun{engine: b.engine, def: b.def, board: block.ID, handlers: b.handlers, trace: b.trace, at: path, persist: b.persist, walk: b.walk}
 	next, err := callee.steps(ctx, inner, block.Steps)
 	b.trace = callee.trace
 	if err != nil || next == flowEnd {
@@ -297,10 +325,10 @@ func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
 	if err != nil {
 		return flowNext, b.fail(step, err)
 	}
-	b.record.input(step, fields)
+	b.record.input(b.walk, step, fields)
 	outcome, _ := fields[outcomeField].(map[string]any)
 	b.persist.outcome(outcome)
-	b.persist.succeeded(step, path, nil)
+	b.persist.succeeded(b.walk, step, path, nil)
 	b.traced(step, nil)
 	return flowEnd, nil
 }
@@ -321,7 +349,7 @@ func (b *boardRun) raise(scope *Scope, step hatua.Step) error {
 	if err != nil {
 		return b.fail(step, err)
 	}
-	b.record.input(step, fields)
+	b.record.input(b.walk, step, fields)
 	message, _ := fields["message"].(string)
 	var payload map[string]any
 	if entries, _ := fields[outcomeField].(map[string]any); len(entries) > 0 {
@@ -354,7 +382,7 @@ func (b *boardRun) ret(scope *Scope, step hatua.Step, path Path) (flow, error) {
 		return flowNext, b.fail(step, err)
 	}
 	b.returned = output
-	b.persist.succeeded(step, path, nil)
+	b.persist.succeeded(b.walk, step, path, nil)
 	b.traced(step, nil)
 	return flowReturn, nil
 }
@@ -440,7 +468,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 	if err != nil {
 		return b.fail(step, err)
 	}
-	b.record.input(step, fields)
+	b.record.input(b.walk, step, fields)
 	attempts, backoff, timeout := 1, time.Duration(0), time.Duration(0)
 	if policy := step.Policy; policy != nil {
 		attempts = max(1, policy.Attempts)
@@ -567,8 +595,13 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 		// A Run State naming a Branch the fork does not have runs nothing
 		// for it.
 		if i := progress.Branches[k]; i >= 0 && i < len(step.Branches) {
-			b.persist.enterBranch(path, vars)
-			next, err := b.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
+			// The Branch runs on a walk of its own; what it traces, and what a
+			// `core.return` in it bound, are the fork's.
+			branch := *b
+			branch.walk = b.walk.branch(path)
+			b.persist.enterBranch(branch.walk, vars)
+			next, err := branch.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
+			b.trace, b.returned = branch.trace, branch.returned
 			if err != nil {
 				return next, err
 			}
@@ -578,7 +611,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			}
 		}
 		if k+1 < len(progress.Branches) {
-			if err := b.persist.branched(ctx, path, k+1); err != nil {
+			if err := b.persist.branched(ctx, b.walk, path, k+1); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 		}
@@ -643,9 +676,9 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 		return flowNext, &RepeatCeilingError{StepID: step.ID, Board: b.board, Ceiling: ceiling}
 	}
 	for pass := ran + 1; ; pass++ {
-		b.record.beginPass(step, pass-1)
+		b.record.beginPass(b.walk, step, pass-1)
 		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path.pass(pass-1))
-		b.record.endPass(err)
+		b.record.endPass(b.walk, err)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -654,12 +687,12 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 			return flowNext, b.fail(step, err)
 		}
 		if done {
-			if err := b.persist.untilHeld(ctx, path, pass); err != nil {
+			if err := b.persist.untilHeld(ctx, b.walk, path, pass); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 			break
 		}
-		if err := b.persist.passed(ctx, path, pass); err != nil {
+		if err := b.persist.passed(ctx, b.walk, path, pass); err != nil {
 			return flowNext, b.fail(step, err)
 		}
 		if pass >= ceiling {
@@ -691,13 +724,13 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 	progress, resumed := b.persist.loopAt(path)
 	list := progress.Items
 	if resumed {
-		b.record.input(step, map[string]any{hatua.ForEachListField: list})
+		b.record.input(b.walk, step, map[string]any{hatua.ForEachListField: list})
 	} else {
 		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		b.record.input(step, fields)
+		b.record.input(b.walk, step, fields)
 		resolved, ok := expressions.Normalize(fields[hatua.ForEachListField]).([]any)
 		if !ok {
 			actual := expressions.TypeOf(fields[hatua.ForEachListField])
@@ -712,14 +745,14 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		item := list[i]
 		pass := scope.nested()
 		pass.RecordOutput(step.ID, map[string]any{"item": item})
-		b.record.beginPass(step, i)
+		b.record.beginPass(b.walk, step, i)
 		next, err := b.stepsAt(ctx, pass, step.Steps, path.pass(i))
-		b.record.endPass(err)
+		b.record.endPass(b.walk, err)
 		if err != nil || next != flowNext {
 			return next, err
 		}
 		if i+1 < len(list) {
-			if err := b.persist.passed(ctx, path, i+1); err != nil {
+			if err := b.persist.passed(ctx, b.walk, path, i+1); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 		}
@@ -777,24 +810,24 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	if err != nil {
 		return flowNext, b.fail(step, err)
 	}
-	b.record.input(step, fields)
+	b.record.input(b.walk, step, fields)
 	attempts := max(1, int(numberField(fields, "attempts")))
 	backoff := milliseconds(int64(min(max(0, numberField(fields, "backoff_ms")), 1e18)))
 
-	b.persist.enterBody(path)
-	defer b.persist.leaveBody(path)
+	b.persist.enterBody(b.walk, path)
+	defer b.persist.leaveBody(b.walk, path)
 	var failure error
 	for attempt := 1; ; attempt++ {
 		if attempt > 1 {
-			b.persist.retry(path)
+			b.persist.retry(b.walk, path)
 		}
-		b.record.attempt(step)
+		b.record.attempt(b.walk, step)
 		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path)
 		if err == nil {
 			if next != flowNext {
 				return next, nil
 			}
-			b.persist.leaveBody(path)
+			b.persist.leaveBody(b.walk, path)
 			return flowNext, b.complete(ctx, step, path, nil)
 		}
 		if !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) {
@@ -815,9 +848,9 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	if len(step.Handler) == 0 {
 		return flowNext, failure
 	}
-	b.persist.leaveBody(path)
+	b.persist.leaveBody(b.walk, path)
 	caught := failureOf(failure, b.persist.runOwner())
-	b.persist.handling(path, caught)
+	b.persist.handling(b.walk, path, caught)
 	return b.handle(ctx, scope, step, path, caught)
 }
 
@@ -964,7 +997,7 @@ func (b *boardRun) setVar(ctx context.Context, scope *Scope, step hatua.Step, pa
 		}
 		value = resolved
 	}
-	b.record.input(step, map[string]any{"key": key, "value": value})
+	b.record.input(b.walk, step, map[string]any{"key": key, "value": value})
 	scope.SetVar(key, value)
 	return b.complete(ctx, step, path, nil)
 }
@@ -977,7 +1010,7 @@ func (b *boardRun) mapping(ctx context.Context, scope *Scope, step hatua.Step, p
 	if err != nil {
 		return b.fail(step, err)
 	}
-	b.record.input(step, fields)
+	b.record.input(b.walk, step, fields)
 	out, _ := fields["entries"].(map[string]any)
 	if out == nil {
 		out = map[string]any{}

@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 	"unsafe"
@@ -35,7 +36,7 @@ var prunePaths = []Path{
 // indexedPersister is a persister holding an entry in every Run State map at
 // each of paths, indexed as the walk indexes them.
 func indexedPersister(paths []Path) *persister {
-	p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.state = stateAt(paths)
 	for _, path := range paths {
 		p.track(path)
@@ -103,7 +104,7 @@ func TestPruneDropsExactlyWhatLiesBeneathItsPath(t *testing.T) {
 	for _, root := range []Path{"loop", "loop#1", "loop#1.inner", "loopy", "other"} {
 		t.Run(string(root), func(t *testing.T) {
 			p := indexedPersister(prunePaths)
-			p.prune(root, true)
+			p.prune(nil, root, true)
 			kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within(root) })
 			checkHeld(t, p.state, kept, kept)
 			if reach := reachable(p, root); len(reach) != 0 {
@@ -115,8 +116,8 @@ func TestPruneDropsExactlyWhatLiesBeneathItsPath(t *testing.T) {
 
 func TestPruneKeepsAttemptNumbersInsideARunningTryBody(t *testing.T) {
 	for name, prune := range map[string]func(p *persister){
-		"a retry":                      func(p *persister) { p.prune("loop#1", false) },
-		"a pass inside a running body": func(p *persister) { p.enterBody("loop"); p.prune("loop#1", true) },
+		"a retry":                      func(p *persister) { p.prune(nil, "loop#1", false) },
+		"a pass inside a running body": func(p *persister) { p.enterBody(nil, "loop"); p.prune(nil, "loop#1", true) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := indexedPersister(prunePaths)
@@ -127,7 +128,7 @@ func TestPruneKeepsAttemptNumbersInsideARunningTryBody(t *testing.T) {
 			// The attempt numbers kept stay indexed, so a later prune of an
 			// ancestor drops them.
 			p.bodies = nil
-			p.prune("loop", true)
+			p.prune(nil, "loop", true)
 			kept = slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop") })
 			checkHeld(t, p.state, kept, kept)
 		})
@@ -136,7 +137,7 @@ func TestPruneKeepsAttemptNumbersInsideARunningTryBody(t *testing.T) {
 
 func TestAResumedPersisterIndexesTheRunStateItLoaded(t *testing.T) {
 	p := resumedPersister(&Engine{}, stateAt(prunePaths), nil, newScope(nil), func(error) {})
-	p.prune("loop#1", true)
+	p.prune(nil, "loop#1", true)
 	kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
 	checkHeld(t, p.state, kept, kept)
 }
@@ -151,7 +152,7 @@ func TestPruneVisitsNothingOutsideItsPath(t *testing.T) {
 	if got, want := len(reachable(p, "loop#3")), len(beneath(paths, "loop#3")); got != want {
 		t.Fatalf("prune of loop#3 would visit %d Paths, want the %d beneath it", got, want)
 	}
-	p.prune("loop#3", true)
+	p.prune(nil, "loop#3", true)
 	if got := len(p.state.Outputs); got != 1002 {
 		t.Errorf("outputs held = %d, want the 1002 outside loop#3", got)
 	}
@@ -186,7 +187,7 @@ func BenchmarkPrune(b *testing.B) {
 					p.state.Outputs[path] = nil
 					p.track(path)
 				}
-				p.prune(pass, true)
+				p.prune(nil, pass, true)
 			}
 		})
 	}
@@ -197,7 +198,7 @@ func TestPruneDropsTheLiveVariablesOfEveryBlockCallBeneathItsPath(t *testing.T) 
 	for _, path := range prunePaths {
 		p.frameVars[path] = &variables{}
 	}
-	p.prune("loop#1", true)
+	p.prune(nil, "loop#1", true)
 	kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
 	slices.Sort(kept)
 	if got := slices.Sorted(maps.Keys(p.frameVars)); !slices.Equal(got, kept) {
@@ -206,7 +207,7 @@ func TestPruneDropsTheLiveVariablesOfEveryBlockCallBeneathItsPath(t *testing.T) 
 }
 
 func TestInBodyHoldsForATryBodyAndEverythingBeneathIt(t *testing.T) {
-	p := &persister{bodies: []Path{"guard"}}
+	p := &persister{bodies: map[*walk][]Path{nil: {"guard"}}}
 	for path, want := range map[Path]bool{
 		"guard":         true,
 		"guard.lookup":  true,
@@ -218,7 +219,7 @@ func TestInBodyHoldsForATryBodyAndEverythingBeneathIt(t *testing.T) {
 		"loop#0.guard":  false,
 		"guard#1.inner": true,
 	} {
-		if got := p.inBody(path); got != want {
+		if got := p.inBody(nil, path); got != want {
 			t.Errorf("inBody(%q) = %t, want %t", path, got, want)
 		}
 	}
@@ -364,19 +365,19 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 		t.Error("handlerContext changed the context")
 	}
 	p.start("s")
-	p.succeeded(step, "s", nil)
+	p.succeeded(nil, step, "s", nil)
 	p.ended(step, "s", nil)
 	p.forked("s", []int{0}, nil)
-	p.enterBranch("s", &variables{})
+	p.enterBranch(&walk{fork: "s"}, &variables{})
 	p.enterLoop("s", []any{"a"})
-	p.enterBody("s")
-	p.leaveBody("s")
-	p.retry("s")
-	p.handling("s", map[string]any{"message": "x"})
+	p.enterBody(nil, "s")
+	p.leaveBody(nil, "s")
+	p.retry(nil, "s")
+	p.handling(nil, "s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
 	for name, err := range map[string]error{
-		"passed":   p.passed(ctx, "s", 1),
-		"branched": p.branched(ctx, "s", 1),
+		"passed":   p.passed(ctx, nil, "s", 1),
+		"branched": p.branched(ctx, nil, "s", 1),
 		"commit":   p.commit(ctx),
 		"finish":   p.finish(ctx, StatusSucceeded),
 	} {
@@ -400,7 +401,7 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 	root.set("r", 1)
 	outer.set("o", 1)
 	inner.set("i", 1)
-	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.enterFrame("outer", "greet", nil, outer)
 	p.enterFrame("outer.greet/inner", "greet", nil, inner)
 	p.refreshVars()
@@ -428,13 +429,13 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 		t.Errorf("a re-entered Block call's variables = %v, want o = 1", got)
 	}
 
-	p.succeeded(hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
+	p.succeeded(nil, hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
 	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the call succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
 	}
 	p.enterFrame("again", "greet", nil, outer)
 	p.refreshVars()
-	p.prune("", true)
+	p.prune(nil, "", true)
 	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the call was pruned: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
 	}
@@ -445,9 +446,9 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 func branchPersister(branch *variables) *persister {
 	root := &variables{}
 	root.set("r", 1)
-	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{rootVars: root, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.forked("split", []int{0, 1}, nil)
-	p.enterBranch("split", branch)
+	p.enterBranch(&walk{fork: "split"}, branch)
 	p.refreshVars()
 	return p
 }
@@ -460,7 +461,7 @@ func TestAFinishedBranchLeavesNoLiveVariablesBehind(t *testing.T) {
 		t.Fatalf("the running Branch's variables = %v, want b = 1", got)
 	}
 
-	if err := p.branched(context.Background(), "split", 1); err != nil {
+	if err := p.branched(context.Background(), nil, "split", 1); err != nil {
 		t.Fatalf("branched: %v", err)
 	}
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
@@ -478,7 +479,7 @@ func TestAFinishedForkLeavesNoLiveVariablesBehind(t *testing.T) {
 	branch.set("b", 1)
 	p := branchPersister(branch)
 
-	p.succeeded(hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
+	p.succeeded(nil, hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the fork succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
 	}
@@ -502,7 +503,7 @@ func TestEnteringABranchCopiesItsVariablesAtTheNextCommitWhateverWasSnapshotted(
 	// The fork's progress holds no Vars, while the snapshot mark of branch
 	// still matches its write count.
 	p.state.Forks["split"] = ForkState{Branches: []int{0, 1}}
-	p.enterBranch("split", branch)
+	p.enterBranch(&walk{fork: "split"}, branch)
 	p.refreshVars()
 	if got := p.state.Forks["split"].Vars; !reflect.DeepEqual(got, map[string]any{"b": float64(1)}) {
 		t.Errorf("the entered Branch's variables = %v, want b = 1", got)
@@ -538,22 +539,22 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		"a fork's Branches": func(p *persister, path Path) { p.forked(path, []int{0}, nil) },
 		"a fork's running Branch": func(p *persister, path Path) {
 			p.forked(path, []int{0}, nil)
-			p.enterBranch(path, &variables{})
+			p.enterBranch(&walk{fork: path}, &variables{})
 		},
 		"a fork's finished Branch": func(p *persister, path Path) {
 			p.forked(path, []int{0, 1}, nil)
-			_ = p.branched(ctx, path, 1)
+			_ = p.branched(ctx, nil, path, 1)
 		},
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
-		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, path, 1) },
-		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, path, 1) },
-		"a try's handling":       func(p *persister, path Path) { p.handling(path, map[string]any{"message": "x"}) },
+		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, path, 1) },
+		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, path, 1) },
+		"a try's handling":       func(p *persister, path Path) { p.handling(nil, path, map[string]any{"message": "x"}) },
 		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+			p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 			enter(p, "outer#0.inner")
-			p.prune("outer", true)
+			p.prune(nil, "outer", true)
 			checkHeld(t, p.state, nil, nil)
 			if len(p.frameVars) != 0 {
 				t.Errorf("live Block call variables = %v, want none", p.frameVars)
@@ -573,7 +574,7 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *testing.T) {
 	paths := []Path{"rep", "rep#1.a", "rep#1.inner#0.x", "rep#1.call.block/y", "next"}
 	p := indexedPersister(paths)
-	if err := p.untilHeld(context.Background(), "rep", 2); err != nil {
+	if err := p.untilHeld(context.Background(), nil, "rep", 2); err != nil {
 		t.Fatalf("untilHeld: %v", err)
 	}
 	kept := []Path{"next", "rep"}
@@ -584,13 +585,13 @@ func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *tes
 }
 
 func TestPruneLeavesIndexedExactlyThePathsHoldingTheAttemptNumbersItKeeps(t *testing.T) {
-	p := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	p.state.Attempts = map[Path]int{"t.a": 1, "t.a.x": 1}
 	p.state.Outputs = map[Path]map[string]any{"t.a.y": nil, "t.a.y.z": nil, "t.b": nil}
 	for _, path := range []Path{"t.a", "t.a.x", "t.a.y", "t.a.y.z", "t.b"} {
 		p.track(path)
 	}
-	p.prune("t", false)
+	p.prune(nil, "t", false)
 	if got := slices.Sorted(maps.Keys(p.state.Outputs)); len(got) != 0 {
 		t.Errorf("outputs = %v, want none", got)
 	}
@@ -607,7 +608,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 	items := []any{"a", map[string]any{"k": "v"}}
 	params := map[string]any{"who": "Ada"}
 
-	bare := &persister{frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	bare := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	bare.enterLoop("each", items)
 	bare.enterFrame("hello", "greet", params, &variables{})
 	if got := bare.state.Loops["each"]; !reflect.DeepEqual(got, LoopState{}) {
@@ -622,7 +623,7 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 		t.Fatalf("StartSession: %v", err)
 	}
 	defer session.Close(context.Background())
-	held := &persister{session: session, frameVars: map[Path]*variables{}, forkVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
+	held := &persister{session: session, frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
 	held.enterLoop("each", items)
 	held.enterFrame("hello", "greet", params, &variables{})
 	items[1].(map[string]any)["k"] = "changed"
@@ -632,5 +633,175 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 	}
 	if got, want := held.state.Frames["hello"].Params, map[string]any{"who": "Ada"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("frame with a session = %#v, want a copy of %#v", got, want)
+	}
+}
+
+func TestEachWalkLeavesOnlyTheTryBodiesItEntered(t *testing.T) {
+	p := indexedPersister(nil)
+	p.enterBody(nil, "guard")
+	a, b := (*walk)(nil).branch("guard.split"), (*walk)(nil).branch("guard.split")
+	p.enterBody(a, "guard.split.a")
+	p.enterBody(b, "guard.split.b")
+
+	// a's body is not the last one entered across the run, only the last a
+	// entered, and a leaves it all the same.
+	p.leaveBody(a, "guard.split.a")
+	for _, c := range []struct {
+		w    *walk
+		path Path
+		want bool
+	}{
+		{a, "guard.split.a.x", true},
+		{b, "guard.split.b.x", true},
+		{a, "guard.split.b.x", true},
+		{nil, "guard.split.b.x", true},
+	} {
+		if got := p.inBody(c.w, c.path); got != c.want {
+			t.Errorf("inBody(%p, %q) = %t, want %t", c.w, c.path, got, c.want)
+		}
+	}
+	p.leaveBody(nil, "guard")
+	for _, c := range []struct {
+		w    *walk
+		path Path
+		want bool
+	}{
+		{a, "guard.split.a.x", false},
+		{b, "guard.split.b.x", true},
+		{a, "guard.split.b.x", false},
+		{nil, "guard.split.b.x", false},
+	} {
+		if got := p.inBody(c.w, c.path); got != c.want {
+			t.Errorf("after the root left its body: inBody(%p, %q) = %t, want %t", c.w, c.path, got, c.want)
+		}
+	}
+	p.leaveBody(b, "guard.split.b")
+	if len(p.bodies) != 0 {
+		t.Errorf("bodies held once every walk left its own = %v, want none", p.bodies)
+	}
+}
+
+func TestAPruneKeepsTheAttemptNumbersOfOnlyItsOwnWalksTryBody(t *testing.T) {
+	paths := []Path{"split.a", "split.a.loop", "split.a.loop#0.s", "split.b", "split.b.loop", "split.b.loop#0.s"}
+	p := indexedPersister(paths)
+	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
+	p.enterBody(a, "split.a")
+	p.enterBody(b, "split.b")
+	p.leaveBody(b, "split.b")
+	p.prune(a, "split.a.loop#0", true)
+	p.prune(b, "split.b.loop#0", true)
+	if _, kept := p.state.Attempts["split.a.loop#0.s"]; !kept {
+		t.Error("the attempt number inside a's running try body was dropped")
+	}
+	if _, kept := p.state.Attempts["split.b.loop#0.s"]; kept {
+		t.Error("the attempt number b's finished try body held was kept")
+	}
+}
+
+// concurrentWalks is how many Branch walks the concurrency tests run at once,
+// and walkPasses how many loop passes each walk runs.
+const (
+	concurrentWalks = 8
+	walkPasses      = 5
+)
+
+// driveWalk walks one Branch of the fork at "split" on p, as the fork's i-th
+// Branch: a try whose body is a loop running one Host Step a pass, each pass
+// committed. It reports the first error a commit returned.
+func driveWalk(ctx context.Context, p *persister, i int) error {
+	w := (*walk)(nil).branch("split")
+	vars := branchVariables(nil, nil)
+	p.enterBranch(w, vars)
+	try := Path("split").child(hatua.RootBoard, fmt.Sprintf("t%d", i))
+	loop := try.child(hatua.RootBoard, "loop")
+	step := hatua.Step{ID: "s", Use: "crm.lookup"}
+	p.enterBody(w, try)
+	defer p.leaveBody(w, try)
+	for pass := range walkPasses {
+		path := loop.pass(pass).child(hatua.RootBoard, step.ID)
+		if _, err := p.beginAttempt(ctx, path); err != nil {
+			return err
+		}
+		p.start(path)
+		vars.set("v", pass)
+		p.succeeded(w, step, path, map[string]any{"pass": pass})
+		p.ended(step, path, nil)
+		if err := p.commit(ctx); err != nil {
+			return err
+		}
+		if err := p.passed(ctx, w, loop, pass+1); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newSpyStore()
+	session, err := store.StartSession(ctx, "run_1", testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer session.Close(ctx)
+	p := &persister{
+		runID:    "run_1",
+		clock:    time.Now,
+		session:  session,
+		ttl:      testTTL,
+		cancel:   func(error) {},
+		owner:    &runOwner{runID: "run_1"},
+		state:    RunState{Version: NoRunStateVersion, RunID: "run_1"},
+		started:  map[Path]time.Time{},
+		rootVars: &variables{},
+		children: map[Path]map[Path]struct{}{},
+	}
+	if err := p.write(ctx); err != nil {
+		t.Fatalf("creating the Run State: %v", err)
+	}
+	branches := make([]int, concurrentWalks)
+	for i := range branches {
+		branches[i] = i
+	}
+	p.forked("split", branches, nil)
+
+	var wg sync.WaitGroup
+	errs := make([]error, concurrentWalks)
+	for i := range concurrentWalks {
+		wg.Go(func() { errs[i] = driveWalk(ctx, p, i) })
+	}
+	wg.Wait()
+	if err := errors.Join(errs...); err != nil {
+		t.Fatalf("a walk's commit failed: %v", err)
+	}
+
+	commits := store.accepted()
+	// Each walk commits an attempt, a success and a pass boundary per pass,
+	// after the commit that created the Run State.
+	if got, want := len(commits), 1+concurrentWalks*walkPasses*3; got != want {
+		t.Fatalf("commits accepted = %d, want %d", got, want)
+	}
+	var journal []JournalEntry
+	for n, c := range commits {
+		if c.expected != int64(n)-1 || c.state.Version != int64(n) {
+			t.Fatalf("commit %d expected Version %d and stored %d, want %d and %d", n, c.expected, c.state.Version, n-1, n)
+		}
+		journal = append(journal, c.entries...)
+	}
+	checkSeq(t, journal)
+	if got, want := len(journal), concurrentWalks*walkPasses; got != want {
+		t.Errorf("journal entries = %d, want %d", got, want)
+	}
+	// Every pass ran inside its walk's try body, so each attempt number
+	// outlives the pass boundary that pruned the pass.
+	final := commits[len(commits)-1].state
+	if got, want := len(final.Attempts), concurrentWalks*walkPasses; got != want {
+		t.Errorf("attempt numbers kept = %d, want %d: %v", got, want, final.Attempts)
+	}
+	if len(final.Outputs) != 0 {
+		t.Errorf("outputs left beneath the pruned passes = %v, want none", final.Outputs)
+	}
+	if len(p.bodies) != 0 {
+		t.Errorf("try bodies held once every walk finished = %v, want none", p.bodies)
 	}
 }
