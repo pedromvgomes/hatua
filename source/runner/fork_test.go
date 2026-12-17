@@ -147,23 +147,23 @@ func TestConcurrentForkRunsItsBranchesAtOnceAndJoinsWhenAllHaveEnded(t *testing.
 	}
 }
 
-// gauge counts the Handlers in flight. Each one it admits waits until as many
-// as bound are in flight with it, or every one of total has started, so the
-// most ever in flight reaches the bound whenever the bound lets it.
+// gaugeSettle is how long a gauge holds a Handler for the rest of its Branches
+// to start. It is the only way out of the hold when a bound keeps them from
+// starting, so it is short next to forkWait.
+const gaugeSettle = 100 * time.Millisecond
+
+// gauge counts the Handlers in flight. Each one it admits waits for all of
+// total to have started, or for gaugeSettle to pass, so that more than bound in
+// flight shows whenever nothing stops it.
 type gauge struct {
 	mu                    sync.Mutex
-	bound, total          int
+	total                 int
 	inFlight, most, began int
-	changed               chan struct{}
+	all                   chan struct{}
 }
 
-func newGauge(bound, total int) *gauge {
-	return &gauge{bound: bound, total: total, changed: make(chan struct{})}
-}
-
-func (g *gauge) broadcast() {
-	close(g.changed)
-	g.changed = make(chan struct{})
+func newGauge(total int) *gauge {
+	return &gauge{total: total, all: make(chan struct{})}
 }
 
 func (g *gauge) run() error {
@@ -171,24 +171,25 @@ func (g *gauge) run() error {
 	g.inFlight++
 	g.began++
 	g.most = max(g.most, g.inFlight)
-	g.broadcast()
-	for g.inFlight < g.bound && g.began < g.total {
-		changed := g.changed
-		g.mu.Unlock()
-		if err := await(changed, "another branch to start"); err != nil {
-			return err
-		}
-		g.mu.Lock()
+	if g.began == g.total {
+		close(g.all)
 	}
+	g.mu.Unlock()
+
+	select {
+	case <-g.all:
+	case <-time.After(gaugeSettle):
+	}
+
+	g.mu.Lock()
 	g.inFlight--
-	g.broadcast()
 	g.mu.Unlock()
 	return nil
 }
 
 func TestConcurrentForkRunsNoMoreBranchesAtOnceThanItsBound(t *testing.T) {
 	const bound, total = 2, 5
-	g := newGauge(bound, total)
+	g := newGauge(total)
 	engine, _ := storeEngine(t, sendHandlers(func(context.Context, string) error { return g.run() }), nil, WithMaxConcurrentBranches(bound))
 	var branches strings.Builder
 	for i := range total {
