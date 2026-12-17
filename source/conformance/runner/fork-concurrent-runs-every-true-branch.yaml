@@ -1,7 +1,7 @@
 # A fork without `concurrent: false` runs every Branch whose `when` holds at
 # the same time. Each Branch calls its own verb, since a scripted verb's
 # results are consumed in call order and overlapping Branches have none. The
-# trace of overlapping Branches is compared as a set.
+# trace lists the Branches in declaration order, whichever finishes first.
 description: a concurrent fork runs every Branch whose condition holds
 manifests:
   components:
