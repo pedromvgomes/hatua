@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"iter"
 	"maps"
 	"slices"
+	"strings"
 
 	hatua "hatua.dev/go"
 )
@@ -27,7 +29,34 @@ var (
 	// holding a value no walk can continue from. Every *InvalidRunStateError
 	// matches it with errors.Is.
 	ErrInvalidRunState = errors.New("runner: run state is invalid")
+	// ErrUnresumableBranch reports a Resume of a run stopped inside a
+	// concurrent fork whose Branch holds progress Resume cannot re-derive.
+	// Every *UnresumableBranchError matches it with errors.Is.
+	ErrUnresumableBranch = errors.New("runner: branch of a concurrent fork cannot be resumed")
 )
+
+// UnresumableBranchError reports a Resume of a run stopped inside the
+// concurrent fork at Fork, one of whose Branches holds the Step at Path, a
+// container or a Block call whose writes to variables a re-walk cannot
+// re-derive (see Engine.Resume). Nothing of the run is executed, and every
+// resume of the same Run State is refused alike. It matches
+// ErrUnresumableBranch with errors.Is.
+type UnresumableBranchError struct {
+	RunID string
+	// Fork is the Path of the concurrent fork, and Path that of the Step in
+	// one of its Branches, Use its verb.
+	Fork Path
+	Path Path
+	Use  string
+}
+
+// Error names the run, the fork and the Step.
+func (e *UnresumableBranchError) Error() string {
+	return fmt.Sprintf("runner: resume run %q: step %q (%s) in a branch of concurrent fork %q has progress whose variable writes cannot be re-derived", e.RunID, e.Path, e.Use, e.Fork)
+}
+
+// Unwrap exposes ErrUnresumableBranch.
+func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 
 // Resume carries on the run runID of def from the Run State its last Commit
 // stored, on the Engine's Store: the run a failure, a cancellation, a lost
@@ -52,26 +81,39 @@ var (
 //     is below 0, or a `core.for_each` of def whose Next pass is past the end
 //     of the list it stored: *InvalidRunStateError;
 //   - def is refused as Run refuses it: *InvalidDefinitionError,
-//     *UnsupportedStepError, *MissingHandlersError or *UnsafeIDError.
+//     *UnsupportedStepError, *MissingHandlersError or *UnsafeIDError;
+//   - a Branch of a concurrent fork in progress holds progress whose writes
+//     to variables cannot be re-derived: *UnresumableBranchError (see
+//     "What is resumable" below).
 //
 // A Session started for a run Resume refuses is closed again before it
 // returns.
 //
 // The resumed run reads the Trigger, its payload, the Run Context and the
 // run's instant from the Run State, never from the Engine's clock, and the
-// variables of the root Board, of each Block call in progress and of each
-// fork's running Branch as the last Commit left them. A variable a failed
-// `core.try` attempt wrote after that Commit is not among them: what was not
-// committed did not happen.
+// variables of the root Board, of each Block call in progress and of the
+// running Branch of each fork with `concurrent: false` as the last Commit left
+// them. A variable a failed `core.try` attempt wrote after that Commit is not
+// among them: what was not committed did not happen.
 //
 // It then walks def from the root Board as Run does, by Path:
 //
 //   - a Step whose success the Run State holds is not run: the output it
 //     recorded is replayed into the Scope, and a container or Block call so
 //     held is skipped whole;
-//   - a `core.fork` in progress runs the Branches it selected, evaluating no
-//     `when`, from the first that had not finished, each finished one's writes
-//     already in the Board's variables;
+//   - a `core.fork` with `concurrent: false` in progress runs the Branches it
+//     selected, evaluating no `when`, from the first that had not finished,
+//     each finished one's writes already in the Board's variables;
+//   - a concurrent `core.fork` in progress runs every Branch it selected,
+//     evaluating no `when`, each from the Board's variables as the fork
+//     started, finished Branches included. Within a Branch a Step whose
+//     success the Run State holds is replayed as above, except a
+//     `core.set_var`, which writes its variable again: it records no output,
+//     and its Branch's stored variables do not say which of its writes
+//     committed. The Branch's variables come out as an uninterrupted run's
+//     whenever every `core.set_var` in it resolves to the same value from the
+//     fork's starting variables and the outputs replayed before it — true
+//     unless it calls an impure function;
 //   - a `core.repeat` or `core.for_each` in progress continues at the pass it
 //     stored, a `core.for_each` over the list it stored, and a `core.repeat`
 //     counting the passes it already ran against its ceiling;
@@ -81,6 +123,31 @@ var (
 //     `attempts`;
 //   - a Block call in progress is re-entered with the params and variables it
 //     stored.
+//
+// What is resumable inside a concurrent fork's Branch is what a re-walk from
+// the fork's starting variables re-derives. By the construct the Run State
+// holds progress at, or beneath:
+//
+//   - a Host Step, `core.map` or Block call that completed: resumable, its
+//     output replayed;
+//   - a `core.set_var`: resumable, written again;
+//   - a `core.repeat`, `core.for_each`, `core.try` or nested `core.fork`
+//     holding no `core.set_var`, and a Block call in progress whose Block
+//     holds none: resumable as anywhere else, since none writes the Branch's
+//     variables;
+//   - a `core.repeat` or `core.for_each` holding a `core.set_var`: refused,
+//     since the passes already run are not run again and their writes are
+//     committed nowhere else;
+//   - a `core.try` holding one: refused, since a failed attempt's writes stay
+//     in an uninterrupted run's variables while its outputs are dropped, and
+//     a handling or completed try runs no body again;
+//   - a nested `core.fork` holding one: refused, since a finished nested
+//     Branch's writes are merged nowhere a re-walk replays;
+//   - a Block call in progress whose Block holds one: refused, since the
+//     Block's stored variables are no more a record of which writes committed
+//     than the Branch's are.
+//
+// Each refusal is an *UnresumableBranchError, returned before any Step runs.
 //
 // The Step that was running when the run stopped runs again: its Handler's
 // context carries the same idempotency key, an attempt number one higher than
@@ -155,7 +222,101 @@ func (e *Engine) resumable(ctx context.Context, session Session, def hatua.Defin
 	if err != nil {
 		return RunState{}, nil, err
 	}
+	if err := rederivable(def, runID, state); err != nil {
+		return RunState{}, nil, err
+	}
 	return state, handlers, nil
+}
+
+// rederivable refuses, with an *UnresumableBranchError, a Run State holding
+// progress inside a concurrent fork's Branch that a re-walk from the fork's
+// Base cannot re-derive the variables of. A Branch's `core.set_var` writes are
+// re-derived by executing each again, which reaches only the ones the re-walk
+// passes: a container or a Block call the Run State holds progress at or
+// beneath is skipped whole, or re-entered past what it already ran.
+//
+// So a Step in such a Branch, at or above a position the Run State holds an
+// entry for, is refused when it is
+//
+//   - a container — `core.repeat`, `core.for_each`, `core.try` or a nested
+//     `core.fork` — holding a `core.set_var` in any of its regions: a pass
+//     already run, a failed attempt, a body behind a handler or the merged
+//     writes of a finished nested Branch are committed nowhere a re-walk reads;
+//   - a Block call in progress whose Block holds a `core.set_var`: its
+//     variables are a snapshot a sibling's commit may take between a write and
+//     the commit of its success, as a Branch's are.
+//
+// A container holding no `core.set_var`, and a Block call that has completed,
+// writes none of the Branch's variables, and is resumed as anywhere else.
+// Forks and positions are checked in order, outermost Step first, so the same
+// Run State is always refused with the same error.
+func rederivable(def hatua.Definition, runID string, state RunState) error {
+	var forks []Path
+	for path, fork := range state.Forks {
+		if fork.Concurrent {
+			forks = append(forks, path)
+		}
+	}
+	if len(forks) == 0 {
+		return nil
+	}
+	steps := map[string]hatua.Step{}
+	hatua.WalkDocument(def, func(ref hatua.StepRef, step hatua.Step) {
+		steps[hatua.StepKey(ref.Board, ref.ID)] = step
+	})
+	held := map[Path]struct{}{}
+	for _, keys := range []iter.Seq[Path]{
+		maps.Keys(state.Outputs), maps.Keys(state.Forks), maps.Keys(state.Loops),
+		maps.Keys(state.Tries), maps.Keys(state.Frames), maps.Keys(state.Attempts),
+	} {
+		for path := range keys {
+			held[path] = struct{}{}
+		}
+	}
+	positions := slices.Sorted(maps.Keys(held))
+	slices.Sort(forks)
+	for _, fork := range forks {
+		for _, position := range positions {
+			// The Steps from the fork down to position, outermost first; a pass
+			// of a loop names no Step of its own.
+			var chain []Path
+			for at := position; at.within(fork); at = at.parent() {
+				if i := strings.LastIndexAny(string(at), ".#"); i < 0 || at[i] != '#' {
+					chain = append(chain, at)
+				}
+			}
+			slices.Reverse(chain)
+			for _, at := range chain {
+				step, ok := steps[at.key()]
+				if !ok {
+					continue
+				}
+				var unresumable bool
+				if blockID, call := hatua.BlockIDOf(step.Use); call {
+					_, inProgress := state.Frames[at]
+					block := hatua.BlockOf(def, blockID)
+					unresumable = inProgress && block != nil && setsVar(block.Steps)
+				} else {
+					unresumable = holdsSteps(step) && setsVar([]hatua.Step{step})
+				}
+				if unresumable {
+					return &UnresumableBranchError{RunID: runID, Fork: fork, Path: at, Use: step.Use}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+// setsVar reports whether steps, or a region of any of them at any depth,
+// holds a `core.set_var`. A Block call's Block is not looked into: it writes
+// the Block's own variables.
+func setsVar(steps []hatua.Step) bool {
+	found := false
+	hatua.WalkSteps(steps, func(step hatua.Step) {
+		found = found || step.Use == hatua.SetVarVerb
+	})
+	return found
 }
 
 // validLoops refuses, with an *InvalidRunStateError, loop progress the walk

@@ -187,7 +187,9 @@ type ForkState struct {
 	// commit has been made inside, by the Branch's index in declaration
 	// order, as its last commit left them. A Branch that has finished keeps
 	// its entry until the fork completes, since its writes reach the Board
-	// only then; a Branch with none starts from Base.
+	// only then. A resumed fork reads none of them: a sibling's commit may
+	// snapshot a Branch between a write and the commit of its success, so
+	// every Branch starts again from Base (see Engine.Resume).
 	BranchVars map[int]BranchState `json:"branch_vars,omitempty"`
 }
 

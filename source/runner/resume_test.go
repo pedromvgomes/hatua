@@ -1537,3 +1537,200 @@ func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
 		}
 	}
 }
+
+// concurrentDefinition runs a concurrent fork whose Branches each write a
+// variable from itself, before and after a Host Step, and the second Branch
+// mails what its first write left. A resume that loses a write, applies one
+// twice or runs a finished Host Step again shows in x, y and the calls. branch
+// is the first Branch's Steps.
+func concurrentDefinition(branch string) string {
+	return `
+id: wf_concurrent
+name: Concurrent
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual
+vars:
+  - { key: x, t: text, value: base }
+  - { key: y, t: text, value: base }
+blocks:
+  - id: bump
+    name: Bump
+    vars:
+      - { key: z, t: text, value: base }
+    steps:
+      - { id: grow, use: core.set_var, with: { key: z, value: "{{var.z}}+" } }
+      - { id: ping, use: mail.send, with: { to: "{{var.z}}" } }
+steps:
+  - id: lookup
+    use: crm.lookup
+    with: { name: "{{triggers.start.name}}" }
+  - id: split
+    use: core.fork
+    branches:
+      - label: First
+        steps:` + branch + `
+      - label: Second
+        steps:
+          - { id: mark_y, use: core.set_var, with: { key: y, value: "{{var.y}}+" } }
+          - { id: two, use: mail.send, with: { to: "{{var.y}}" } }
+          - { id: note_y, use: core.set_var, with: { key: y, value: "{{var.y}}|{{steps.two.sent}}" } }
+  - id: after
+    use: mail.send
+    with: { to: "{{var.x}}/{{var.y}}" }
+`
+}
+
+const firstBranch = `
+          - { id: mark_x, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }
+          - { id: one, use: mail.send, with: { to: "{{steps.lookup.customer}}" } }
+          - { id: note_x, use: core.set_var, with: { key: x, value: "{{var.x}}|{{steps.one.sent}}" } }`
+
+func TestResumeOfAConcurrentForkEndsWithTheVariablesOfAnUninterruptedRun(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	want, wantCalls := reference(t, def)
+	if wantVars := map[string]any{"x": "base+|to cust-Ada", "y": "base+|to base+"}; want.Status != StatusSucceeded || !reflect.DeepEqual(want.Vars, wantVars) {
+		t.Fatalf("reference run = %s, %v, vars %v; want succeeded with %v", want.Status, want.Err, want.Vars, wantVars)
+	}
+
+	// One Branch at a time, so the first has finished, its writes and its Host
+	// Step committed, when the second is stopped after its own first write.
+	h := newResumeHarness("split.two")
+	engine, store := interrupt(t, h, def, WithMaxConcurrentBranches(1))
+	if _, ok := loadStored(t, store, "run_1").Outputs["split.mark_y"]; !ok {
+		t.Fatal("the second Branch's first write was not committed before the stop")
+	}
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(result.Vars, want.Vars) {
+		t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+	}
+	checkResumed(t, h, wantCalls)
+	checkCommits(t, store, "run_1")
+}
+
+func TestResumeOfAConcurrentForkIgnoresABranchSnapshotAheadOfItsCommits(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	want, _ := reference(t, def)
+	// A commit of the first Branch's snapshotted the second's variables after
+	// its mark_y wrote y and before mark_y's success was committed.
+	store := NewMemoryStore()
+	storeRunState(t, store, RunState{
+		RunID: "run_1", WorkflowID: "wf_concurrent", WorkflowVersion: 1, Trigger: "start",
+		Payload: startInput().Payload, Now: startInput().Now,
+		Vars: map[string]any{"x": "base", "y": "base"},
+		Outputs: map[Path]map[string]any{
+			"lookup":       {"customer": "cust-Ada"},
+			"split.mark_x": nil,
+			"split.one":    {"sent": "to cust-Ada"},
+			"split.note_x": nil,
+		},
+		Forks: map[Path]ForkState{"split": {
+			Branches: []int{0, 1}, Concurrent: true,
+			Base: map[string]any{"x": "base", "y": "base"},
+			BranchVars: map[int]BranchState{
+				0: {Vars: map[string]any{"x": "base+|to cust-Ada", "y": "base"}, Wrote: []string{"x"}},
+				1: {Vars: map[string]any{"x": "base", "y": "base+"}, Wrote: []string{"y"}},
+			},
+		}},
+		Attempts: map[Path]int{"lookup": 1, "split.one": 1},
+	})
+	h := newResumeHarness("")
+	engine, _ := storeEngine(t, h.handlers(), store)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(result.Vars, want.Vars) {
+		t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+	}
+	if want := map[Path]int{"split.two": 1, "after": 1}; !reflect.DeepEqual(h.calls, want) {
+		t.Errorf("handler calls = %v, want %v", h.calls, want)
+	}
+}
+
+func TestResumeCarriesOnAConcurrentBranchLoopThatWritesNoVariable(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch+`
+          - id: each
+            use: core.for_each
+            with: { list: [a, b] }
+            steps:
+              - { id: ping, use: mail.send, with: { to: "{{steps.each.item}}" } }`))
+	want, wantCalls := reference(t, def)
+	h := newResumeHarness("split.each#1.ping")
+	engine, store := interrupt(t, h, def, WithMaxConcurrentBranches(1))
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(result.Vars, want.Vars) {
+		t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+	}
+	checkResumed(t, h, wantCalls)
+	checkCommits(t, store, "run_1")
+}
+
+func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T) {
+	grow := `{ id: grow, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }`
+	ping := `{ id: ping, use: mail.send, with: { to: ping } }`
+	cases := []struct {
+		name   string
+		branch string
+		stopAt Path
+		want   Path
+	}{
+		{"a repeat", `
+          - id: loop
+            use: core.repeat
+            until: "{{true}}"
+            steps: [` + grow + `, ` + ping + `]`, "split.loop#0.ping", "split.loop"},
+		{"a for_each", `
+          - id: each
+            use: core.for_each
+            with: { list: [a, b] }
+            steps: [` + grow + `, ` + ping + `]`, "split.each#1.ping", "split.each"},
+		{"a try", `
+          - id: guard
+            use: core.try
+            steps: [` + grow + `, ` + ping + `]
+            handler: [{ id: warn, use: mail.send, with: { to: warn } }]`, "split.guard.ping", "split.guard"},
+		{"a nested fork", `
+          - id: inner
+            use: core.fork
+            concurrent: false
+            branches:
+              - label: Inner
+                steps: [` + grow + `, ` + ping + `]
+              - label: Other
+                steps: [{ id: other, use: mail.send, with: { to: other } }]`, "split.inner.ping", "split.inner"},
+		{"a Block call", `
+          - { id: call, use: block.bump }`, "split.call.bump/ping", "split.call"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			def := loadDefinition(t, concurrentDefinition(tc.branch))
+			h := newResumeHarness(tc.stopAt)
+			engine, _ := interrupt(t, h, def, WithMaxConcurrentBranches(1))
+			before := maps.Clone(h.calls)
+
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			var unresumable *UnresumableBranchError
+			if !errors.As(err, &unresumable) || !errors.Is(err, ErrUnresumableBranch) {
+				t.Fatalf("Resume = %s, %v; want an *UnresumableBranchError", result.Status, err)
+			}
+			if unresumable.Fork != "split" || unresumable.Path != tc.want || unresumable.RunID != "run_1" {
+				t.Errorf("refused %+v, want fork split and step %s", unresumable, tc.want)
+			}
+			if !reflect.DeepEqual(h.calls, before) {
+				t.Errorf("handler calls = %v, want none beyond the interrupted run's %v", h.calls, before)
+			}
+		})
+	}
+}

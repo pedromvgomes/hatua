@@ -81,6 +81,11 @@ type walk struct {
 	// Branch's position in the fork's declaration order.
 	fork  Path
 	index int
+	// concurrent reports that the fork runs its Branches at the same time. A
+	// re-walk of such a Branch starts from the fork's Base and executes each
+	// `core.set_var` whose success is committed again rather than replaying it
+	// (see boardRun.step).
+	concurrent bool
 }
 
 // branch is the walk Branch index of the fork at path runs on, started from w.
@@ -135,9 +140,14 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // its error. The journal is told the same, at path.
 //
 // A Step whose success the Run State holds at path does not run: it is
-// replayed instead, unless alwaysRuns holds for it.
+// replayed instead, unless alwaysRuns holds for it. A `core.set_var` so held
+// on the walk of a concurrent fork's Branch writes its variable again instead
+// (see reapply).
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
+		if step.Use == hatua.SetVarVerb && b.walk != nil && b.walk.concurrent {
+			return flowNext, b.reapply(scope, step)
+		}
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
@@ -221,6 +231,27 @@ func (b *boardRun) replay(scope *Scope, step hatua.Step, output map[string]any) 
 	}
 	b.traced(step, output)
 	b.record.finish(b.walk, step, nil)
+}
+
+// reapply stands in for running the `core.set_var` step, whose success the Run
+// State holds, on the walk of a concurrent fork's Branch: it writes the
+// variable again, against scope, and is traced and marked succeeded in the
+// record as a replayed Step is. Nothing is journaled or committed.
+//
+// A `core.set_var` records no output, so its write is held only in the
+// Branch's variables, and a concurrent Branch's snapshot of those is no record
+// of which writes committed: a sibling's commit snapshots it between a write
+// and the commit of that write's success. A re-walk of such a Branch therefore
+// starts from the fork's Base and writes each variable again, in order, from
+// the outputs replayed before it.
+func (b *boardRun) reapply(scope *Scope, step hatua.Step) error {
+	b.record.start(b.walk, step)
+	err := b.assign(scope, step)
+	if err == nil {
+		b.traced(step, nil)
+	}
+	b.record.finish(b.walk, step, err)
+	return err
 }
 
 // recordsOutput reports whether step records its output under `steps.<id>` in
@@ -570,13 +601,15 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 // fails merges nothing. A `core.end` or `core.return` in a Branch merges its
 // writes and ends the fork, and the run or the Block call, at once.
 //
-// A finished Branch other than the last commits that it finished, with the
-// Board's variables it merged into. A fork the Run State holds progress for at
-// path runs the Branches it stored from the first that had not finished,
+// A fork the Run State holds progress for at path runs the Branches it stored,
 // evaluating no `when`: a condition calling an impure function may hold
-// differently the second time. The Branch that was running starts from the
-// variables its last commit stored, or from the fork's starting ones when it
-// committed none.
+// differently the second time. In a fork with `concurrent: false` a finished
+// Branch other than the last commits that it finished, with the Board's
+// variables it merged into, so a resumed one runs its Branches from the first
+// that had not finished, and that Branch starts from the variables its last
+// commit stored, or from the fork's starting ones when it committed none. A
+// resumed concurrent fork runs every Branch it stored, each from the fork's
+// starting variables (see forkConcurrently).
 func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	progress, resumed := b.persist.forkAt(path)
 	base := progress.Base
@@ -633,8 +666,8 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 // never by an enclosing one's. Branches take slots in declaration order.
 //
 // Each Branch runs on a walk of its own, in a Scope nested in scope, on its own
-// copy of base, the Board's variables as the fork started — or, for a Branch
-// the Run State holds variables for, those. It never reads a sibling's writes.
+// copy of base, the Board's variables as the fork started. It never reads a
+// sibling's writes.
 //
 // The first Branch to fail, by time, fails the fork with its own error and
 // cancels the context its siblings run on with a *siblingFailed: a sibling's
@@ -658,8 +691,13 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 //
 // Each Branch's Steps commit their successes as any walk's do. Nothing records
 // how many Branches have finished, since they finish in no order: the Run
-// State holds each Branch's variables as of its last commit instead, keyed by
-// the Branch's index, and the outputs its Steps committed.
+// State holds the outputs each Branch's Steps committed, and each Branch's
+// variables as of the last commit, keyed by the Branch's index. A resumed fork
+// reads none of those variables. Every Branch it stored walks again from base,
+// a finished one included: a Step whose success is committed is replayed, and
+// a `core.set_var` so held writes its variable again (see reapply). Resume
+// refuses, before the walk, a Branch holding progress whose writes this cannot
+// re-derive (see Engine.Resume).
 func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatua.Step, path Path, progress ForkState, base map[string]any) (flow, error) {
 	forkCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -698,11 +736,9 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 			break
 		}
 		vars[k] = branchVariables(base, nil)
-		if saved, ok := progress.BranchVars[i]; ok && saved.Vars != nil {
-			vars[k] = branchVariables(saved.Vars, saved.Wrote)
-		}
 		branch := *b
 		branch.walk = b.walk.branch(path, i)
+		branch.walk.concurrent = true
 		branch.trace, branch.returned = nil, nil
 		runs[k] = &branch
 		b.persist.enterBranch(branch.walk, vars[k])
@@ -1169,6 +1205,15 @@ func condition(scope *Scope, field string, slot expressions.Slot) (bool, error) 
 // A `core.set_var` records no output; its success is committed with the
 // variables as it left them.
 func (b *boardRun) setVar(ctx context.Context, scope *Scope, step hatua.Step, path Path) error {
+	if err := b.assign(scope, step); err != nil {
+		return err
+	}
+	return b.complete(ctx, step, path, nil)
+}
+
+// assign resolves the value of the `core.set_var` step against scope and
+// writes it, committing nothing.
+func (b *boardRun) assign(scope *Scope, step hatua.Step) error {
 	key, _ := step.With["key"].(string)
 	if hatua.VariableOf(b.def, b.board, key) == nil {
 		// The validator refuses a key naming no variable on the Board, so
@@ -1185,7 +1230,7 @@ func (b *boardRun) setVar(ctx context.Context, scope *Scope, step hatua.Step, pa
 	}
 	b.record.input(b.walk, step, map[string]any{"key": key, "value": value})
 	scope.SetVar(key, value)
-	return b.complete(ctx, step, path, nil)
+	return nil
 }
 
 // mapping runs a `core.map`: its output is the keyed object of its entries,
