@@ -34,10 +34,12 @@ variables as they stood when the fork started, and on success the copies merge i
 declaration order, whichever finished first. Each Branch's trace joins the fork's in declaration
 order.
 
-**Each Branch walks on its own state.** The walk state is per Branch. The persister, the record and
-the emitter are shared behind locks, and one commit lock is held across `Session.Commit`, so one
+**Each Branch walks on its own state.** The walk state is per Branch. The persister and the record
+are shared behind locks, and one commit lock is held across `Session.Commit`, so one
 slow commit stalls the other Branches' commits. That is accepted: a commit is bounded by the session
-TTL.
+TTL. The record's lock is held while its emit runs, so an emit that blocks holds up every Branch of
+a concurrent fork in the run at its next record change. A Host doing slow work in emit hands the
+copy off, through a channel or a queue.
 
 **A Branch's panic is raised again.** It cancels the siblings as a failure does, and once every
 Branch has returned it is re-raised on the goroutine walking the fork. The engine recovers

@@ -18,6 +18,11 @@ import (
 // run ends. Nothing the run does afterwards changes a copy it has handed out,
 // so emit may keep it.
 //
+// emit runs synchronously and one call at a time, so an emit that blocks holds
+// up every Branch of a concurrent fork in the run at its next record change. A
+// Host doing slow work in emit hands the copy off, through a channel or a
+// queue.
+//
 // A run calls emit one call at a time, each copy after the one before it, but
 // not always from the goroutine running Engine.Run: the record changes on
 // whichever goroutine walks the Step that changed it. An Engine running
@@ -70,7 +75,8 @@ const stampLayout = "2006-01-02T15:04:05.000Z07:00"
 //
 // Every method may be called from any walk's goroutine. mu guards the whole
 // record, and is held while emit runs, so the copies emit receives are handed
-// out one at a time and in the order the record changed.
+// out one at a time and in the order the record changed. A blocked emit
+// therefore holds mu, and with it every walk that next changes the record.
 //
 // A nil *record records nothing: the Steps of a Block run on a boardRun
 // without one.
