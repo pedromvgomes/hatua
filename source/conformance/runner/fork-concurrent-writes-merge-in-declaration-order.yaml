@@ -1,0 +1,69 @@
+# Branches of a concurrent fork each write their own copy of the variables, and
+# the copies merge into the Board in declaration order once every Branch has
+# finished, so the last Branch to write a variable wins whichever finishes first.
+description: concurrent sibling writes merge in declaration order and the last one wins
+manifests:
+  components:
+    - { kind: component, use: work.a, name: A, fields: [], outputs: [{ k: done, label: Done, t: text }] }
+    - { kind: component, use: work.b, name: B, fields: [], outputs: [{ k: done, label: Done, t: text }] }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_concurrent_merge
+  name: Fork concurrent merge
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual }
+  vars:
+    - { key: winner, t: text, value: none }
+    - { key: first_only, t: text, value: none }
+    - { key: second_only, t: text, value: none }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: First
+          steps:
+            - { id: first_work, use: work.a }
+            - id: first_wins
+              use: core.set_var
+              with: { key: winner, value: first }
+            - id: first_mark
+              use: core.set_var
+              with: { key: first_only, value: first }
+        - label: Second
+          steps:
+            - { id: second_work, use: work.b }
+            - id: second_wins
+              use: core.set_var
+              with: { key: winner, value: second }
+            - id: second_mark
+              use: core.set_var
+              with: { key: second_only, value: second }
+
+host:
+  work.a:
+    - output: { done: a }
+  work.b:
+    - output: { done: b }
+
+expect:
+  status: succeeded
+  trace: [first_work, first_wins, first_mark, second_work, second_wins, second_mark, split]
+  vars:
+    winner: second
+    first_only: first
+    second_only: second
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      first_work: succeeded
+      first_wins: succeeded
+      first_mark: succeeded
+      second_work: succeeded
+      second_wins: succeeded
+      second_mark: succeeded

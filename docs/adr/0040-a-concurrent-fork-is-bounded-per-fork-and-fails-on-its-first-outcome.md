@@ -1,0 +1,82 @@
+# A concurrent fork is bounded per fork and fails on its first outcome
+
+A `core.fork` without `concurrent: false` runs its selected Branches at the same time
+([ADR-0039](0039-a-fork-runs-every-branch-whose-condition-holds.md)). The runner
+([ADR-0030](0030-the-runner-is-its-own-module.md)) runs each Branch on a goroutine, and this
+records what bounds them, how they end, what they merge and how a run stopped inside one resumes
+([ADR-0035](0035-the-runner-persists-a-run-state-and-journal-through-a-host-store.md)).
+
+## Decisions
+
+**The bound is per fork.** `WithMaxConcurrentBranches` is how many Branches of one fork run at
+once. A Branch that holds a slot never needs one for a fork nested inside it, since that fork has
+slots of its own, so nested forks cannot deadlock on each other. The default is 8,
+`DefaultMaxConcurrentBranches`, not `GOMAXPROCS`: a Branch spends its time waiting on a Handler's
+I/O, and a default that follows the machine makes the same run behave differently between hosts. A
+bound below 1 is refused by `NewEngine` with `ErrMaxConcurrentBranches`.
+
+**The first outcome by time wins.** The first Branch to fail, or to panic, fails the fork and
+cancels its siblings with the fork's own cause; every later error, a sibling's cancellation
+included, is discarded.
+
+**Cancelling siblings is not cancelling the run.** A sibling's interrupted Step is recorded failed
+with a message naming the sibling's failure, a `core.try` around the fork continues, and a Branch
+still waiting for a slot never starts and is recorded skipped. A Handler cancelled this way sees
+its context end, as for any cancellation.
+
+**A failed fork merges nothing.** A concurrent fork that fails leaves the Board's variables as they
+were before it, the Branches that finished included, so a `core.try` around it continues from a
+state that does not depend on which Branch got furthest. A failed sequential fork keeps the writes
+of the Branches before the one that failed, because they ran in a fixed order and finished first.
+
+**The join merges in declaration order, last wins.** Each Branch works on its own copy of the
+variables as they stood when the fork started, and on success the copies merge into the Board in
+declaration order, whichever finished first. Each Branch's trace joins the fork's in declaration
+order.
+
+**Each Branch walks on its own state.** The walk state is per Branch. The persister, the record and
+the emitter are shared behind locks, and one commit lock is held across `Session.Commit`, so one
+slow commit stalls the other Branches' commits. That is accepted: a commit is bounded by the session
+TTL.
+
+**A Branch's panic is raised again.** It cancels the siblings as a failure does, and once every
+Branch has returned it is re-raised on the goroutine walking the fork. The engine recovers
+nothing.
+
+**`core.end` and `core.return` are refused in a concurrent Branch.** The SDK's validation refuses
+them ([ADR-0039](0039-a-fork-runs-every-branch-whose-condition-holds.md)), so which one ended the
+run never depends on timing.
+
+## Persistence and resume
+
+A concurrent fork's `ForkState` records the Branches it selected, the Base (the Board's variables as
+the fork started) and a concurrent marker, and no `Next` cursor: Branches finish in no order, so
+there is no position to continue from.
+
+Resume runs every selected Branch again from the Base, evaluating no `when`. Within a Branch it
+replays a Host Step from the journal and executes every `core.set_var` again, in declaration order.
+A `core.set_var` records no output, and the Branch's stored variables can be ahead of the outputs
+that were committed, so resume starts from the Base and never from that snapshot. The Branch's
+variables come out as an uninterrupted run's whenever each `core.set_var` expression is a function of
+the Base and the outputs replayed before it.
+
+Resume refuses with `UnresumableBranchError`, before any Step runs, a Branch that holds a
+`core.repeat`, `core.for_each`, `core.try`, nested `core.fork` or Block call in progress whose
+progress contains a `core.set_var` that cannot be re-derived: the passes already run are not run
+again, a failed attempt's writes stay while its outputs are dropped, a finished nested Branch's
+writes are merged nowhere a re-walk replays, and a Block's stored variables are no more a record of
+which writes committed than the Branch's. `Engine.Resume` documents the exact audit.
+
+## Considered Options
+
+- A pool of slots shared by every fork of a run: a Branch holding a slot while its nested fork waits
+  for one deadlocks as soon as the bound is reached.
+- `GOMAXPROCS` as the default bound: a Branch waits on I/O rather than the CPU, and the default would
+  differ between hosts.
+- Merging in completion order: the result would depend on timing.
+- Merging the Branches that finished when the fork fails: the state a `core.try` continues from would
+  depend on how far each sibling got before it was cancelled.
+- Refusing to resume a run stopped inside a concurrent fork: a long fork is the run most worth
+  resuming, and a re-walk from the Base re-derives what the audit above allows.
+- Resuming from the Branch's stored variables: they can be ahead of the committed outputs, so a
+  replayed Step would read a value its output never produced.

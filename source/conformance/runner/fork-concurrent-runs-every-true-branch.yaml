@@ -1,0 +1,63 @@
+# A fork without `concurrent: false` runs every Branch whose `when` holds at
+# the same time. Each Branch calls its own verb, since a scripted verb's
+# results are consumed in call order and overlapping Branches have none. The
+# trace of overlapping Branches is compared as a set.
+description: a concurrent fork runs every Branch whose condition holds
+manifests:
+  components:
+    - { kind: component, use: mail.one, name: One, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
+    - { kind: component, use: mail.two, name: Two, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
+    - { kind: component, use: mail.three, name: Three, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
+    - { kind: component, use: mail.after, name: After, fields: [], outputs: [{ k: sent, label: Sent, t: text }] }
+
+trigger: start
+payload: { count: 5 }
+
+workflow:
+  id: wf_fork_concurrent
+  name: Fork concurrent
+  version: 1
+  status: published
+  triggers:
+    - id: start
+      use: core.manual
+      with:
+        inputs:
+          - { k: count, label: Count, t: number }
+  steps:
+    - id: split
+      use: core.fork
+      branches:
+        - label: One
+          when: "{{triggers.start.count > 1}}"
+          steps:
+            - { id: one, use: mail.one }
+        - label: Two
+          steps:
+            - { id: two, use: mail.two }
+        - label: Many
+          when: "{{triggers.start.count > 10}}"
+          steps:
+            - { id: three, use: mail.three }
+    - { id: after, use: mail.after }
+
+host:
+  mail.one:
+    - output: { sent: one }
+  mail.two:
+    - output: { sent: two }
+  mail.three: []
+  mail.after:
+    - output: { sent: after }
+
+expect:
+  status: succeeded
+  trace: [one, two, split, after]
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      one: succeeded
+      two: succeeded
+      three: skipped
+      after: succeeded
