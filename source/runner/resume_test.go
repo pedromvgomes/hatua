@@ -1730,3 +1730,175 @@ func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T
 		})
 	}
 }
+
+// concurrentRunState is the Run State of wf_concurrent stopped inside its
+// concurrent fork split, which selected branches, holding outputs.
+func concurrentRunState(branches []int, outputs map[Path]map[string]any) RunState {
+	return RunState{
+		RunID: "run_1", WorkflowID: "wf_concurrent", WorkflowVersion: 1, Trigger: "start",
+		Payload: startInput().Payload, Now: startInput().Now,
+		Vars:    map[string]any{"x": "base", "y": "base"},
+		Outputs: outputs,
+		Forks: map[Path]ForkState{"split": {
+			Branches: branches, Concurrent: true,
+			Base: map[string]any{"x": "base", "y": "base"},
+		}},
+	}
+}
+
+func TestResumeRecordsAndTracesEveryRewrittenVariableOfAConcurrentBranch(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	store := NewMemoryStore()
+	storeRunState(t, store, concurrentRunState([]int{0, 1}, map[Path]map[string]any{
+		"lookup":       {"customer": "cust-Ada"},
+		"split.mark_x": nil,
+		"split.one":    {"sent": "to cust-Ada"},
+		"split.note_x": nil,
+	}))
+	var emitted emissions
+	// One Branch at a time, so the clock ticks only for the Branch running.
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store,
+		WithClock(tickingClock()), WithRecorder(emitted.emit), WithMaxConcurrentBranches(1))
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	outlines := emitted.outlines()
+	for _, id := range []string{"mark_x", "note_x"} {
+		run := stepRun(t, result.Execution.Steps, id)
+		if run.Status != hatua.StepSucceeded || run.DurationMS != 1 || run.Error != nil {
+			t.Errorf("rewritten %s = %s after %vms (%+v), want succeeded after the 1ms between its start and its end", id, run.Status, run.DurationMS, run.Error)
+		}
+		if !slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, id+"=running") }) {
+			t.Errorf("emitted %v, want %s marked running before it succeeded", outlines, id)
+		}
+	}
+	if want := []string{"lookup", "mark_x", "one", "note_x", "mark_y", "two", "note_y", "split", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Errorf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestResumeFailsTheForkAtARewrittenVariableThatNoLongerResolves(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	store := NewMemoryStore()
+	// note_x reads steps.one.sent, which the output one committed lacks.
+	storeRunState(t, store, concurrentRunState([]int{0}, map[Path]map[string]any{
+		"lookup":       {"customer": "cust-Ada"},
+		"split.mark_x": nil,
+		"split.one":    {"other": "to cust-Ada"},
+		"split.note_x": nil,
+	}))
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "note_x" || result.FailedStep != "note_x" {
+		t.Fatalf("Resume = %s at %q, %v; want failed at note_x", result.Status, result.FailedStep, err)
+	}
+	if run := stepRun(t, result.Execution.Steps, "note_x"); run.Status != hatua.StepFailed || run.Error == nil {
+		t.Errorf("record of note_x = %s %+v, want failed", run.Status, run.Error)
+	}
+	if want := []string{"lookup", "mark_x", "one"}; !slices.Equal(traceOf(result), want) {
+		t.Errorf("trace = %v, want %v: a rewrite that fails is not traced", traceOf(result), want)
+	}
+}
+
+func TestResumeRunsNothingForABranchIndexTheForkDoesNotHave(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	store := NewMemoryStore()
+	storeRunState(t, store, concurrentRunState([]int{-1, 1, 2}, map[Path]map[string]any{
+		"lookup": {"customer": "cust-Ada"},
+	}))
+	h := newResumeHarness("")
+	engine, _ := storeEngine(t, h.handlers(), store)
+
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if want := map[Path]int{"split.two": 1, "after": 1}; !reflect.DeepEqual(h.calls, want) {
+		t.Errorf("handler calls = %v, want only the second Branch's and after's", h.calls)
+	}
+	if want := []string{"lookup", "mark_y", "two", "note_y", "split", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Errorf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+// guardedFork is a concurrent fork id whose first Branch holds a `core.try`
+// around a `core.repeat` that writes x, their ids suffixed with id so two of
+// them fit on one Board.
+func guardedFork(id string) string {
+	return `
+  - id: ` + id + `
+    use: core.fork
+    branches:
+      - label: Guarded
+        steps:
+          - id: guard_` + id + `
+            use: core.try
+            steps:
+              - id: loop_` + id + `
+                use: core.repeat
+                until: "{{true}}"
+                steps:
+                  - { id: grow_` + id + `, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }
+                  - { id: ping_` + id + `, use: mail.send, with: { to: ping } }
+            handler: [{ id: warn_` + id + `, use: mail.send, with: { to: warn } }]
+      - label: Plain
+        steps: [{ id: plain_` + id + `, use: mail.send, with: { to: plain } }]`
+}
+
+// guardedForksRunState is a Run State of the twoVarDefinition of a guardedFork
+// for each of forks, holding each fork in progress inside the first pass of its
+// loop. Nothing is held at the `core.try` itself, so only the walk from the
+// fork down to the loop reaches it.
+func guardedForksRunState(forks ...string) RunState {
+	state := RunState{
+		RunID: "run_1", WorkflowID: "wf_fork", WorkflowVersion: 1, Trigger: "start",
+		Payload: startInput().Payload, Now: startInput().Now,
+		Vars:    map[string]any{"x": "base", "y": "base"},
+		Outputs: map[Path]map[string]any{},
+		Forks:   map[Path]ForkState{},
+		Loops:   map[Path]LoopState{},
+	}
+	for _, fork := range forks {
+		loop := Path(fork + ".guard_" + fork + ".loop_" + fork)
+		state.Forks[Path(fork)] = ForkState{Branches: []int{0, 1}, Concurrent: true, Base: map[string]any{"x": "base", "y": "base"}}
+		state.Loops[loop] = LoopState{Next: 0}
+		state.Outputs[loop+"#0.grow_"+Path(fork)] = nil
+	}
+	return state
+}
+
+func TestResumeRefusesTheOutermostUnrederivableStepOfTheFirstFork(t *testing.T) {
+	def := loadDefinition(t, twoVarDefinition(guardedFork("first")+guardedFork("second")))
+	store := NewMemoryStore()
+	state := guardedForksRunState("first", "second")
+	// A position naming no Step of the definition refuses nothing.
+	state.Outputs["first.a_ghost"] = nil
+	storeRunState(t, store, state)
+	h := newResumeHarness("")
+	engine, _ := storeEngine(t, h.handlers(), store)
+
+	// Each Resume reads the forks out of a map afresh, so repeating it shows
+	// the refusal does not depend on the order the map yields them in.
+	for range 32 {
+		_, err := engine.Resume(context.Background(), def, "run_1")
+		var unresumable *UnresumableBranchError
+		if !errors.As(err, &unresumable) {
+			t.Fatalf("Resume = %v; want an *UnresumableBranchError", err)
+		}
+		if unresumable.Fork != "first" || unresumable.Path != "first.guard_first" || unresumable.Use != hatua.TryVerb {
+			t.Fatalf("refused %+v, want the core.try first.guard_first of fork first", unresumable)
+		}
+		for _, part := range []string{`"run_1"`, `"first.guard_first"`, `"first"`, hatua.TryVerb} {
+			if !strings.Contains(err.Error(), part) {
+				t.Fatalf("error %q does not name %s", err, part)
+			}
+		}
+	}
+	if len(h.calls) != 0 {
+		t.Errorf("handler calls = %v, want none", h.calls)
+	}
+}

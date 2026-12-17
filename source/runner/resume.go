@@ -7,7 +7,6 @@ import (
 	"iter"
 	"maps"
 	"slices"
-	"strings"
 
 	hatua "hatua.dev/go"
 )
@@ -277,13 +276,12 @@ func rederivable(def hatua.Definition, runID string, state RunState) error {
 	slices.Sort(forks)
 	for _, fork := range forks {
 		for _, position := range positions {
-			// The Steps from the fork down to position, outermost first; a pass
-			// of a loop names no Step of its own.
+			// The Paths from the fork down to position, outermost first; only
+			// those naming a Step are looked at below, so the Path of a loop's
+			// pass, which names none, is passed over.
 			var chain []Path
 			for at := position; at.within(fork); at = at.parent() {
-				if i := strings.LastIndexAny(string(at), ".#"); i < 0 || at[i] != '#' {
-					chain = append(chain, at)
-				}
+				chain = append(chain, at)
 			}
 			slices.Reverse(chain)
 			for _, at := range chain {

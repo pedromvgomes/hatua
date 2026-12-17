@@ -667,3 +667,105 @@ func TestNestedForkUnderASpentRunBudgetRunsItsBranchesOnItsWalk(t *testing.T) {
 		t.Fatalf("trace = %v, want %v", traceOf(result), want)
 	}
 }
+
+func TestInlineBranchFreesItsForkSlotForTheBranchesAfterIt(t *testing.T) {
+	// The outer fork's first Branch takes the budget of 1, so the inner fork's
+	// Branches run on its walk, one slot of 1 between them.
+	ctx, cancel := context.WithTimeout(context.Background(), forkWait)
+	defer cancel()
+	engine, _ := storeEngine(t, sendHandlers(func(context.Context, string) error { return nil }), nil,
+		WithMaxRunBranches(1), WithMaxConcurrentBranches(1))
+	def := loadDefinition(t, twoVarDefinition(`
+  - id: outer
+    use: core.fork
+    branches:
+      - label: Nests
+        steps:
+          - id: inner
+            use: core.fork
+            branches:
+              - label: One
+                steps: [{ id: one, use: mail.send, with: { to: one } }]
+              - label: Two
+                steps: [{ id: two, use: mail.send, with: { to: two } }]
+              - label: Three
+                steps: [{ id: three, use: mail.send, with: { to: three } }]
+      - label: Plain
+        steps: [{ id: plain, use: mail.send, with: { to: plain } }]`))
+
+	result, err := engine.Run(ctx, def, startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"one", "two", "three", "inner", "plain", "outer"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestRunBudgetReturnsEachBranchTokenForTheForksAfterIt(t *testing.T) {
+	// With a budget of 1, each fork's first Branch takes the token and its
+	// second runs on the fork's walk, so the two meet only when the token the
+	// first fork took is back for the second.
+	first, second := newBarrier(2), newBarrier(2)
+	engine, _ := storeEngine(t, sendHandlers(func(_ context.Context, to string) error {
+		if strings.HasPrefix(to, "first") {
+			return first.arrive()
+		}
+		return second.arrive()
+	}), nil, WithMaxRunBranches(1))
+	def := loadDefinition(t, twoVarDefinition(`
+  - id: first
+    use: core.fork
+    branches:
+      - label: A
+        steps: [{ id: first_a, use: mail.send, with: { to: first-a } }]
+      - label: B
+        steps: [{ id: first_b, use: mail.send, with: { to: first-b } }]
+  - id: second
+    use: core.fork
+    branches:
+      - label: A
+        steps: [{ id: second_a, use: mail.send, with: { to: second-a } }]
+      - label: B
+        steps: [{ id: second_b, use: mail.send, with: { to: second-b } }]`))
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+}
+
+func TestBoardRunWithoutABudgetAlwaysTakesABranchToken(t *testing.T) {
+	unbounded := &boardRun{}
+	for range 3 {
+		if !unbounded.takeRunBranch() {
+			t.Fatal("takeRunBranch = false on a boardRun without a budget, want true")
+		}
+	}
+	unbounded.releaseRunBranch()
+
+	bounded := &boardRun{runBranches: make(chan struct{}, 1)}
+	if !bounded.takeRunBranch() || bounded.takeRunBranch() {
+		t.Fatal("a budget of 1 gave out other than exactly one token")
+	}
+	bounded.releaseRunBranch()
+	if !bounded.takeRunBranch() {
+		t.Fatal("takeRunBranch = false after the token was released, want true")
+	}
+}
+
+func TestAcquireHoldsNoSlotOnceItsContextIsDone(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	slots := make(chan struct{}, 1)
+	// A free slot and a done context are both ready, and select takes either:
+	// repeating covers the slot taken and given back as well as the one never
+	// taken.
+	for range 64 {
+		if acquire(ctx, slots) {
+			t.Fatal("acquire = true on a done context, want false")
+		}
+		if len(slots) != 0 {
+			t.Fatal("acquire holds a slot on a done context, want none")
+		}
+	}
+}
