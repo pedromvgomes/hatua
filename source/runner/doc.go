@@ -35,8 +35,9 @@
 // copies merge into the Board in declaration order, last write wins, once every
 // Branch has finished. The first Branch to fail fails the fork and cancels its
 // siblings, and a failed fork merges nothing. A Handler of a concurrent fork's
-// Branch may run beside the Handlers of its siblings, so it shares nothing
-// with them unguarded.
+// Branch may run beside the Handlers of its siblings, and the Host expression
+// functions a Branch's Templates call may run beside each other too, so none of
+// them shares anything unguarded.
 //
 // Every run produces its record, a Workflow Execution (hatua.Execution), built
 // while the run proceeds rather than reconstructed after it: each Step's

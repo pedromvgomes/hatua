@@ -211,7 +211,8 @@ type Option func(*Engine)
 // Template the engine resolves, alongside Hatua's core functions. A Host
 // builds host with expressions.HostFunctions, which refuses a name declared
 // twice: a registry is a map, so a duplicate would otherwise collapse before the
-// engine could report it.
+// engine could report it. A function may be called from several Branches of a
+// concurrent fork at once, so it guards any state it keeps.
 func WithFunctions(host expressions.Registry) Option {
 	return func(e *Engine) { e.host = host }
 }
