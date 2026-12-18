@@ -29,9 +29,23 @@ _Avoid_: consumer, client, parent app
 The program that executes a **Workflow Definition**, calling for each **Step** the handler a **Host**
 registered for its **Component**. Hatua ships one, separate from the SDKs, so that reading and
 validating a definition never carries execution with it — the SDKs themselves never execute. A Runner
-produces a **Workflow Execution** for each run. It supplies the walk and the record of it, and
-nothing else: the code behind a **Component** or a **Function** is the **Host**'s.
-_Avoid_: engine, executor, interpreter, scheduler
+produces a **Workflow Execution** for each run. A **Host** builds one, starts it, and submits
+definitions to it; the Runner schedules the runs, wakes the ones that wait, and supplies the walk and
+the record of it. The code behind a **Component** or a **Function** is the **Host**'s.
+_Avoid_: engine, executor, interpreter
+
+**Wait**:
+A **Step** that parks its run until a time (`core.wait`) or until a **Signal** arrives
+(`core.signal`). The run is `waiting` while it is parked: no worker holds it, no **Execution
+Session** is open, and any worker that serves the same **Store** can carry it on when the **Wait**
+ends. A **Signal** that no **Wait** has asked for yet is kept, never applied early.
+_Avoid_: sleep, pause, suspend, hold
+
+**Signal**:
+A named message with a payload a **Host** sends to one run, from whatever mechanism it has. The
+oldest **Signal** of a name satisfies the next `core.signal` **Step** that waits on that name, and its
+payload becomes that **Step**'s output.
+_Avoid_: event, webhook, message, trigger
 
 **Run State**:
 What a **Runner** persists of one run so a worker that did not start it can carry it on: step
@@ -60,8 +74,9 @@ designer.
 _Avoid_: lock, lease, run lock, ownership
 
 **Store**:
-The port a **Host** implements so a **Runner** can keep **Run States**, the journal and
-**Checkpoints** in whatever backend the **Host** already runs. It is reached only through an
+The port a **Host** implements so a **Runner** can keep **Run States**, the journal,
+**Checkpoints** and the **Signals** sent to a run in whatever backend the **Host** already runs, and
+can find the runs that are ready to continue. A run is reached only through an
 **Execution Session**, and nothing in it encrypts. Hatua ships an in-memory one and no other: the
 **Host** owns storage.
 _Avoid_: database, repository, persistence layer, backend
