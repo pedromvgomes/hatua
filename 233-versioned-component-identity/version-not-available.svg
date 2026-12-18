@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="460" viewBox="0 0 960 460" font-family="Space Grotesk, system-ui, sans-serif">
+  <rect width="960" height="460" fill="#f6f7f9"/>
+  <!-- canvas -->
+  <text x="32" y="40" font-size="12" fill="#6b7387" letter-spacing="1">CANVAS · PREVIEW OF VERSION 4</text>
+  <g transform="translate(60,80)">
+    <rect width="280" height="76" rx="10" fill="#fff" stroke="#d9dde6"/>
+    <text x="16" y="30" font-size="15" font-weight="600" fill="#232d47">Fetch inbox</text>
+    <text x="16" y="52" font-size="12" fill="#6b7387">component.mail.fetch · s1</text>
+  </g>
+  <line x1="200" y1="156" x2="200" y2="200" stroke="#b8bfcc" stroke-width="2"/>
+  <g transform="translate(60,200)">
+    <rect width="280" height="76" rx="10" fill="#fff" stroke="#c2410c" stroke-width="2"/>
+    <text x="16" y="30" font-size="15" font-weight="600" fill="#232d47">Send email</text>
+    <text x="16" y="52" font-size="12" fill="#6b7387">component.email.send · s2</text>
+    <circle cx="258" cy="22" r="10" fill="#c2410c"/>
+    <text x="258" y="26.5" font-size="13" font-weight="700" fill="#fff" text-anchor="middle">!</text>
+  </g>
+  <text x="60" y="310" font-size="11" fill="#6b7387">Verb shown without its version suffix; the file holds component.email.send@1</text>
+  <!-- inspector -->
+  <g transform="translate(560,40)">
+    <rect width="370" height="390" rx="12" fill="#fff" stroke="#d9dde6"/>
+    <text x="20" y="34" font-size="12" fill="#6b7387" letter-spacing="1">INSPECTOR</text>
+    <text x="20" y="66" font-size="18" font-weight="600" fill="#232d47">Send email</text>
+    <text x="20" y="88" font-size="12" fill="#6b7387">component.email.send · s2</text>
+    <rect x="20" y="108" width="330" height="70" rx="8" fill="#fff4ed" stroke="#f3c3a5"/>
+    <circle cx="40" cy="130" r="9" fill="#c2410c"/>
+    <text x="40" y="134.5" font-size="12" font-weight="700" fill="#fff" text-anchor="middle">!</text>
+    <text x="58" y="134" font-size="13" font-weight="600" fill="#7c2d12">This version of Send email is not available.</text>
+    <text x="58" y="156" font-size="12" fill="#7c2d12">The step can't run until it uses an available one.</text>
+    <text x="20" y="212" font-size="12" fill="#6b7387">To</text>
+    <rect x="20" y="220" width="330" height="34" rx="6" fill="#f6f7f9" stroke="#e3e6ec"/>
+    <text x="32" y="242" font-size="13" fill="#232d47">{{ var.digest_to }}</text>
+    <text x="20" y="282" font-size="12" fill="#6b7387">Subject</text>
+    <rect x="20" y="290" width="330" height="34" rx="6" fill="#f6f7f9" stroke="#e3e6ec"/>
+    <text x="32" y="312" font-size="13" fill="#232d47">Daily digest</text>
+    <text x="20" y="360" font-size="11" fill="#6b7387">Read-only: previewing a published version</text>
+  </g>
+</svg>
