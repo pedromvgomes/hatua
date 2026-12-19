@@ -362,7 +362,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	e := &Engine{
 		registry:              reg,
-		manifests:             slices.Clone(manifests),
+		manifests:             cloneManifests(manifests),
 		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
 		repeatCeiling:         DefaultRepeatCeiling,
 		maxConcurrentBranches: DefaultMaxConcurrentBranches,
@@ -420,6 +420,34 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		e.hostSpecs = append(e.hostSpecs, spec)
 	}
 	return e, nil
+}
+
+// cloneManifests returns a deep copy of manifests, so the Engine's field
+// declarations, which decide what the record masks, cannot be changed through
+// slices the Host still holds.
+func cloneManifests(manifests []hatua.Manifest) []hatua.Manifest {
+	out := make([]hatua.Manifest, len(manifests))
+	for i, m := range manifests {
+		m.Fields = slices.Clone(m.Fields)
+		for j := range m.Fields {
+			f := &m.Fields[j]
+			f.Options = slices.Clone(f.Options)
+			f.EntryTypes = slices.Clone(f.EntryTypes)
+			f.When = slices.Clone(f.When)
+		}
+		m.Outputs = cloneOutputs(m.Outputs)
+		m.Metadata = slices.Clone(m.Metadata)
+		out[i] = m
+	}
+	return out
+}
+
+func cloneOutputs(outputs []hatua.Output) []hatua.Output {
+	out := slices.Clone(outputs)
+	for i := range out {
+		out[i].Of = cloneOutputs(out[i].Of)
+	}
+	return out
 }
 
 // RunInput is what starts one run.

@@ -3937,3 +3937,39 @@ func TestEngineRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	result, err := engine.Run(context.Background(), def, startInput())
 	wantUnknownTriggerVersion(t, result, err, rec)
 }
+
+func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
+	manifests := loadEngineManifests(t)
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	err = reg.Register("component.vault.call@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	engine, err := NewEngine(reg, append(manifests, vault...), WithRunContext(engineContextKeys))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	for _, m := range vault {
+		for i := range m.Fields {
+			m.Fields[i].Kind = "text"
+		}
+	}
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	call := stepRun(t, result.Execution.Steps, "call")
+	if got, _ := call.ResolvedInput.(map[string]any); got["token"] != SecretPlaceholder {
+		t.Fatalf("call resolved_input = %#v, want the token masked", call.ResolvedInput)
+	}
+}
