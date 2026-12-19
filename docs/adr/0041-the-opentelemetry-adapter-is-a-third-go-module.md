@@ -2,7 +2,7 @@
 
 The runner ([ADR-0030](0030-the-runner-is-its-own-module.md)) reports a run to the Observers a
 Host registers, and a Host that wants those reports as OpenTelemetry traces registers an adapter.
-The adapter is its own Go module, `hatua.dev/runner/otel`, in `source/runner/otel`, so the runner's
+The adapter is its own Go module, `hatua.dev/runner-otel`, in `source/runner/otel`, so the runner's
 `go.mod` gains no OpenTelemetry dependency and a Host that does not trace never resolves one.
 
 ## Decisions
@@ -19,12 +19,12 @@ have to decide those itself and drift from it. The adapter starts its spans thro
 module's start and end form, and adds only the attributes that belong to a run: run id, workflow id
 and version, trigger id, Step id and attempt, status.
 
-**Its path is `source/runner/otel`.** It sits beside the code it adapts. The go command excludes a
+**Its directory is `source/runner/otel` and its import path `hatua.dev/runner-otel`.** The directory sits beside the code it adapts. The import path is a sibling of `hatua.dev/runner` and not nested in it, because go-vanity refuses a registry key nested inside another. The go command excludes a
 nested module's directory from the runner's module zip. It declares `bump_on: [source/runner]` in
 `.toleo.yaml`, so a runner release is an adapter release whose `require` names it, as an SDK
 release is a runner release ([ADR-0034](0034-go-modules-are-released-by-toleo.md)). Its tag is
 `source/runner/otel/vX.Y.Z`, served by go-vanity ([ADR-0037](0037-the-go-modules-resolve-through-go-vanity.md))
-once the `hatua.dev` registry lists `runner/otel` at that directory.
+once the `hatua.dev` registry lists `runner-otel` at that directory.
 
 ## Considered options
 
