@@ -1,6 +1,9 @@
 package hatua
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // LoadManifests decodes with KnownFields(true), so any key the schema accepts
 // and this package's structs do not rejects the *whole catalogue file* — not
@@ -47,5 +50,13 @@ func TestLoadManifestsRefusesAUseThatIsNotAVersionedVerb(t *testing.T) {
 		if _, err := LoadManifests([]byte(catalogue)); err == nil {
 			t.Errorf("catalogue with use %q was accepted", use)
 		}
+	}
+}
+
+func TestLoadManifestsRefusesACatalogueDeclaringAUseTwice(t *testing.T) {
+	entry := "  - kind: component\n    use: component.vault.call@1\n    name: N\n    fields: []\n    outputs: []\n"
+	_, err := LoadManifests([]byte("components:\n" + entry + entry))
+	if err == nil || !strings.Contains(err.Error(), "component.vault.call@1") {
+		t.Fatalf("err = %v, want one naming the repeated use", err)
 	}
 }

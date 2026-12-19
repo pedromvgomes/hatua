@@ -59,6 +59,9 @@ var (
 	// ErrSessionTTL reports a session ttl of zero or less given through
 	// WithSessionTTL.
 	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
+	// ErrDuplicateManifest reports two of the Host's manifests declaring the
+	// same use. The error names it.
+	ErrDuplicateManifest = errors.New("runner: more than one manifest declares the use")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -350,7 +353,9 @@ type Engine struct {
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
 // given a budget below 1, one wrapping ErrSessionTTL when WithSessionTTL is
 // given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
-// with a core function.
+// with a core function. It returns an error wrapping ErrDuplicateManifest
+// when two of manifests declare the same use: the later would silently replace
+// the earlier, and with it the earlier's `secret` annotations.
 func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
@@ -371,7 +376,12 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	for _, manifest := range hatua.CoreManifests() {
 		e.byUse[manifest.Use] = manifest
 	}
+	host := make(map[string]bool, len(e.manifests))
 	for _, manifest := range e.manifests {
+		if host[manifest.Use] {
+			return nil, fmt.Errorf("%w: %q", ErrDuplicateManifest, manifest.Use)
+		}
+		host[manifest.Use] = true
 		e.byUse[manifest.Use] = manifest
 	}
 	for _, opt := range opts {

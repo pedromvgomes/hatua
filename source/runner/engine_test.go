@@ -1040,6 +1040,14 @@ func TestNewEngineRejectsANilRegistry(t *testing.T) {
 	}
 }
 
+func TestNewEngineRefusesTwoManifestsForOneUse(t *testing.T) {
+	manifest := hatua.Manifest{Use: "component.vault.call@1"}
+	_, err := NewEngine(NewRegistry(), []hatua.Manifest{manifest, manifest})
+	if !errors.Is(err, ErrDuplicateManifest) || !strings.Contains(err.Error(), "component.vault.call@1") {
+		t.Fatalf("err = %v, want ErrDuplicateManifest naming the use", err)
+	}
+}
+
 func TestInvalidDefinitionErrorNamesTheFirstDiagnostic(t *testing.T) {
 	err := &InvalidDefinitionError{Diagnostics: []hatua.Diagnostic{{
 		Code: hatua.CodeFieldRequired, Message: "To is required.", StepID: "notify",

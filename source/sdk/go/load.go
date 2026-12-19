@@ -257,8 +257,15 @@ func LoadManifests(data []byte) ([]Manifest, error) {
 
 // checkManifestUses refuses a manifest whose `use` is not a versioned core or
 // component verb: a block is the document's own and a manifest never declares one.
+// It refuses a catalogue that declares one use twice, since the later entry
+// would silently replace the earlier, secret annotations included.
 func checkManifestUses(manifests []Manifest) error {
+	seen := make(map[string]bool, len(manifests))
 	for _, manifest := range manifests {
+		if seen[manifest.Use] {
+			return fmt.Errorf("Component Manifest: use %q is declared more than once", manifest.Use)
+		}
+		seen[manifest.Use] = true
 		if parsed, ok := ParseUse(manifest.Use); !ok || parsed.Root == "block" {
 			return fmt.Errorf("Component Manifest: use %q is not a versioned core or component verb", manifest.Use)
 		}
