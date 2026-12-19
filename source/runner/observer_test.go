@@ -1513,6 +1513,10 @@ func outerHandlerContext(t *testing.T) context.Context {
 }
 
 func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResources(t *testing.T) {
+	outerCtx := outerHandlerContext(t)
+	if err := SaveCheckpoint(outerCtx, "outer"); err != nil {
+		t.Fatal(err)
+	}
 	probe := &scopeProbe{}
 	reg := NewRegistry()
 	var handlerSees string
@@ -1534,7 +1538,7 @@ func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResou
     use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }`))
 
-	if _, err := inner.Run(outerHandlerContext(t), def, startInput()); err != nil {
+	if _, err := inner.Run(outerCtx, def, startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	for _, event := range []string{"RunStarted", "StepStarted", "AttemptStarted"} {
@@ -1543,8 +1547,11 @@ func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResou
 			t.Errorf("%s saw %q, want %q", event, got, want)
 		}
 	}
-	if want := "save=<nil> resources=true"; handlerSees != want {
-		t.Errorf("inner Handler saw %q, want the inherited scopes: %q", handlerSees, want)
+	if want := fmt.Sprintf("save=%v resources=false", ErrNoStore); handlerSees != want {
+		t.Errorf("inner Handler saw %q, want neither scope: %q", handlerSees, want)
+	}
+	if got, found, err := LoadCheckpoint[string](outerCtx); err != nil || !found || got != "outer" {
+		t.Errorf("outer Checkpoint = %q, %t, %v; want it untouched", got, found, err)
 	}
 }
 
