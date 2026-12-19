@@ -21,6 +21,14 @@ the runner. A bare verb read as "latest" is exactly the drift this decision remo
 `@1` it is a second spelling of one identity. Every document, fixture and manifest is rewritten at
 once, the same way ADR-0014 renamed `email.send` with no fallback spelling.
 
+**A malformed `use` is one problem.** A bare verb, a verb under no root (ADR-0014's closed roots,
+enforced here for the first time) and a versioned `block.` all raise `COMPONENT_MALFORMED` in both
+validators, ahead of any block or manifest lookup, and the manifest schema, Go's manifest loader and
+the runner's handler registry refuse the same shapes. It is a diagnostic rather than a schema
+pattern on the definition, so the document still projects and the canvas marks the Step. Its
+message quotes the `use` exactly as written, suffix and all — the one problem message that does:
+a malformed `use` is not a versioned verb, and what was typed is the only thing that finds it.
+
 **A version is an immutable positive integer.** Any change to a Component's **Contract** or to
 behaviour a run could observe is a new `@N+1`, declared beside the old one; the old one stays
 declared and handled for as long as a run or a **Published Version** uses it. A change nothing can
