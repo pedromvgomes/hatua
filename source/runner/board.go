@@ -206,7 +206,7 @@ func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (c
 		}
 		if observed {
 			end := StepEnd{StepInfo: info, Status: status, FinishedAt: b.engine.clock(), Failure: failure}
-			end.Duration = end.FinishedAt.Sub(info.StartedAt)
+			end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
 			b.engine.stepFinished(own, end)
 		}
 		b.engine.logStepFinished(ctx, path, step.Use, status, time.Since(began), failure)
@@ -656,7 +656,7 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 	returned := false
 	defer func() {
 		end := AttemptEnd{AttemptInfo: info, FinishedAt: b.engine.clock()}
-		end.Duration = end.FinishedAt.Sub(info.StartedAt)
+		end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
 		end.Failure = observedFailure(err, b.persist)
 		if !returned {
 			end.Failure = panicFailure()

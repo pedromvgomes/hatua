@@ -741,7 +741,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 			if !ended {
 				end.FinishedAt = e.clock()
 			}
-			end.Duration = end.FinishedAt.Sub(info.StartedAt)
+			end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
 			e.runFinished(own, end)
 		}
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)

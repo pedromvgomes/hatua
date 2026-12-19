@@ -1170,3 +1170,45 @@ func TestAHandlerPanicEndsTheRecordedStepAndRunFailed(t *testing.T) {
 		t.Fatalf("final outline %q leaves a Step running", got)
 	}
 }
+
+// durationLog records the Duration of every run, Step and attempt it is told
+// has finished.
+type durationLog struct {
+	NopObserver
+	mu        sync.Mutex
+	durations map[string]time.Duration
+}
+
+func (d *durationLog) set(kind string, v time.Duration) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.durations[kind] = v
+}
+
+func (d *durationLog) RunFinished(_ context.Context, end RunEnd)   { d.set("run", end.Duration) }
+func (d *durationLog) StepFinished(_ context.Context, end StepEnd) { d.set("step", end.Duration) }
+func (d *durationLog) AttemptFinished(_ context.Context, end AttemptEnd) {
+	d.set("attempt", end.Duration)
+}
+
+func TestDurationsAreZeroWhenTheHostClockStepsBackward(t *testing.T) {
+	at := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	backward := func() time.Time {
+		at = at.Add(-time.Second)
+		return at
+	}
+	log := &durationLog{durations: map[string]time.Duration{}}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), nil, WithObserver(log), WithClock(backward))
+
+	if _, err := engine.Run(context.Background(), policyDefinition(t, "{ attempts: 1 }"), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, kind := range []string{"run", "step", "attempt"} {
+		d, ok := log.durations[kind]
+		if !ok {
+			t.Errorf("no %s finished event", kind)
+		} else if d != 0 {
+			t.Errorf("%s Duration = %v, want 0 under a backward clock", kind, d)
+		}
+	}
+}
