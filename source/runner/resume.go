@@ -117,9 +117,11 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //     fork's starting variables and the outputs replayed before it — true
 //     unless it calls an impure function;
 //   - a `core.repeat` or `core.for_each` in progress continues at the pass it
-//     stored, after the passes it completed in the record, a `core.for_each`
-//     over the list it stored, and a `core.repeat` counting the passes it
-//     already ran against its ceiling;
+//     stored, a `core.for_each` over the list it stored, and a `core.repeat`
+//     counting the passes it already ran against its ceiling. The record
+//     lists the passes it completed before the resume as succeeded, with no
+//     duration and none of their body's accounts: the Run State keeps only
+//     their count;
 //   - a `core.try` whose handler had started runs its handler again with the
 //     failure it caught, never its body, the record holding the body's
 //     accounts as its last attempt left them; any other `core.try` in progress
@@ -167,7 +169,11 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // its output, how long it ran, and for a container its children's and its
 // passes' — as does each Step listed flat after it. A container in progress
 // is restarted in the record as the walk re-enters it, keeping what it
-// recorded at its last commit point. Result.Steps lists replayed Steps as
+// recorded at its last commit point but for a loop's completed passes, which
+// keep only their count. A resumed run's record is the one an uninterrupted
+// run gives, except that a loop the run stopped inside lists the passes it
+// completed before the resume with no duration and none of their body's
+// accounts. Result.Steps lists replayed Steps as
 // completed, where the walk reached them.
 func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	if runID == "" {

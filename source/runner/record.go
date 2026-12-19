@@ -368,6 +368,26 @@ func (r *record) progress(w *walk, step hatua.Step) []StepRecord {
 	return r.accountLocked(w, step)
 }
 
+// loopProgress is the loop step's own account in the list w stands in, without
+// its passes: what a Run State keeps of a loop in progress, whose own account
+// does not change from one pass to the next. Leaving the passes out keeps a
+// pass boundary's work from growing with the passes already run. It is nil for
+// a nil *record, and for a step the list does not hold.
+func (r *record) loopProgress(w *walk, step hatua.Step) []StepRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
+	if entry == nil {
+		return nil
+	}
+	own := *entry
+	own.iterations = nil
+	return []StepRecord{own.stored()}
+}
+
 // completed is progress for step succeeding at the instant at with output:
 // step marked succeeded, and each Step listed flat after it still pending
 // skipped, as finish marks them. finish measures step's success to at too, so

@@ -929,11 +929,11 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	if got := commits[len(commits)-1].state.Records["call"][0].Input; !reflect.DeepEqual(got, masked) {
 		t.Errorf("stored account of call resolved %#v, want %#v", got, masked)
 	}
-	passed := commitWith(t, commits, "each#1.again", hatua.StepSucceeded).state.Loops["each"].Record
-	if len(passed) != 1 || len(passed[0].Passes) != 1 {
-		t.Fatalf("stored account of each in its second pass = %+v, want its first pass", passed)
+	each := commits[len(commits)-1].state.Records["each"]
+	if len(each) != 1 || len(each[0].Passes) != 2 || len(each[0].Passes[0].Steps) != 1 {
+		t.Fatalf("stored account of each = %+v, want both its passes", each)
 	}
-	if got := passed[0].Passes[0].Steps[0].Input; !reflect.DeepEqual(got, map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}) {
+	if got := each[0].Passes[0].Steps[0].Input; !reflect.DeepEqual(got, map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}) {
 		t.Errorf("stored account of the first pass's call resolved %#v, want its token masked", got)
 	}
 	// The definition is the one place the token is written, as its author

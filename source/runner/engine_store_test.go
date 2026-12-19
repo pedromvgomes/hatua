@@ -339,8 +339,8 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 	if progress.Next != 1 || !reflect.DeepEqual(progress.Items, []any{"a", "b"}) {
 		t.Errorf("for_each progress in its second pass = %+v, want Next 1 over [a b]", progress)
 	}
-	if record := progress.Record; len(record) != 1 || len(record[0].Passes) != 1 || record[0].Passes[0].Status != hatua.StepSucceeded {
-		t.Errorf("for_each record in its second pass = %+v, want its first pass succeeded", record)
+	if record := progress.Record; len(record) != 1 || record[0].Status != hatua.StepRunning || len(record[0].Passes) != 0 {
+		t.Errorf("for_each record in its second pass = %+v, want its own account running, without its passes", record)
 	}
 	if _, kept := second.Outputs["each#0.item"]; kept {
 		t.Errorf("the first pass's output is kept into the second pass")

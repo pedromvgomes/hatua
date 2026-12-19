@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -813,5 +814,75 @@ func TestNilPersisterHasNoRunID(t *testing.T) {
 	var p *persister
 	if got := p.run(); got != "" {
 		t.Fatalf("run() = %q, want empty", got)
+	}
+}
+
+// countedRepeatDefinition repeats a Step with a large output as many times as
+// its trigger's `passes` says.
+const countedRepeatDefinition = `
+id: wf_counted
+name: Counted
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: count, t: number, value: 0 }
+steps:
+  - id: spin
+    use: core.repeat@1
+    until: "{{var.count >= triggers.start.passes}}"
+    steps:
+      - id: again
+        use: core.set_var@1
+        with: { key: count, value: "{{var.count + 1}}" }
+      - id: ping
+        use: component.mail.send@1
+        with: { to: spin }
+`
+
+func TestALoopsStoredProgressDoesNotGrowWithThePassesItCompleted(t *testing.T) {
+	big := strings.Repeat("x", 1<<10)
+	handlers := map[string]Handler{
+		"component.mail.send@1": func(context.Context, map[string]any) (map[string]any, error) {
+			return map[string]any{"sent": big}, nil
+		},
+	}
+	// lastBoundary is the loop's stored progress at the last pass boundary of a
+	// run of passes passes, encoded as a Store writes it, Next aside.
+	lastBoundary := func(passes int) []byte {
+		store, _ := newSpyStore()
+		engine, _ := storeEngine(t, handlers, store)
+		in := startInput()
+		in.Payload = map[string]any{"passes": passes}
+		if _, err := engine.Run(context.Background(), loadDefinition(t, countedRepeatDefinition), in); err != nil {
+			t.Fatalf("Run of %d passes: %v", passes, err)
+		}
+		var last LoopState
+		for _, c := range store.accepted() {
+			loop, ok := c.state.Loops["spin"]
+			if !ok {
+				continue
+			}
+			for _, account := range loop.Record {
+				if len(account.Passes) != 0 {
+					t.Fatalf("stored progress of %d passes holds passes %+v, want none", passes, account.Passes)
+				}
+			}
+			last = loop
+		}
+		if last.Next != passes || !last.Done {
+			t.Fatalf("last stored progress of %d passes = %+v, want Next %d and Done", passes, last, passes)
+		}
+		last.Next = 0
+		encoded, err := json.Marshal(last)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		return encoded
+	}
+	if few, many := lastBoundary(5), lastBoundary(50); !bytes.Equal(few, many) {
+		t.Errorf("stored progress after 50 passes =\n%s\nwant what it is after 5\n%s", many, few)
 	}
 }

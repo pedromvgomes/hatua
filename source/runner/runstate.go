@@ -169,9 +169,13 @@ type LoopState struct {
 	// it would add runs its body's Steps once more. A `core.for_each` is
 	// never Done.
 	Done bool `json:"done,omitempty"`
-	// Record is the loop's account in the run's record at its last pass
-	// boundary, holding every pass it completed; a resumed loop restores it
-	// before running its next pass.
+	// Record is the loop's own account in the run's record, without its
+	// passes: a resumed loop restores it before running its next pass, with
+	// one pass for each of the Next it completed, succeeded and holding none of
+	// its body's accounts. The Run State keeps no pass's body, so what a pass
+	// boundary stores and every commit copies does not grow with the passes
+	// already run; a loop resumed mid-way records the resolved input and
+	// output of only the passes run since the resume.
 	Record []StepRecord `json:"record,omitempty"`
 }
 
@@ -638,7 +642,9 @@ func (p *persister) forkAt(path Path) (ForkState, bool) {
 
 // loopAt is the progress of the loop at path, and whether it has any: a loop
 // that has progressed continues at its Next pass, and a `core.for_each`
-// iterates its Items rather than resolving its list.
+// iterates its Items rather than resolving its list. Its Record lists each of
+// the Next passes the loop completed as succeeded, holding none of its body's
+// accounts, which the Run State does not keep.
 func (p *persister) loopAt(path Path) (LoopState, bool) {
 	if p == nil {
 		return LoopState{}, false
@@ -646,6 +652,14 @@ func (p *persister) loopAt(path Path) (LoopState, bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	loop, ok := p.state.Loops[path]
+	if len(loop.Record) > 0 {
+		own := loop.Record[0]
+		own.Passes = nil
+		for i := range max(loop.Next, 0) {
+			own.Passes = append(own.Passes, PassRecord{Index: i, Status: hatua.StepSucceeded})
+		}
+		loop.Record = []StepRecord{own}
+	}
 	return loop, ok
 }
 
@@ -1074,8 +1088,9 @@ func (p *persister) enterLoop(path Path, items []any) {
 }
 
 // passed commits that the loop step at path has completed n passes, with its
-// account in rec, dropping everything its last pass's body entered: a later
-// pass reads nothing an earlier one recorded. w is the walk the loop runs on.
+// own account in rec as LoopState.Record keeps it, dropping everything its
+// last pass's body entered: a later pass reads nothing an earlier one
+// recorded. w is the walk the loop runs on.
 func (p *persister) passed(ctx context.Context, rec *record, w *walk, step hatua.Step, path Path, n int) error {
 	if p == nil {
 		return nil
@@ -1087,8 +1102,8 @@ func (p *persister) passed(ctx context.Context, rec *record, w *walk, step hatua
 	}
 	loop := p.state.Loops[path]
 	loop.Next = n
-	if p.session != nil {
-		loop.Record = rec.progress(w, step)
+	if p.session != nil && loop.Record == nil {
+		loop.Record = rec.loopProgress(w, step)
 	}
 	p.state.Loops[path] = loop
 	p.track(path)
@@ -1097,11 +1112,11 @@ func (p *persister) passed(ctx context.Context, rec *record, w *walk, step hatua
 }
 
 // untilHeld commits that the `core.repeat` step at path has run n passes and
-// its `until` held after the last, with its account in rec, dropping
-// everything that pass's body entered. It commits before the repeat's own
-// completion, so a run that stops between the two resumes into a repeat that
-// completes without evaluating `until` again. w is the walk the repeat runs
-// on.
+// its `until` held after the last, with its own account in rec as
+// LoopState.Record keeps it, dropping everything that pass's body entered. It
+// commits before the repeat's own completion, so a run that stops between the
+// two resumes into a repeat that completes without evaluating `until` again.
+// w is the walk the repeat runs on.
 func (p *persister) untilHeld(ctx context.Context, rec *record, w *walk, step hatua.Step, path Path, n int) error {
 	if p == nil {
 		return nil
@@ -1111,9 +1126,9 @@ func (p *persister) untilHeld(ctx context.Context, rec *record, w *walk, step ha
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
-	loop := LoopState{Next: n, Done: true}
-	if p.session != nil {
-		loop.Record = rec.progress(w, step)
+	loop := LoopState{Next: n, Done: true, Record: p.state.Loops[path].Record}
+	if p.session != nil && loop.Record == nil {
+		loop.Record = rec.loopProgress(w, step)
 	}
 	p.state.Loops[path] = loop
 	p.track(path)
