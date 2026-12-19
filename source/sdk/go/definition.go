@@ -26,6 +26,11 @@ const (
 )
 
 // Definition is a Workflow Definition — read and written by the builder.
+//
+// LoadDefinition is the entry point for a definition that comes from outside the
+// process: it holds the document to its alias budget. Decoding a Definition
+// directly with yaml.Unmarshal or a yaml.Decoder skips that budget, because each
+// Step's `with` decodes through a decoder of its own.
 type Definition struct {
 	ID      string `yaml:"id"`
 	Name    string `yaml:"name"`
@@ -164,6 +169,10 @@ type With map[string]any
 // `until: 2030-01-31T09:00:00Z` is a time.Time here and a string there, and a
 // field judged by its text is judged two ways. A date-only `2030-01-31` keeps
 // its text too, so it is refused as the builder refuses it.
+//
+// The decode runs through a decoder of its own, so the alias budget
+// LoadDefinition applies to the whole document does not reach it; a definition
+// from outside the process is read with LoadDefinition.
 //
 // The retagged nodes are restored once the With has decoded. An alias reaches
 // its anchor's node in the document tree the outer decoder is still walking, so
