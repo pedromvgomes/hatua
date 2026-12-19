@@ -353,6 +353,7 @@ func loopListType(
 // a block is ordinary building.
 func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	out := []Diagnostic{}
+	names := displayNames(byUse)
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
 		if _, ok := ParseUse(step.Use); !ok {
@@ -380,7 +381,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{StepID: step.ID, BlockID: ref.Board},
-			map[string]string{"name": DisplayVerb(step.Use)},
+			map[string]string{"name": unknownName(names, step.Use)},
 		))
 	})
 
@@ -399,11 +400,40 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{TriggerID: trigger.ID},
-			map[string]string{"name": DisplayVerb(trigger.Use)},
+			map[string]string{"name": unknownName(names, trigger.Use)},
 		))
 	}
 
 	return out
+}
+
+// displayNames maps each unversioned verb to the name of its highest declared
+// version that has one, so a problem about a version nobody declares can name
+// the Component by what the user reads.
+func displayNames(byUse map[string]Manifest) map[string]string {
+	highest := map[string]int{}
+	names := map[string]string{}
+	for use, manifest := range byUse {
+		parsed, ok := ParseUse(use)
+		if !ok || parsed.Root == "block" || manifest.Name == "" {
+			continue
+		}
+		verb := DisplayVerb(use)
+		if version, seen := highest[verb]; !seen || parsed.Version > version {
+			highest[verb] = parsed.Version
+			names[verb] = manifest.Name
+		}
+	}
+	return names
+}
+
+// unknownName is the display name another declared version gives the verb, or
+// the verb without its suffix when none is declared.
+func unknownName(names map[string]string, use string) string {
+	if name, ok := names[DisplayVerb(use)]; ok {
+		return name
+	}
+	return DisplayVerb(use)
 }
 
 // MalformedContainers holds the verbs Hatua interprets structurally to what

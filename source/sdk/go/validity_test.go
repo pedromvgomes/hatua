@@ -523,3 +523,21 @@ func TestAMalformedUseIsReportedAndNotLookedUp(t *testing.T) {
 		t.Fatalf("unexpected unknown diagnostic %+v", unknown)
 	}
 }
+
+func TestUnknownComponentNamesTheHighestDeclaredVersionsDisplayName(t *testing.T) {
+	manifests := []Manifest{
+		{Kind: KindComponent, Use: "component.email.send@2", Name: "Send email"},
+		{Kind: KindComponent, Use: "component.email.send@3", Name: "Send email v3"},
+		{Kind: KindComponent, Use: "component.email.send@4"},
+	}
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Triggers: []Trigger{{ID: "t", Use: "component.email.send@9"}},
+		Steps:    []Step{{ID: "s", Use: "component.email.send@1"}},
+	}
+	want := "This version of Send email v3 is not available."
+	found := UnknownComponents(doc, indexByUse(manifests))
+	if len(found) != 2 || found[0].Message != want || found[1].Message != want {
+		t.Fatalf("expected two diagnostics reading %q, got %+v", want, found)
+	}
+}

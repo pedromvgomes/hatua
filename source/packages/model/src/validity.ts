@@ -240,6 +240,8 @@ export function missingRequiredFields(
  */
 export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIndex): Diagnostic[] {
   const out: Diagnostic[] = []
+  const names = displayNames(manifests)
+  const nameOf = (use: string): string => names.get(displayVerb(use)) ?? displayVerb(use)
 
   for (const { step, board } of walkDocument(doc)) {
     if (!parseUse(step.use)) {
@@ -262,7 +264,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       raise(
         'COMPONENT_UNKNOWN',
         { stepId: step.id, ...boardOn(board) },
-        { name: displayVerb(step.use) },
+        { name: nameOf(step.use) },
       ),
     )
   }
@@ -274,11 +276,31 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
     }
     if (manifests.has(trigger.use)) continue
     out.push(
-      raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: displayVerb(trigger.use) }),
+      raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }),
     )
   }
 
   return out
+}
+
+/**
+ * Each unversioned verb's display name: the `name` of its highest declared
+ * version that has one, so a problem about a version nobody declares can name
+ * the Component by what the user reads.
+ */
+function displayNames(manifests: ManifestIndex): Map<string, string> {
+  const highest = new Map<string, number>()
+  const names = new Map<string, string>()
+  for (const [use, manifest] of manifests) {
+    const parsed = parseUse(use)
+    if (!parsed || parsed.root === 'block' || !manifest.name) continue
+    const verb = displayVerb(use)
+    if (parsed.version > (highest.get(verb) ?? -1)) {
+      highest.set(verb, parsed.version)
+      names.set(verb, manifest.name)
+    }
+  }
+  return names
 }
 
 /**

@@ -228,14 +228,33 @@ describe('unknown components', () => {
     const found = unknownComponents(
       workflow([
         { id: 's1', use: 'component.email.send' },
-        { id: 's2', use: 'component.email.send@2' },
+        { id: 's2', use: 'component.gone@2' },
       ]),
       CATALOGUE,
     )
     expect(found[0]).toMatchObject({ code: 'COMPONENT_MALFORMED', blocks: 'edit', stepId: 's1' })
     expect(found[0]?.message).toContain('"component.email.send"')
     expect(found[1]).toMatchObject({ code: 'COMPONENT_UNKNOWN', stepId: 's2' })
-    expect(found[1]?.message).toBe('This version of component.email.send is not available.')
+    expect(found[1]?.message).toBe('This version of component.gone is not available.')
+  })
+
+  it('names the Component by the display name of another declared version', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@2', name: 'Send email' }),
+      manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
+      manifest({ use: 'component.email.send@4', name: '' }),
+    ])
+    const found = unknownComponents(
+      {
+        ...workflow([{ id: 's1', use: 'component.email.send@1' }]),
+        triggers: [{ id: 't1', use: 'component.email.send@9' }],
+      },
+      declared,
+    )
+    expect(found.map((one) => one.message)).toEqual([
+      'This version of Send email v3 is not available.',
+      'This version of Send email v3 is not available.',
+    ])
   })
 
   it('says nothing when every verb is declared', () => {
