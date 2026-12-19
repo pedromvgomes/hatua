@@ -381,10 +381,11 @@ func (r *record) announce() {
 }
 
 // endPass ends pass, which beginPass started on w: succeeded, or failed with
-// err, and every Step of it still pending skipped. The pass leaves the stack
-// before the Host is handed the record, and a pass no longer on the stack is
-// left alone, so a recorder that panics while the pass closes cannot make a
-// second call end the pass enclosing it.
+// err, and every Step of it still pending skipped. The pass's status is written
+// and the pass leaves the stack before any Host call, the clock or the
+// recorder, and a pass no longer on the stack is left alone. A Host callback
+// that panics while the pass closes therefore leaves it closed, and cannot make
+// a second call end the pass enclosing it.
 func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
 	if r == nil || pass == nil {
 		return
@@ -401,14 +402,14 @@ func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
 	if at < 0 {
 		return
 	}
+	pass.status, pass.err = outcome(err, r.lost(err), r.owner)
+	pass.steps.skipPending()
 	if len(passes) == 1 {
 		delete(r.passes, w)
 	} else {
 		r.passes[w] = append(passes[:at:at], passes[at+1:]...)
 	}
 	pass.durationMS = since(pass.started, r.clock())
-	pass.status, pass.err = outcome(err, r.lost(err), r.owner)
-	pass.steps.skipPending()
 	r.changed()
 }
 

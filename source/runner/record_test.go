@@ -551,6 +551,35 @@ func TestRecordEndsALoopWhoseRecorderPanicsOnItsFirstSnapshotOfAnIteration(t *te
 	}
 }
 
+func TestRecordKeepsAPassClosedWhenTheClockPanicsEndingIt(t *testing.T) {
+	seen := &emissions{}
+	tick := tickingClock()
+	fired := false
+	// The first clock read after the pass's last Step has succeeded is the one
+	// endPass makes.
+	clock := func() time.Time {
+		if n := len(seen.got); !fired && n > 0 && strings.Contains(outline(seen.got[n-1].Steps), "[0=running(send=succeeded find=succeeded)]") {
+			fired = true
+			panic("clock boom")
+		}
+		return tick()
+	}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit), WithClock(clock))
+	in := startInput()
+	in.Payload = map[string]any{"items": []any{"a"}}
+
+	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
+		t.Fatal("Run returned, want the clock's panic to unwind it")
+	}
+	x := seen.got[len(seen.got)-1]
+	if x.Status != hatua.RunFailed {
+		t.Fatalf("status = %s, want failed", x.Status)
+	}
+	if got := outline(x.Steps); strings.Contains(got, "running") {
+		t.Fatalf("steps = %s, want no Step left running", got)
+	}
+}
+
 func TestRecordKeepsTheEnclosingPassWhenTheRecorderPanicsClosingAnInnerOne(t *testing.T) {
 	seen := &emissions{}
 	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(panicOnce(seen, "inner=running[0=succeeded")))
