@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"reflect"
 	"slices"
@@ -11,6 +12,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"go.vipengele.org/commons/logging/logtest"
 
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
@@ -1054,13 +1057,35 @@ func TestNewEngineRejectsANilLogger(t *testing.T) {
 	}
 }
 
+// A run with no WithLogger writes nothing to the process-wide default logger,
+// failed Steps included. It replaces slog's default, so it does not run in
+// parallel.
 func TestNewEngineDefaultsToADiscardingLogger(t *testing.T) {
-	e, err := NewEngine(NewRegistry(), nil)
+	sink := logtest.New()
+	previous := slog.Default()
+	slog.SetDefault(slog.New(sink))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	empty, err := NewEngine(NewRegistry(), nil)
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
-	if e.logger == nil {
+	if empty.logger == nil {
 		t.Fatal("logger is nil, want a default")
+	}
+
+	rec := &recorder{}
+	handlers := standardHandlers(rec)
+	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, errors.New("crm is down")
+	})
+	engine := newEngine(t, handlers)
+	result, _ := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusFailed {
+		t.Fatalf("status = %s, want failed", result.Status)
+	}
+	if got := sink.Records(); len(got) != 0 {
+		t.Fatalf("the default logger captured %d records, want none: %v", len(got), got)
 	}
 }
 
