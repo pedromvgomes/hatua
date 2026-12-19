@@ -319,8 +319,11 @@ func (c observedContext) Value(key any) any {
 
 // observerContext is the context an Observer is handed: its parent with the
 // cancel cause replaced by reportedCause. The parent is neither embedded nor
-// exported, so nothing reached by reflection or a type assertion yields the
-// unfiltered parent and its raw cause. token, when set, is the value derivedKey
+// exported, so the context API, a type assertion and interface extraction
+// yield only the filtered cause. That is not an isolation boundary against
+// in-process code: reflection or unsafe can read the retained parent. An
+// Observer is Host code, trusted as the Host's own, and what the runner
+// withholds is what its events and logs carry. token, when set, is the value derivedKey
 // resolves to; holding it here rather than in a context.WithValue wrapper
 // keeps AfterFunc on the context an Observer is given.
 //
