@@ -81,6 +81,22 @@ can find the runs that are ready to continue. A run is reached only through an
 **Host** owns storage.
 _Avoid_: database, repository, persistence layer, backend
 
+**Observer**:
+What a **Host** registers with a **Runner** to be told, as a run proceeds, that the run, a **Step**, an
+attempt of a **Step** or a **Checkpoint** started, ended or was saved. It is told identity, status,
+timing and error, never the data a run handled, and it cannot change a run's outcome. It reports
+live; it is not a **Workflow Execution**, which is the record a person reads afterwards, nor a
+**Store**, which keeps what a run needs to resume.
+_Avoid_: listener, hook, subscriber, tracer
+
+**Execution context**:
+The node of the vipengele platform's hierarchy of units of work that a **Runner** starts for each
+run and for each **Step** under it, carried in the `context.Context` its code is handed and written
+into every log record. It names one unit of work and joins its records to those of the services it
+calls. It is not the **Run Context**, which is the **Host**'s data a **Step** reads as `run.<k>`, and
+not a **Workflow Execution**.
+_Avoid_: trace, correlation, request context
+
 **ResourceGuard**:
 What a **Host** registers a resource behind, so a **Component**'s handler reaches it only through a
 **Lease**. A guard mediates access; limiting how many hold the resource at once is one policy it may
