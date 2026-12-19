@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"slices"
 	"strings"
@@ -1363,4 +1364,32 @@ func TestObserversSeeNoneOfTheCallersCauseTextWhenTheRunIsCancelled(t *testing.T
 		t.Errorf("Handler's cause = %v, want the caller's", handlerCause)
 	}
 	obs.requireCauses(t, context.Canceled, detail, "AttemptFinished", "StepFinished", "RunFinished")
+}
+
+// panicOnObserverWarning is a log handler that panics on the record guard
+// writes for a recovered Observer panic.
+type panicOnObserverWarning struct{ slog.Handler }
+
+func (h panicOnObserverWarning) Handle(ctx context.Context, rec slog.Record) error {
+	if rec.Message == "observer panicked" {
+		panic("the log handler broke")
+	}
+	return h.Handler.Handle(ctx, rec)
+}
+
+func TestAPanickingLogHandlerCannotEscapeTheObserverGuard(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store, _ := newTestStore()
+	logger := logging.Wrap(panicOnObserverWarning{slog.NewTextHandler(io.Discard, nil)}, logging.HandlerOptions{})
+	var calls []string
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithLogger(logger),
+		WithObserver(&recordingObserver{name: "bad", calls: &calls, panics: true}))
+
+	if got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) }); got != nil {
+		t.Fatalf("Run panicked with %v, want the Observer and log handler panics contained", got)
+	}
+	var err error
+	if got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
+	}
 }

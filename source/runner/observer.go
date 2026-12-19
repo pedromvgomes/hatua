@@ -402,11 +402,19 @@ func (e *Engine) notify(own []context.Context, event string, call func(Observer,
 func (e *Engine) guard(ctx context.Context, event string, o Observer, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
-			e.logger.WarnContext(ctx, "observer panicked",
-				"event", event,
-				"observer", fmt.Sprintf("%T", o),
-				"panic_type", fmt.Sprintf("%T", r))
+			e.warnObserverPanic(ctx, event, o, r)
 		}
 	}()
 	fn()
+}
+
+// warnObserverPanic logs a recovered Observer panic. The Host's log handler can
+// panic too; its panic is recovered here, because one escaping guard turns a
+// contained Observer panic into one that unwinds the run.
+func (e *Engine) warnObserverPanic(ctx context.Context, event string, o Observer, r any) {
+	defer func() { _ = recover() }()
+	e.logger.WarnContext(ctx, "observer panicked",
+		"event", event,
+		"observer", fmt.Sprintf("%T", o),
+		"panic_type", fmt.Sprintf("%T", r))
 }
