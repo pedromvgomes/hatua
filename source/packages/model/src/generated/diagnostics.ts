@@ -21,6 +21,8 @@ export type DefinitionCode =
   | 'POLICY_NOT_ALLOWED'
   | 'CONCURRENT_ON_NON_FORK'
   | 'RETURN_IN_CONCURRENT_BRANCH'
+  | 'WAIT_IN_CONCURRENT_BRANCH'
+  | 'WAIT_DURATION_AMBIGUOUS'
   | 'BLOCK_UNKNOWN'
   | 'BLOCK_RECURSION'
   | 'RETURN_OUTSIDE_BLOCK'
@@ -113,6 +115,17 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     blocks: 'publish',
     message:
       '`core.return` and `core.end` cannot run inside a branch that runs at the same time as others.',
+  },
+  WAIT_IN_CONCURRENT_BRANCH: {
+    code: 'WAIT_IN_CONCURRENT_BRANCH',
+    blocks: 'publish',
+    message:
+      '`core.wait` and `core.signal` cannot run inside a branch that runs at the same time as others. Set `concurrent: false` on the fork.',
+  },
+  WAIT_DURATION_AMBIGUOUS: {
+    code: 'WAIT_DURATION_AMBIGUOUS',
+    blocks: 'publish',
+    message: '`core.wait` takes either a duration or a time to wait until. Fill in one of them.',
   },
   BLOCK_UNKNOWN: {
     code: 'BLOCK_UNKNOWN',
