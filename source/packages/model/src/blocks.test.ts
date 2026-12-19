@@ -882,6 +882,7 @@ describe('displayVerb', () => {
     expect(displayVerb('component.email.send@3')).toBe('component.email.send')
     expect(displayVerb('block.fetch_all')).toBe('block.fetch_all')
     expect(displayVerb('core.try')).toBe('core.try')
+    expect(displayVerb('@3')).toBe('')
   })
 })
 

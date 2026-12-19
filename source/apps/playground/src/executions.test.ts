@@ -71,6 +71,13 @@ describe('the fake run history', () => {
     expect(loop?.iterations?.[0]?.steps?.[0]?.id).toBe('s5')
   })
 
+  it('gives only loops iterations', async () => {
+    const execution = await opened()
+
+    const looped = execution.steps.filter((one) => one.iterations !== undefined)
+    expect(looped.map((one) => one.id)).toEqual(['s4'])
+  })
+
   it('fails part-way rather than at the first Step, so the map has something to say', async () => {
     const execution = await opened(0)
 

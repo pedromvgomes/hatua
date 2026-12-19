@@ -488,7 +488,7 @@ func TestParseUseReadsOnlyTheGrammar(t *testing.T) {
 
 func TestDisplayVerbStripsTheVersion(t *testing.T) {
 	for use, want := range map[string]string{
-		"core.try@1": "core.try", "component.email.send@2": "component.email.send", "block.x": "block.x",
+		"core.try@1": "core.try", "component.email.send@2": "component.email.send", "block.x": "block.x", "@3": "",
 	} {
 		if got := DisplayVerb(use); got != want {
 			t.Errorf("DisplayVerb(%q) = %q; want %q", use, got, want)
