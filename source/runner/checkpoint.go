@@ -25,6 +25,9 @@ type checkpointScope struct {
 	// ErrSessionLost returns instead: the run's own loss, which also ends the
 	// run.
 	lose func(error) error
+	// saved, when set, is told of each Checkpoint SaveCheckpoint stores, on
+	// the context the save was made on.
+	saved func(context.Context)
 }
 
 // failed is err, a Checkpoint call's error, as the Handler sees it: the run's
@@ -40,15 +43,16 @@ func (s checkpointScope) failed(err error) error {
 // withCheckpointScope returns ctx carrying session and the path of the Step
 // being run, which LoadCheckpoint and SaveCheckpoint read.
 func withCheckpointScope(ctx context.Context, session Session, path Path) context.Context {
-	return withRunCheckpointScope(ctx, session, path, nil)
+	return withRunCheckpointScope(ctx, session, path, nil, nil)
 }
 
 // withRunCheckpointScope is withCheckpointScope for a Handler the engine
 // runs, where a Session refusing a Checkpoint call as lost is the run's own
-// loss, raised through lose. The engine calls it where it builds a Handler's
-// context, and only when the run has a Store.
-func withRunCheckpointScope(ctx context.Context, session Session, path Path, lose func(error) error) context.Context {
-	return context.WithValue(ctx, checkpointKey{}, checkpointScope{session: session, path: path, lose: lose})
+// loss, raised through lose, and each Checkpoint saved is told to saved when
+// it is set. The engine calls it where it builds a Handler's context, and only
+// when the run has a Store.
+func withRunCheckpointScope(ctx context.Context, session Session, path Path, lose func(error) error, saved func(context.Context)) context.Context {
+	return context.WithValue(ctx, checkpointKey{}, checkpointScope{session: session, path: path, lose: lose, saved: saved})
 }
 
 // LoadCheckpoint returns the Checkpoint the Handler's Step last saved, decoded
@@ -106,6 +110,9 @@ func SaveCheckpoint[T any](ctx context.Context, v T) error {
 	}
 	if err := scope.session.SaveCheckpoint(ctx, scope.path, data); err != nil {
 		return scope.failed(err)
+	}
+	if scope.saved != nil {
+		scope.saved(ctx)
 	}
 	return nil
 }

@@ -12,6 +12,8 @@ import (
 
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
+
+	"go.vipengele.org/commons/logging"
 )
 
 // EndVerb is the core verb that stops a run. It has no Handler: the engine
@@ -47,6 +49,10 @@ const DefaultSessionTTL = 30 * time.Second
 var (
 	// ErrNilRegistry reports an Engine constructed without a Registry.
 	ErrNilRegistry = errors.New("runner: registry is nil")
+	// ErrNilLogger reports a nil logger given through WithLogger.
+	ErrNilLogger = errors.New("runner: logger is nil")
+	// ErrNilObserver reports a nil Observer given through WithObserver.
+	ErrNilObserver = errors.New("runner: observer is nil")
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
@@ -261,6 +267,13 @@ func WithMaxRunBranches(n int) Option {
 	return func(e *Engine) { e.maxRunBranches = n }
 }
 
+// WithLogger sets the logger the engine writes its own diagnostics to;
+// logging.Discard() when not given. NewEngine refuses a nil logger with
+// ErrNilLogger.
+func WithLogger(logger *logging.Logger) Option {
+	return func(e *Engine) { e.logger = logger }
+}
+
 // WithStore makes every run persist its Run State and journal through store,
 // under an Execution Session it holds for the length of the run. Without it a
 // run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
@@ -339,6 +352,13 @@ type Engine struct {
 	sessionClock resourceClock
 	// resources is what every Handler reaches through Use, or nil.
 	resources *Resources
+	// logger is where the engine writes its own diagnostics, as WithLogger
+	// gave it; never nil once NewEngine returns.
+	logger *logging.Logger
+	// observers are the Observers WithObserver registered, in order, and
+	// nilObserver records that it was given a nil one.
+	observers   []Observer
+	nilObserver bool
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
@@ -347,7 +367,8 @@ type Engine struct {
 // through hatua.CoreManifests; a Host manifest under a core verb wins over
 // the SDK's, as it does in the SDK's validator.
 //
-// It returns ErrNilRegistry when reg is nil, an error wrapping
+// It returns ErrNilRegistry when reg is nil, ErrNilLogger when WithLogger is
+// given a nil logger, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
 // wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
@@ -369,6 +390,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		maxRunBranches:        DefaultMaxRunBranches,
 		sessionTTL:            DefaultSessionTTL,
 		sessionClock:          systemClock{},
+		logger:                logging.Discard(),
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
 	// ones, as in the SDK's validator, so a Step's fields are typed by the
@@ -389,6 +411,12 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.clock == nil {
 		e.clock = time.Now
+	}
+	if e.logger == nil {
+		return nil, ErrNilLogger
+	}
+	if e.nilObserver {
+		return nil, ErrNilObserver
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
@@ -610,10 +638,18 @@ type RunInput struct {
 // Every Handler's context carries the idempotency key and attempt number of
 // the Step it runs, as IdempotencyKey and Attempt read them, the Step's
 // Checkpoint when the run has a Store, and the Resources WithResources gave.
+//
+// With WithObserver, the Engine's Observers are told of the run once Steps
+// have started, never of a run refused before them, and of each Step it runs,
+// each attempt of a Host Step and each Checkpoint a Handler saves (see
+// Observer). Each Started event has its Finished event however the work ends:
+// succeeded, failed, cancelled, on a lost Session or unwound by a panic.
 func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
 	}
+	ctx, end := enterRun(ctx, def, in.RunID)
+	defer end()
 	handlers, err := e.check(def)
 	if err != nil {
 		return Result{}, err
@@ -626,6 +662,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		return Result{}, err
 	}
 
+	triggerKey.Set(ctx, in.Trigger)
 	scope := newScope(e.functions)
 	scope.SetTrigger(in.Trigger, in.Payload)
 	scope.SetRun(in.Run)
@@ -645,25 +682,88 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := newPersister(e, def, in, now, scope, cancel)
-	var release func()
 	if e.store != nil {
-		stopKeepalive, err := e.openSession(ctx, persist)
-		if err != nil {
+		if err := e.openSession(ctx, persist); err != nil {
 			return Result{}, err
 		}
-		release = releaseSession(ctx, persist.session, e.sessionTTL, stopKeepalive)
-		defer release()
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, release)
+	return e.walk(ctx, def, in, handlers, scope, persist, false)
+}
+
+// observed reports whether the Engine has an Observer. Without one no event
+// is built, so a run reads its clock exactly as its record does.
+func (e *Engine) observed() bool {
+	return len(e.observers) > 0
 }
 
 // walk runs def's root Board against scope, persisting through persist, and
-// ends the run: its final commit, then the Session let go with release when
-// persist holds one, and the Result built. in names the run in its record. Run
-// and Resume both end here, so a resumed run finishes exactly as a fresh one
-// does.
-func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
-	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
+// ends the run: its final commit, then the Session let go when persist holds
+// one, and the Result built. in names the run in its record, and resumed
+// whether it carries on a stored Run State. Run and Resume both end here, so a
+// resumed run finishes exactly as a fresh one does.
+//
+// The run is told to the Engine's Observers from here, the one place a Result
+// exists: RunStarted first, and the run then executes under the context it
+// returned, which every commit and the Session's close derive from. The
+// Session's keepalive starts before RunStarted, on the context walk is given,
+// so the Session is renewed while Observers run and an Observer slow to return
+// from RunStarted cannot let it lapse under a run that still holds it.
+// RunFinished follows once the Session is released and the record has ended. A
+// Handler's panic, which walk lets through, still releases the Session and is
+// told as a failed run.
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool) (Result, error) {
+	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
+	// The cleanup is deferred before anything that calls Host code (the clock,
+	// the recorder newRecord reaches, RunStarted, the log handler), so a panic from
+	// any of them, recovered by the Host, still stops the keepalive and
+	// releases the Session. Without it the keepalive renews the Session for as
+	// long as the process lives and every later Resume is refused as held.
+	// release stops the keepalive, then closes the Session on closeCtx, which
+	// carries RunStarted's values once it has returned.
+	closeCtx := ctx
+	release := func() {}
+	if persist.session != nil {
+		stop := keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) })
+		release = sync.OnceFunc(func() {
+			stop()
+			closeSession(closeCtx, persist.session, e.sessionTTL)
+		})
+	}
+	// end is what RunFinished is told; ended reports the run reached its end
+	// rather than a panic unwinding it.
+	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
+	ended := false
+	var began time.Time
+	var own []context.Context
+	var rec *record
+	defer func() {
+		release()
+		if !ended {
+			if rec != nil {
+				rec.end(StatusFailed, nil, errPanicked)
+			}
+			end.Failure = panicFailure()
+		}
+		// own holds one context per Observer only once RunStarted has returned.
+		if e.observed() && len(own) == len(e.observers) {
+			if !ended {
+				end.FinishedAt = e.clock()
+			}
+			end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
+			e.runFinished(own, end)
+		}
+		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
+	}()
+	if e.observed() {
+		info.StartedAt = e.clock()
+		end.StartedAt = info.StartedAt
+	}
+	rec = newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
+	ctx, own = e.runStarted(ctx, info)
+	closeCtx = ctx
+	e.logRunStarted(ctx, resumed)
+	began = time.Now()
+
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)
 	// failure is what the record names the run's failure by: the error of the
@@ -723,39 +823,29 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	}
 	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
+	end.Status, end.FinishedAt = result.Execution.Status, rec.finished
+	if result.Status != StatusSucceeded {
+		end.Failure = observedFailure(failure, persist)
+	}
+	ended = true
 	return result, err
 }
 
-// openSession starts the Execution Session of p's run on the Engine's Store,
-// creates the run's Run State at Version 0, and starts the keepalive renewing
-// the Session, which loses the run through p when a renewal fails. It returns
-// the keepalive's stop. A Session started for a Run State it could not create
-// is closed again.
-func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), err error) {
+// openSession starts the Execution Session of p's run on the Engine's Store
+// and creates the run's Run State at Version 0. A Session started for a Run
+// State it could not create is closed again. The keepalive renewing the
+// Session is started by walk, before the run's Observers are told RunStarted.
+func (e *Engine) openSession(ctx context.Context, p *persister) error {
 	session, err := e.store.StartSession(ctx, p.runID, e.sessionTTL)
 	if err != nil {
-		return nil, fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
+		return fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
 	}
 	p.session = session
 	if err := p.write(ctx); err != nil {
 		closeSession(ctx, session, e.sessionTTL)
-		return nil, fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
+		return fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
 	}
-	return keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = p.lose(err) }), nil
-}
-
-// releaseSession is the release of session, which stop's keepalive renews: it
-// stops the keepalive, then closes session as closeSession does. It acts on
-// its first call only, so a run defers it as soon as its Session is open and
-// also calls it once its final commit is made. Without the deferred call, a
-// Handler's panic that the Host recovers leaves the keepalive renewing the
-// Session for as long as the process lives, and every later Resume of the run
-// is refused as held.
-func releaseSession(ctx context.Context, session Session, ttl time.Duration, stop func()) func() {
-	return sync.OnceFunc(func() {
-		stop()
-		closeSession(ctx, session, ttl)
-	})
+	return nil
 }
 
 // closeSession closes session on a detached context bounded by ttl. Closing
@@ -785,10 +875,11 @@ func detached(ctx context.Context, ttl time.Duration) (context.Context, context.
 // returns once the keepalive's goroutine has exited, so no Renew is in flight
 // or still to come.
 //
-// ctx's cancellation does not reach the keepalive: a cancelled run still
-// holds its Session until its walk has finished and its final commit is made.
-// Without that, a Handler that ignores its context outlives the Session, and
-// another worker can take the run and run the same Step again beside it.
+// Each Renew carries ctx's values but not its cancellation or deadline: a
+// cancelled run still holds its Session until its walk has finished and its
+// final commit is made. Without that, a Handler that ignores its context
+// outlives the Session, and another worker can take the run and run the same
+// Step again beside it.
 func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl time.Duration, lost func(error)) (stop func()) {
 	interval := ttl / 3
 	if interval <= 0 {
