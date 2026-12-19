@@ -304,9 +304,11 @@ type observedContext struct {
 // Value resolves the context package's own key for the nearest cancelCtx on
 // the embedded context. context.Cause reads the cause through it and
 // context.WithCancel attaches a child through it, so resolving it on values
-// reports a cause the run was not cancelled with, or none.
+// reports a cause the run was not cancelled with, or none. The Checkpoint
+// scope and the Resources are the run's own: values derives from an
+// observerContext, which masks them, so they resolve on the embedded context.
 func (c observedContext) Value(key any) any {
-	if key == cancelCtxKey {
+	if key == cancelCtxKey || key == (checkpointKey{}) || key == (resourcesKey{}) {
 		return c.Context.Value(key)
 	}
 	if v := c.values.Value(key); v != nil || !c.detached {
@@ -328,7 +330,10 @@ func (c observedContext) Value(key any) any {
 // resolves to nothing while the embedded context is live, and a child attaches
 // through AfterFunc instead, reading the cause from this context once it is
 // done; once it is done the key resolves to a cancelCtx cancelled with
-// reportedCause.
+// reportedCause. The Checkpoint scope and the Resources of the context it wraps
+// do not resolve: an Observer that could load or overwrite a Checkpoint, or
+// lease a resource, would change the run it only watches, and a run started
+// from a Handler's context would otherwise hand its Observers the Handler's.
 type observerContext struct {
 	parent context.Context
 	token  *byte
@@ -343,6 +348,10 @@ func (c observerContext) Err() error { return c.parent.Err() }
 func (c observerContext) Value(key any) any {
 	if key == (derivedKey{}) && c.token != nil {
 		return c.token
+	}
+	switch key {
+	case checkpointKey{}, resourcesKey{}:
+		return nil
 	}
 	if key != cancelCtxKey {
 		return c.parent.Value(key)

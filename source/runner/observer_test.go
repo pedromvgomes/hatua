@@ -1422,3 +1422,82 @@ func (o recordingContext) RunStarted(ctx context.Context, _ RunInfo) context.Con
 	*o.got = ctx
 	return ctx
 }
+
+// scopeProbe is an Observer that records, on each Started event, whether the
+// context it is handed carries a Checkpoint scope or Resources.
+type scopeProbe struct {
+	NopObserver
+	mu   sync.Mutex
+	seen map[string]string
+}
+
+func (p *scopeProbe) record(event string, ctx context.Context) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.seen == nil {
+		p.seen = map[string]string{}
+	}
+	err := SaveCheckpoint(ctx, 1)
+	p.seen[event] = fmt.Sprintf("save=%v resources=%t", err, resourcesFrom(ctx) != nil)
+}
+
+func (p *scopeProbe) RunStarted(ctx context.Context, _ RunInfo) context.Context {
+	p.record("RunStarted", ctx)
+	return ctx
+}
+
+func (p *scopeProbe) StepStarted(ctx context.Context, _ StepInfo) context.Context {
+	p.record("StepStarted", ctx)
+	return ctx
+}
+
+func (p *scopeProbe) AttemptStarted(ctx context.Context, _ AttemptInfo) context.Context {
+	p.record("AttemptStarted", ctx)
+	return ctx
+}
+
+// outerHandlerContext is the context a Handler of a run with a Store and
+// Resources is handed.
+func outerHandlerContext(t *testing.T) context.Context {
+	t.Helper()
+	store, _ := newTestStore()
+	session := startSession(t, store, "outer")
+	ctx := withCheckpointScope(context.Background(), session, "outer-step")
+	return withResourcesContext(ctx, NewResources())
+}
+
+func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResources(t *testing.T) {
+	probe := &scopeProbe{}
+	reg := NewRegistry()
+	var handlerSees string
+	if err := reg.Register("component.crm.lookup@1", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		handlerSees = fmt.Sprintf("save=%v resources=%t", SaveCheckpoint(ctx, 1), resourcesFrom(ctx) != nil)
+		return map[string]any{"customer": "c"}, nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Register("component.mail.send@1", func(context.Context, map[string]any) (map[string]any, error) { return nil, nil }); err != nil {
+		t.Fatal(err)
+	}
+	inner, err := NewEngine(reg, loadEngineManifests(t), WithRunContext(engineContextKeys), WithObserver(probe))
+	if err != nil {
+		t.Fatal(err)
+	}
+	def := loadDefinition(t, blockDefinition(` []`, `
+  - id: lookup
+    use: component.crm.lookup@1
+    with: { name: "{{triggers.start.name}}" }`))
+
+	if _, err := inner.Run(outerHandlerContext(t), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, event := range []string{"RunStarted", "StepStarted", "AttemptStarted"} {
+		want := fmt.Sprintf("save=%v resources=false", ErrNoStore)
+		if got := probe.seen[event]; got != want {
+			t.Errorf("%s saw %q, want %q", event, got, want)
+		}
+	}
+	if want := "save=<nil> resources=true"; handlerSees != want {
+		t.Errorf("inner Handler saw %q, want the inherited scopes: %q", handlerSees, want)
+	}
+}

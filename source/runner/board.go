@@ -706,7 +706,6 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 	var saved func(context.Context)
 	if b.engine.observed() {
 		saved = func(ctx context.Context) {
-			ctx = context.WithValue(context.WithValue(ctx, checkpointKey{}, nil), resourcesKey{}, nil)
 			b.engine.checkpointed(ctx, CheckpointInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, SavedAt: b.engine.clock()})
 		}
 	}
