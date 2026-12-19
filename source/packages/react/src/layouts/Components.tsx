@@ -1,5 +1,6 @@
 import {
   BLOCK_PREFIX,
+  CORE_STEP_VERBS,
   callSitesOf,
   contractSummary,
   type Diagnostic,
@@ -217,7 +218,18 @@ export function Components({
   const manifests = state.status === 'ready' ? state.manifests : NONE
   const components = useMemo(
     () =>
-      latestVersions(manifests.filter((entry): entry is Manifest => kindOf(entry) === 'component')),
+      latestVersions(
+        manifests
+          .filter((entry): entry is Manifest => kindOf(entry) === 'component')
+          // A core verb the runner does not implement is no Component, and a higher
+          // version of one must not hide the implemented version beneath it.
+          .filter(
+            (entry) =>
+              typeof entry.use !== 'string' ||
+              parseUse(entry.use)?.root !== 'core' ||
+              CORE_STEP_VERBS.has(entry.use),
+          ),
+      ),
     [manifests],
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])

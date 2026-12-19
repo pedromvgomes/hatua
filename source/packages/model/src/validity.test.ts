@@ -588,6 +588,15 @@ describe('validateDefinition', () => {
     expect(validity.all).toEqual([])
   })
 
+  it('raises COMPONENT_UNKNOWN for a declared core Step version nothing implements', () => {
+    const catalogue = indexManifests([manifest({ use: 'core.repeat@2', name: 'Repeat' })])
+
+    const found = unknownComponents(workflow([{ id: 's1', use: 'core.repeat@2' }]), catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ stepId: 's1' })
+  })
+
   it('raises COMPONENT_UNKNOWN for a declared core Trigger version nothing implements', () => {
     const catalogue = indexManifests([
       manifest({ kind: 'trigger', use: 'core.manual@2', name: 'Manual' }),

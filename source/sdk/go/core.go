@@ -94,3 +94,11 @@ func indexByUse(manifests []Manifest) map[string]Manifest {
 	}
 	return byUse
 }
+
+// coreStepVerbs are the core Step verbs the runner implements; any other core
+// Step is an unknown Component, even when a manifest declares it.
+var coreStepVerbs = map[string]bool{
+	ForkVerb: true, RepeatVerb: true, ForEachVerb: true, TryVerb: true,
+	EndVerb: true, FailVerb: true, StopVerb: true, SetVarVerb: true,
+	MappingVerb: true, ReturnVerb: true,
+}

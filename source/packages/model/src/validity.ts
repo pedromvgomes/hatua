@@ -38,6 +38,7 @@ import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
   asMapping,
+  CORE_STEP_VERBS,
   CORE_TRIGGER_VERBS,
   declarableType,
   FOR_EACH_LIST_FIELD,
@@ -265,7 +266,8 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       continue
     }
 
-    if (manifests.has(step.use)) continue
+    const unimplementedCore = parseUse(step.use)?.root === 'core' && !CORE_STEP_VERBS.has(step.use)
+    if (manifests.has(step.use) && !unimplementedCore) continue
     out.push(
       raise(
         'COMPONENT_UNKNOWN',

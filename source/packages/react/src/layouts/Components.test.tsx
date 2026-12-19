@@ -46,7 +46,7 @@ const CATALOGUE: Manifest[] = [
     icon: '/icons/zap.svg',
     blurb: "Ask a model to act on the workflow's data.",
   }),
-  component({ use: 'core.wait@1', name: 'Wait' }),
+  component({ use: 'core.stop@1', name: 'Wait' }),
 ]
 
 /** The Host, faked: a ManifestSource whose promise the test settles by hand. */
@@ -194,6 +194,19 @@ describe('Components', () => {
     )
   })
 
+  it('offers the core version the runner implements over a higher one nothing implements', async () => {
+    const send = CATALOGUE[0] as Manifest
+    mount(<Components onSelect={vi.fn()} />, {
+      loadManifests: async () => [
+        { ...send, use: 'core.repeat@1', name: 'Repeat' },
+        { ...send, use: 'core.repeat@2', name: 'Repeat v2' },
+      ],
+    })
+
+    expect(await screen.findByText('Repeat')).toBeDefined()
+    expect(screen.queryByText('Repeat v2')).toBeNull()
+  })
+
   it('reads a catalogue of Triggers alone as no components, not as a fault', async () => {
     // The Host declared plenty; none of it belongs on this tab. Same answer as
     // an empty catalogue, because it is the same question.
@@ -225,7 +238,7 @@ describe('Components', () => {
     // Artwork must never block declaring a component, and a guessed-at glyph is
     // worse than an honest blank — it carries no more than the name beside it.
     const { container } = mount(<Components />, {
-      loadManifests: async () => [component({ use: 'core.wait@1', name: 'Wait' })],
+      loadManifests: async () => [component({ use: 'core.stop@1', name: 'Wait' })],
     })
 
     await screen.findByText('Wait')
@@ -368,10 +381,10 @@ describe('Components', () => {
     // are not there.
     mount(<Components />, {
       loadManifests: async () =>
-        [{ kind: 'component', use: 'core.wait@1' }] as unknown as Manifest[],
+        [{ kind: 'component', use: 'core.stop@1' }] as unknown as Manifest[],
     })
 
-    expect(await screen.findByText('core.wait')).toBeDefined()
+    expect(await screen.findByText('core.stop')).toBeDefined()
   })
 
   it('keeps one live region mounted, so a change to it is a change worth announcing', async () => {

@@ -8,8 +8,8 @@ import type {
   WorkflowDefinition,
 } from '@hatua/schema'
 import { declaration, isMappable, type MAPPABLE_FIELD_KINDS } from '@hatua/schema'
-import { blockIdOf, blockOf, callSlots, RETURN_VERB, returnSlots } from './blocks'
-import { type BoardId, own, variableOn } from './tree'
+import { blockIdOf, blockOf, callSlots, RETURN_VERB, RUN_TERMINATORS, returnSlots } from './blocks'
+import { type BoardId, own, REPEAT_VERB, TRY_VERB, variableOn } from './tree'
 
 /**
  * The bridge between a Component Manifest and the expression language.
@@ -244,6 +244,18 @@ export const SCHEDULE_VERB = 'core.schedule@1'
 
 /** The core Trigger verbs the runner implements; any other core Trigger is an unknown Component. */
 export const CORE_TRIGGER_VERBS: ReadonlySet<string> = new Set([MANUAL_VERB, SCHEDULE_VERB])
+
+/** The core Step verbs the runner implements; any other core Step is an unknown Component. */
+export const CORE_STEP_VERBS: ReadonlySet<string> = new Set([
+  FORK_VERB,
+  REPEAT_VERB,
+  FOR_EACH_VERB,
+  TRY_VERB,
+  ...RUN_TERMINATORS,
+  SET_VAR_VERB,
+  MAPPING_VERB,
+  RETURN_VERB,
+])
 
 /** The `core.manual` field whose value decides the Trigger's outputs. */
 export const MANUAL_INPUTS_FIELD = 'inputs'
