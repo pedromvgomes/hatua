@@ -518,7 +518,7 @@ func TestAMalformedUseIsReportedAndNotLookedUp(t *testing.T) {
 			unknown = d
 		}
 	}
-	if unknown.StepID != "c" || FormatDefinitionMessage(CodeComponentUnknown, map[string]string{"name": DisplayVerb("component.gone@4")}) != "This version of component.gone is not available." {
+	if unknown.StepID != "c" || unknown.Message != "This version of component.gone is not available." {
 		t.Fatalf("unexpected unknown diagnostic %+v", unknown)
 	}
 }
