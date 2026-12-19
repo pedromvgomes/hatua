@@ -807,19 +807,26 @@ function Triggers({
   onField: (id: string, key: string, value: string | number | boolean) => void
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
 }) {
-  const byUse = new Map(manifests.map((manifest) => [manifest.use, manifest]))
+  const byUse = useMemo(
+    () => new Map(manifests.map((manifest) => [manifest.use, manifest])),
+    [manifests],
+  )
   // A Trigger whose verb is not a versioned core or component verb would be
   // added as a Step-less malformed Trigger, so it is not offered. A core Trigger
   // the runner does not implement is dropped before the highest version is
   // picked, so it cannot hide the implemented one.
-  const addable = latestVersions(
-    manifests.filter(
-      (manifest) =>
-        manifest.kind === 'trigger' &&
-        typeof manifest.use === 'string' &&
-        (parseUse(manifest.use)?.root === 'component' ||
-          (parseUse(manifest.use)?.root === 'core' && CORE_TRIGGER_VERBS.has(manifest.use))),
-    ),
+  const addable = useMemo(
+    () =>
+      latestVersions(
+        manifests.filter(
+          (manifest) =>
+            manifest.kind === 'trigger' &&
+            typeof manifest.use === 'string' &&
+            (parseUse(manifest.use)?.root === 'component' ||
+              (parseUse(manifest.use)?.root === 'core' && CORE_TRIGGER_VERBS.has(manifest.use))),
+        ),
+      ),
+    [manifests],
   )
 
   return (
