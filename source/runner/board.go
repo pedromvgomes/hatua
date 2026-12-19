@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"go.vipengele.org/commons/execctx"
+
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
 )
@@ -145,8 +147,13 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // A Step whose success the Run State holds at path does not run: it is
 // replayed instead, unless alwaysRuns holds for it. A `core.set_var` so held
 // on the walk of a concurrent fork's Branch writes its variable again instead
-// (see reapply).
-func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
+// (see reapply). Neither tells the Engine's Observers anything.
+//
+// A Step that runs does so under its own execution context, and under the
+// context StepStarted returned from it. StepFinished follows on every way out,
+// a panic unwinding through the Step included, once the record has marked the
+// Step ended.
+func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (next flow, err error) {
 	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		if step.Use == hatua.SetVarVerb && b.walk != nil && b.walk.concurrent {
 			return flowNext, b.reapply(scope, step)
@@ -154,12 +161,102 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
+	ctx, end := execctx.Entry(ctx)
+	defer end()
+	stepKey.Set(ctx, step.ID)
+	ctx, finish := b.startStep(ctx, step, path)
+	returned := false
+	defer func() {
+		if !returned {
+			b.record.finish(b.walk, step, errPanicked)
+		}
+		finish(err, !returned)
+	}()
+	if ctx.Err() != nil {
+		at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
+		err = interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+		b.record.cancelBefore(b.walk, step, err)
+		returned = true
+		return flowNext, err
+	}
 	b.record.start(b.walk, step)
 	b.persist.start(path)
-	next, err := b.execute(ctx, scope, step, path)
+	next, err = b.execute(ctx, scope, step, path)
 	b.persist.ended(step, path, err)
 	b.record.finish(b.walk, step, err)
+	returned = true
 	return next, err
+}
+
+// startStep tells the Engine's Observers that step starts at path, and
+// returns the context it runs under and the function telling them it ended:
+// with err, or unwound by a panic when panicking. The Step's end is logged
+// either way; nothing is told, and the clock is not read, when the Engine has
+// no Observer.
+func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, panicking bool)) {
+	observed := b.engine.observed()
+	began := time.Now()
+	var info StepInfo
+	var own []context.Context
+	if observed {
+		info = StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
+		ctx, own = b.engine.stepStarted(ctx, info)
+	}
+	return ctx, func(err error, panicking bool) {
+		failure := observedFailure(err, b.persist)
+		if panicking {
+			failure = panicFailure()
+		}
+		status := hatua.StepSucceeded
+		if failure != nil {
+			status = hatua.StepFailed
+		}
+		if observed {
+			end := StepEnd{StepInfo: info, Status: status, FinishedAt: b.engine.clock(), Failure: failure}
+			end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
+			b.engine.stepFinished(own, end)
+		}
+		b.engine.logStepFinished(ctx, path, step.Use, status, time.Since(began), failure)
+	}
+}
+
+// observedFailure is the Failure an Observer is told for err, carrying the
+// code the record gives it (recordedCode); nil when err is nil. A lost Session
+// and a cancellation report ErrorTypeError: the chain they wrap holds a Store's
+// error or the caller's cancel cause, either of which can be a TypedError
+// naming a type of its own. Its Message is
+// the record's only where the runner fixes that text — a lost Session and a
+// cancellation — and empty otherwise: every other record quotes the Go error
+// or a `core.fail`'s resolved message, either of which can carry a Store's
+// error or a resolved input.
+func observedFailure(err error, p *persister) *Failure {
+	if err == nil {
+		return nil
+	}
+	owner := p.runOwner()
+	lost := p.ownsLoss(err)
+	failure := &Failure{Code: recordedCode(err, lost, owner), ErrorType: errorType(err, owner)}
+	var cancelled *cancelError
+	switch {
+	case lost:
+		failure.Message = sessionLostMessage
+		failure.ErrorType = ErrorTypeError
+	case errors.As(err, &cancelled):
+		failure.Message = cancelled.recorded
+		failure.ErrorType = ErrorTypeError
+	}
+	return failure
+}
+
+// errPanicked is the failure the record holds for a run or a Step a panic
+// unwound. It carries no panic value: that text can carry the data records
+// withhold.
+var errPanicked = errors.New("the run panicked")
+
+// panicFailure is the Failure an Observer is told for a run, a Step or an
+// attempt a panic unwound. The panic's value is not told, as in errPanicked.
+func panicFailure() *Failure {
+	return &Failure{Code: ErrorTypeError, Message: errPanicked.Error(), ErrorType: ErrorTypeError}
 }
 
 // outcomeField is the `map` field of `core.end`, `core.fail` and `core.stop`
@@ -512,6 +609,9 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		backoff = milliseconds(int64(policy.BackoffMs))
 		timeout = milliseconds(int64(policy.TimeoutMs))
 	}
+	// retried is the error of the attempt before this one in this walk, nil
+	// on the first.
+	var retried error
 	for budget := 1; ; budget++ {
 		// The copy is taken before the attempt is committed and the
 		// cancellation check, so nothing slow sits between that check and
@@ -531,7 +631,8 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
 			return interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
-		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
+		attemptProp.Set(ctx, attempt)
+		out, err := b.attempt(ctx, step, path, attempt, in, timeout, retried, backoff)
 		if err == nil {
 			scope.RecordOutput(step.ID, out)
 			return b.complete(ctx, step, path, out)
@@ -540,10 +641,56 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		if budget >= attempts || !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) || errors.As(err, &marked) {
 			return err
 		}
+		retried = err
+		b.engine.logRetry(ctx, path, observedFailure(err, b.persist), backoff)
 		if err := wait(ctx, step, backoff); err != nil {
 			return err
 		}
 	}
+}
+
+// attempt is invoke, telling the Engine's Observers that the attempt started
+// and that it ended, a panic unwinding out of the Handler included. It is
+// called only once the attempt has begun, so an attempt the run abandons
+// before AttemptStarted tells them nothing. AttemptStarted is synchronous, so
+// the run can be cancelled or its Session lost while it runs: the Handler is
+// then never called, and the attempt is told as finished with that
+// cancellation. A cancelled run does not count the attempt in its next commit;
+// a run whose Session was lost makes no next commit, so the count already
+// committed stands, as after a crash (see persister.abandonAttempt). retried
+// is the failure of the attempt before it in this walk, nil for the first,
+// after which the Policy waited delay.
+func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration, retried error, delay time.Duration) (out map[string]any, err error) {
+	if !b.engine.observed() {
+		return b.invoke(ctx, step, path, attempt, fields, timeout)
+	}
+	info := AttemptInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, Attempt: attempt, StartedAt: b.engine.clock()}
+	if retried != nil {
+		info.PreviousFailure, info.Delay = observedFailure(retried, b.persist), delay
+	}
+	var own []context.Context
+	ctx, own = b.engine.attemptStarted(ctx, info)
+	returned := false
+	defer func() {
+		end := AttemptEnd{AttemptInfo: info, FinishedAt: b.engine.clock()}
+		end.Duration = max(0, end.FinishedAt.Sub(info.StartedAt))
+		end.Failure = observedFailure(err, b.persist)
+		if !returned {
+			end.Failure = panicFailure()
+		}
+		b.engine.attemptFinished(own, end)
+	}()
+	// Without this check a Handler would run, and act outside the run, after
+	// the caller cancelled it or its Session was lost during AttemptStarted.
+	if ctx.Err() != nil {
+		b.persist.abandonAttempt(path)
+		returned = true
+		at := fmt.Sprintf("while step %q began an attempt", step.ID)
+		return nil, interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+	}
+	out, err = b.invoke(ctx, step, path, attempt, fields, timeout)
+	returned = true
+	return out, err
 }
 
 // invoke calls step's Handler once, as attempt number attempt, bounded by
@@ -558,6 +705,11 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 // A Handler that fails after the run's context is done stops the run as
 // cancelled rather than failed, carrying both the context's cause and the
 // Step's error; a Session lost while the Handler ran is that cause.
+//
+// Each Checkpoint the Handler saves is told to the Engine's Observers, on the
+// context the Handler saved it on without the Checkpoint or the Resources:
+// an Observer that could load or overwrite the Checkpoint, or lease a
+// resource, would change the run it only watches.
 func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration) (map[string]any, error) {
 	bounded := ctx
 	if timeout > 0 {
@@ -565,7 +717,13 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 		bounded, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	out, err := b.handlers[step.Use](b.persist.handlerContext(bounded, path, attempt), fields)
+	var saved func(context.Context)
+	if b.engine.observed() {
+		saved = func(ctx context.Context) {
+			b.engine.checkpointed(ctx, CheckpointInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, SavedAt: b.engine.clock()})
+		}
+	}
+	out, err := b.handlers[step.Use](b.persist.handlerContext(bounded, path, attempt, saved), fields)
 	if err == nil {
 		return out, nil
 	}
@@ -945,9 +1103,7 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 		return flowNext, &RepeatCeilingError{StepID: step.ID, Board: b.board, Ceiling: ceiling}
 	}
 	for pass := ran + 1; ; pass++ {
-		b.record.beginPass(b.walk, step, pass-1)
-		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path.pass(pass-1))
-		b.record.endPass(b.walk, err)
+		next, err := b.runPass(ctx, scope.nested(), step, path, pass-1)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -1014,9 +1170,7 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		item := list[i]
 		pass := scope.nested()
 		pass.RecordOutput(step.ID, map[string]any{"item": item})
-		b.record.beginPass(b.walk, step, i)
-		next, err := b.stepsAt(ctx, pass, step.Steps, path.pass(i))
-		b.record.endPass(b.walk, err)
+		next, err := b.runPass(ctx, pass, step, path, i)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -1027,6 +1181,25 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		}
 	}
 	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// runPass runs the loop step's body once as the pass at index, held in the
+// record as an iteration. A panic unwinding through the body ends the pass
+// failed: left open, the pass hides the loop step from the record's finish, and
+// the pass and the loop both stay running in a failed run's record.
+func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, path Path, index int) (flow, error) {
+	pass := b.record.beginPass(b.walk, step, index)
+	returned := false
+	defer func() {
+		if !returned {
+			b.record.endPass(b.walk, pass, errPanicked)
+		}
+	}()
+	b.record.announce()
+	next, err := b.stepsAt(ctx, scope, step.Steps, path.pass(index))
+	b.record.endPass(b.walk, pass, err)
+	returned = true
+	return next, err
 }
 
 // try runs a `core.try`: its body, again after a wait of `backoff_ms` for as

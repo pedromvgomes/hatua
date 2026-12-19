@@ -344,7 +344,7 @@ func (p Path) within(root Path) bool {
 // it runs, and commits racing from several walks reach the Session one at a
 // time, each expecting the Version the one before it stored. Without that, two
 // commits expect one Version and the second fails as a lost Session. lose,
-// and ownsLoss, ownsStop, runOwner and handlerContext, reading only what is
+// and ownsLoss, ownsStop, run, runOwner and handlerContext, reading only what is
 // fixed before the walk starts, take no lock: the Session's keepalive and a
 // Handler's Checkpoint calls also call lose.
 type persister struct {
@@ -619,6 +619,14 @@ func (p *persister) ownsStop(err error) bool {
 	return ownedStop(err, p.runOwner()) != nil
 }
 
+// run is the id of the run, "" for a nil *persister.
+func (p *persister) run() string {
+	if p == nil {
+		return ""
+	}
+	return p.runID
+}
+
 // runOwner is the identity this run marks its `core.fail`s and `core.stop`s
 // with, nil for a nil *persister.
 func (p *persister) runOwner() *runOwner {
@@ -807,19 +815,23 @@ func (p *persister) abandonAttempt(path Path) {
 // handlerContext is the context the Handler of the Step at path runs its
 // attempt on: carrying its idempotency key and attempt number, its Checkpoint
 // when the run has a Store, and the Engine's Resources when it was given any.
-// A Checkpoint call the Session refuses as lost loses the run.
-func (p *persister) handlerContext(ctx context.Context, path Path, attempt int) context.Context {
+// What the run was not given is shadowed rather than left to the context the
+// run started on: a run started from an outer Handler's context would
+// otherwise hand its Handlers the outer Step's Checkpoint, which they would
+// overwrite, and the outer Engine's Resources.
+// A Checkpoint call the Session refuses as lost loses the run, and each
+// Checkpoint saved is told to saved when it is set.
+func (p *persister) handlerContext(ctx context.Context, path Path, attempt int, saved func(context.Context)) context.Context {
 	if p == nil {
 		return ctx
 	}
 	ctx = withAttempt(ctx, p.runID, path, attempt)
 	if p.session != nil {
-		ctx = withRunCheckpointScope(ctx, p.session, path, p.lose)
+		ctx = withRunCheckpointScope(ctx, p.session, path, p.lose, saved)
+	} else {
+		ctx = context.WithValue(ctx, checkpointKey{}, nil)
 	}
-	if p.resources != nil {
-		ctx = withResourcesContext(ctx, p.resources)
-	}
-	return ctx
+	return withResourcesContext(ctx, p.resources)
 }
 
 // forked enters the fork at path with the Branches it selected, by index in

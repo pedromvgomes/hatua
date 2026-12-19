@@ -170,6 +170,8 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	if e.store == nil {
 		return Result{}, ErrNoStoreToResume
 	}
+	ctx, end := enterRun(ctx, def, runID)
+	defer end()
 	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
 	if err != nil {
 		return Result{}, fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
@@ -181,6 +183,7 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	}
 
 	in := RunInput{RunID: runID, Trigger: state.Trigger, Payload: state.Payload, Run: state.Run, Now: state.Now}
+	triggerKey.Set(ctx, in.Trigger)
 	scope := newScope(e.functions)
 	scope.SetTrigger(in.Trigger, in.Payload)
 	scope.SetRun(in.Run)
@@ -192,9 +195,7 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := resumedPersister(e, state, session, scope, cancel)
-	release := releaseSession(ctx, session, e.sessionTTL, keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
-	defer release()
-	return e.walk(ctx, def, in, handlers, scope, persist, release)
+	return e.walk(ctx, def, in, handlers, scope, persist, true)
 }
 
 // resumable loads the Run State of runID through session and checks def may

@@ -361,7 +361,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 			t.Errorf("beginAttempt #%d = %d, %v; want 1, nil", i+1, n, err)
 		}
 	}
-	if got := p.handlerContext(ctx, "s", 1); got != ctx {
+	if got := p.handlerContext(ctx, "s", 1, nil); got != ctx {
 		t.Error("handlerContext changed the context")
 	}
 	p.start("s")
@@ -803,5 +803,12 @@ func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
 	}
 	if len(p.bodies) != 0 {
 		t.Errorf("try bodies held once every walk finished = %v, want none", p.bodies)
+	}
+}
+
+func TestNilPersisterHasNoRunID(t *testing.T) {
+	var p *persister
+	if got := p.run(); got != "" {
+		t.Fatalf("run() = %q, want empty", got)
 	}
 }

@@ -72,6 +72,32 @@
 // SaveCheckpoint. A Checkpoint is the Handler's; the engine never reads it.
 // Nothing in a Store encrypts what it is given.
 //
+// # Observing a run
+//
+// WithObserver registers an Observer (observer.go), which is told seven events
+// as a run proceeds: RunStarted and RunFinished, StepStarted and StepFinished,
+// AttemptStarted and AttemptFinished, and Checkpointed. An event names the run,
+// the Step or the attempt and carries its status, timing and, for a failure, a
+// Failure; a Started method returns the context its work runs under, so an
+// Observer can open a span around it. Observers are called off the runner's
+// locks, and a panic in one is recovered.
+//
+// A run executes under an execution context (go.vipengele.org/commons/execctx)
+// carrying run_id, workflow, workflow_version and trigger, and each Step runs
+// under a child of it carrying step and attempt, so a log record written under
+// either context names where it came from. The engine writes Info records,
+// through the logger WithLogger sets, when a run starts and ends, when a Step
+// ends and when a failed attempt is retried, and an error record for a run that
+// failed; it does so whether or not an Observer is registered.
+//
+// Neither a log record nor an event carries what the run handled: not the
+// trigger payload, a Step's input or output, or a Checkpoint's value. A log
+// record names a failure by its code and error type and never quotes an error.
+// An event's Failure names a failure by its code and error type too, and
+// carries a message only where the runner fixes its text: a lost Session, a
+// cancellation and a panic. It never quotes an error or a `core.fail`'s
+// message.
+//
 // # Resources
 //
 // A Host registers the resources its Handlers reach (resources.go), each
