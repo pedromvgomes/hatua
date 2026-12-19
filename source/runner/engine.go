@@ -713,11 +713,8 @@ func (e *Engine) observed() bool {
 // told as a failed run.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool) (Result, error) {
 	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
-	if e.observed() {
-		info.StartedAt = e.clock()
-	}
-	// The cleanup is deferred before anything that calls Host code (the
-	// recorder newRecord reaches, RunStarted, the log handler), so a panic from
+	// The cleanup is deferred before anything that calls Host code (the clock,
+	// the recorder newRecord reaches, RunStarted, the log handler), so a panic from
 	// any of them, recovered by the Host, still stops the keepalive and
 	// releases the Session. Without it the keepalive renews the Session for as
 	// long as the process lives and every later Resume is refused as held.
@@ -757,6 +754,10 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		}
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
+	if e.observed() {
+		info.StartedAt = e.clock()
+		end.StartedAt = info.StartedAt
+	}
 	rec = newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	ctx, own = e.runStarted(ctx, info)
 	closeCtx = ctx

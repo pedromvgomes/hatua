@@ -1441,6 +1441,28 @@ func TestAPanickingLogHandlerCannotEscapeTheObserverGuard(t *testing.T) {
 	}
 }
 
+func TestAPanickingClockCannotLeaveTheSessionOpen(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store, _ := newTestStore()
+	panicked := false
+	clock := func() time.Time {
+		if !panicked {
+			panicked = true
+			panic("the clock broke")
+		}
+		return time.Now()
+	}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(&eventLog{}), WithClock(clock))
+
+	if got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) }); got != "the clock broke" {
+		t.Fatalf("Run panicked with %v, want the clock's panic", got)
+	}
+	var err error
+	if got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
+	}
+}
+
 func TestObserverContextHasNoExportedOrEmbeddedField(t *testing.T) {
 	typ := reflect.TypeOf(observerContext{})
 	for i := 0; i < typ.NumField(); i++ {
