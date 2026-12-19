@@ -3879,3 +3879,58 @@ func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.
 		}
 	}
 }
+
+// unsupportedTriggerEngine is an Engine whose Host declares core.manual@2, a
+// Trigger version the runner does not implement, and the definition using it.
+func unsupportedTriggerEngine(t *testing.T, rec *recorder, opts ...Option) (*Engine, hatua.Definition) {
+	t.Helper()
+	manifests := append(loadEngineManifests(t), hatua.Manifest{
+		Kind: hatua.KindTrigger, Use: "core.manual@2", Name: "Manual v2", Fields: []hatua.Field{}, Outputs: []hatua.Output{},
+	})
+	reg := NewRegistry()
+	for verb, h := range standardHandlers(rec) {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	engine, err := NewEngine(reg, manifests, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	def := loadDefinition(t, `
+id: wf_v2
+name: V2
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@2
+steps:
+  - id: notify
+    use: component.mail.send@1
+    with:
+      to: someone
+`)
+	return engine, def
+}
+
+func wantUnsupportedTrigger(t *testing.T, result Result, err error, rec *recorder) {
+	t.Helper()
+	var unsupported *UnsupportedTriggerError
+	if !errors.As(err, &unsupported) || !errors.Is(err, ErrUnsupportedTrigger) {
+		t.Fatalf("err = %v, want *UnsupportedTriggerError", err)
+	}
+	if unsupported.TriggerID != "start" || unsupported.Use != "core.manual@2" {
+		t.Fatalf("unsupported = %+v, want start / core.manual@2", unsupported)
+	}
+	if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+		t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+	}
+}
+
+func TestEngineRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
+	rec := &recorder{}
+	engine, def := unsupportedTriggerEngine(t, rec)
+	result, err := engine.Run(context.Background(), def, startInput())
+	wantUnsupportedTrigger(t, result, err, rec)
+}

@@ -1902,3 +1902,14 @@ func TestResumeRefusesTheOutermostUnrederivableStepOfTheFirstFork(t *testing.T) 
 		t.Errorf("handler calls = %v, want none", h.calls)
 	}
 }
+
+func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
+	rec := &recorder{}
+	store, _ := newSpyStore()
+	engine, def := unsupportedTriggerEngine(t, rec, WithStore(store))
+	storeRunState(t, store, RunState{
+		RunID: "run_1", WorkflowID: "wf_v2", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+	})
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	wantUnsupportedTrigger(t, result, err, rec)
+}
