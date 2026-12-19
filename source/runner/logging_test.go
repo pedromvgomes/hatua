@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"go.vipengele.org/commons/execctx"
 	"go.vipengele.org/commons/logging"
 	"go.vipengele.org/commons/logging/logtest"
 )
@@ -19,15 +18,6 @@ import (
 // sentinel is the value a run's trigger payload and Step input carry, which
 // must reach no log record and no event.
 const sentinel = "SENTINEL-4f9c1b"
-
-// nodeHandler adds the execution-context properties of the record's context to
-// the record, as a Host's handler does to write them.
-type nodeHandler struct{ slog.Handler }
-
-func (h nodeHandler) Handle(ctx context.Context, rec slog.Record) error {
-	rec.AddAttrs(execctx.Attrs(ctx)...)
-	return h.Handler.Handle(ctx, rec)
-}
 
 // everyEvent is an Observer that keeps every event it is told, rendered as
 // JSON. JSON follows the *Failure an event holds, where %+v prints a nested
@@ -71,7 +61,7 @@ func loggedEngine(t *testing.T, handlers map[string]Handler, store Store) (*Engi
 	t.Helper()
 	rec := logtest.New()
 	events := &everyEvent{}
-	logger := logging.Wrap(nodeHandler{rec}, logging.HandlerOptions{})
+	logger := logging.Wrap(rec, logging.HandlerOptions{})
 	engine, clock := storeEngine(t, handlers, store, WithLogger(logger), WithObserver(events))
 	return engine, rec, events, clock
 }
