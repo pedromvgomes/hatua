@@ -266,7 +266,7 @@ describe('the list of runs', () => {
     expect(screen.getAllByRole('button')).toHaveLength(2)
   })
 
-  it('offers starting over, not another page, once a later page has failed', async () => {
+  it('offers the held page and starting over once a later page has failed', async () => {
     const calls: (string | undefined)[] = []
     let failing = true
     mount(<RunList />, {
@@ -287,19 +287,83 @@ describe('the list of runs', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
 
     await screen.findByText('That page is unavailable.')
-    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Show more' })).toBeDefined()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeDefined()
     // The first page stays on screen beside the message.
-    expect(screen.getAllByRole('button')).toHaveLength(2)
+    expect(screen.getAllByRole('button')).toHaveLength(3)
+
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+
+    // The held cursor is asked for again; page one is not refetched.
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(2))
+    expect(calls).toEqual([undefined, 'p2', 'p2'])
+    expect(screen.queryByText('That page is unavailable.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('starts over from the first page when the failed cursor keeps failing', async () => {
+    const calls: (string | undefined)[] = []
+    let refused = true
+    mount(<RunList />, {
+      executions: {
+        async listExecutions(_workflowId, cursor) {
+          calls.push(cursor)
+          if (cursor === 'p2' && refused) throw new Error('That page is unavailable.')
+          return { items: [SUMMARIES[0] as ExecutionSummary], next: refused ? 'p2' : undefined }
+        },
+        async loadExecution() {
+          return EXECUTION
+        },
+      },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+    await screen.findByText('That page is unavailable.')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(calls).toEqual([undefined, 'p2', 'p2']))
+    await screen.findByRole('button', { name: 'Try again' })
+
+    refused = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(calls).toEqual([undefined, 'p2', 'p2', undefined]))
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull())
+    expect(screen.queryByText('That page is unavailable.')).toBeNull()
+  })
+
+  it('offers Try again when the first page fails, and draws the rows once it recovers', async () => {
+    let failing = true
+    mount(<RunList />, {
+      executions: {
+        async listExecutions() {
+          if (failing) throw new Error('Runs are unavailable.')
+          return { items: SUMMARIES }
+        },
+        async loadExecution() {
+          return EXECUTION
+        },
+      },
+    })
+    await screen.findByText('Runs are unavailable.')
 
     failing = false
     fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(2))
+    expect(screen.queryByText('Runs are unavailable.')).toBeNull()
+  })
 
-    // Starting over: the list is fetched from its first page again, and the
-    // refused cursor is not resent until the user asks for the next page.
+  it('offers the next page after an empty page that carries a cursor', async () => {
+    mount(<RunList />, {
+      executions: runs({
+        pages: [{ items: [], next: 'p2' }, { items: [SUMMARIES[0] as ExecutionSummary] }],
+      }),
+    })
     await screen.findByRole('button', { name: 'Show more' })
-    expect(calls).toEqual([undefined, 'p2', undefined])
-    expect(screen.queryByText('That page is unavailable.')).toBeNull()
-    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+    expect(screen.queryByText('This workflow has not run yet.')).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+    await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(1))
+    expect(screen.getByRole('button').textContent).toContain('Failed')
   })
 })
 

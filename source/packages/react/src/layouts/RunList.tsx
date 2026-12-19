@@ -128,10 +128,22 @@ function Body({
   if (list.status === 'loading') return <p className={styles.said}>Loading runs…</p>
 
   if (list.status === 'failed') {
-    return <p className={cx(styles.said, styles.wrong)}>{list.error.message}</p>
+    // Reloading republishes the loading state and drops what was held, so a
+    // first page that fails leaves this message as the only way forward unless
+    // it carries its own retry.
+    return (
+      <>
+        <p className={cx(styles.said, styles.wrong)}>{list.error.message}</p>
+        <Button size="sm" onClick={reload}>
+          Try again
+        </Button>
+      </>
+    )
   }
 
-  if (list.executions.length === 0) {
+  // An empty page that carries a cursor or an error is not the end of the
+  // history: it falls through to the footer, which offers the next page.
+  if (list.executions.length === 0 && !list.more && !list.error) {
     // Runtime copy: a workflow that has never run is a correctly-wired product
     // with an empty answer, said to the person looking at it.
     return <p className={styles.said}>This workflow has not run yet.</p>
@@ -179,14 +191,20 @@ function Body({
       </ul>
       {list.more || list.error ? (
         <div className={styles.foot}>
-          {/* A later page failing keeps every page before it. What is offered
-              is starting over rather than asking again: a cursor the Host
-              refuses is refused every time, so "Show more" beside the message
-              would be a control that cannot work, while reloading recovers
-              from that and from a Host that simply blinked. */}
+          {/* A later page failing keeps every page before it, and the store
+              keeps the cursor that failed. "Show more" asks for that page
+              again, so a Host that blinked costs one press instead of a walk
+              back through every earlier page. "Try again" starts over from the
+              first page, which recovers from a cursor the Host refuses every
+              time. */}
           {list.error ? (
             <>
               <p className={cx(styles.said, styles.wrong)}>{list.error.message}</p>
+              {list.more ? (
+                <Button size="sm" disabled={list.fetching} onClick={loadMore}>
+                  Show more
+                </Button>
+              ) : null}
               <Button size="sm" onClick={reload}>
                 Try again
               </Button>
