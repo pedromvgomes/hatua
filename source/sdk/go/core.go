@@ -11,11 +11,11 @@ package hatua
 // are Trigger verbs: a run started by hand, and a run started on a cron
 // schedule.
 const (
-	EndVerb      = "core.end"
-	FailVerb     = "core.fail"
-	StopVerb     = "core.stop"
-	ManualVerb   = "core.manual"
-	ScheduleVerb = "core.schedule"
+	EndVerb      = "core.end@1"
+	FailVerb     = "core.fail@1"
+	StopVerb     = "core.stop@1"
+	ManualVerb   = "core.manual@1"
+	ScheduleVerb = "core.schedule@1"
 )
 
 // CoreManifests returns the manifest for every verb under core., in a fresh

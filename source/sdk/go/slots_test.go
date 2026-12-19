@@ -14,7 +14,7 @@ import (
 
 var emailSend = Manifest{
 	Kind: KindComponent,
-	Use:  "component.email.send",
+	Use:  "component.email.send@1",
 	Name: "Send email",
 	Fields: []Field{
 		{K: "connection", Label: "Mailbox", Kind: "conn"},
@@ -25,13 +25,13 @@ var emailSend = Manifest{
 
 var mapper = Manifest{
 	Kind:   KindComponent,
-	Use:    "core.map",
+	Use:    "core.map@1",
 	Name:   "Map values",
 	Fields: []Field{{K: "entries", Label: "Entries", Kind: "map"}},
 }
 
 func TestSlotsForCarriesTheDeclaredType(t *testing.T) {
-	step := Step{ID: "s6", Use: "component.email.send", With: map[string]any{
+	step := Step{ID: "s6", Use: "component.email.send@1", With: map[string]any{
 		"connection": "mailbox",
 		"to":         "{{ var.digest_to }}",
 		"retries":    "{{ 1 + 1 }}",
@@ -50,7 +50,7 @@ func TestSlotsForCarriesTheDeclaredType(t *testing.T) {
 }
 
 func TestSlotsForGivesEachMapEntryItsOwnType(t *testing.T) {
-	step := Step{ID: "s8", Use: "core.map", With: map[string]any{
+	step := Step{ID: "s8", Use: "core.map@1", With: map[string]any{
 		"entries": []any{
 			map[string]any{"key": "subject", "value": "{{ steps.s2.subject }}", "type": "text"},
 			map[string]any{"key": "count", "value": "{{ steps.s2.count }}", "type": "number"},
@@ -70,7 +70,7 @@ func TestSlotsForGivesEachMapEntryItsOwnType(t *testing.T) {
 }
 
 func TestSlotsForIgnoresAMalformedEntry(t *testing.T) {
-	step := Step{ID: "s8", Use: "core.map", With: map[string]any{
+	step := Step{ID: "s8", Use: "core.map@1", With: map[string]any{
 		"entries": []any{map[string]any{"key": "subject"}, "nonsense"},
 	}}
 	if slots := SlotsFor(step, mapper); len(slots) != 0 {
@@ -88,12 +88,12 @@ func TestWhenSlotIsBoolean(t *testing.T) {
 
 	doc := Definition{
 		Steps: []Step{
-			{ID: "s2", Use: "component.email.fetch"},
-			{ID: "s3", Use: "core.fork"},
+			{ID: "s2", Use: "component.email.fetch@1"},
+			{ID: "s3", Use: "core.fork@1"},
 		},
 	}
 	manifests := []Manifest{{
-		Kind: KindComponent, Use: "component.email.fetch", Name: "Fetch",
+		Kind: KindComponent, Use: "component.email.fetch@1", Name: "Fetch",
 		Outputs: []Output{{K: "count", Label: "Count", T: "number"}},
 	}}
 
@@ -111,12 +111,12 @@ func TestWhenSlotIsBoolean(t *testing.T) {
 func TestScopeForDerivesMappingOutputsFromTheStepItself(t *testing.T) {
 	doc := Definition{
 		Steps: []Step{
-			{ID: "s1", Use: "core.map", With: map[string]any{
+			{ID: "s1", Use: "core.map@1", With: map[string]any{
 				"entries": []any{
 					map[string]any{"key": "count", "value": "0", "type": "number"},
 				},
 			}},
-			{ID: "s2", Use: "component.email.send"},
+			{ID: "s2", Use: "component.email.send@1"},
 		},
 	}
 
@@ -141,10 +141,10 @@ func TestScopeForDerivesMappingOutputsFromTheStepItself(t *testing.T) {
 func TestUpstreamOfExcludesSiblingBranches(t *testing.T) {
 	doc := Definition{
 		Steps: []Step{
-			{ID: "s2", Use: "component.email.fetch"},
-			{ID: "s3", Use: "core.fork", Branches: []Branch{
-				{Label: "Has mail", Steps: []Step{{ID: "s4", Use: "component.agent.act"}}},
-				{Label: "No mail", Steps: []Step{{ID: "s7", Use: "core.end"}}},
+			{ID: "s2", Use: "component.email.fetch@1"},
+			{ID: "s3", Use: "core.fork@1", Branches: []Branch{
+				{Label: "Has mail", Steps: []Step{{ID: "s4", Use: "component.agent.act@1"}}},
+				{Label: "No mail", Steps: []Step{{ID: "s7", Use: "core.end@1"}}},
 			}},
 		},
 	}
@@ -177,10 +177,10 @@ func TestUpstreamOfExcludesSiblingBranches(t *testing.T) {
 func TestUpstreamOfDropsALoopAfterItsBody(t *testing.T) {
 	doc := Definition{
 		Steps: []Step{
-			{ID: "fetch", Use: "component.inbox.fetch"},
+			{ID: "fetch", Use: "component.inbox.fetch@1"},
 			{ID: "each", Use: ForEachVerb, With: map[string]any{"list": "{{ steps.fetch.messages }}"},
-				Steps: []Step{{ID: "inner", Use: "component.email.send"}}},
-			{ID: "later", Use: "component.email.send"},
+				Steps: []Step{{ID: "inner", Use: "component.email.send@1"}}},
+			{ID: "later", Use: "component.email.send@1"},
 		},
 	}
 
@@ -213,9 +213,9 @@ func TestUpstreamOfDropsALoopAfterItsBody(t *testing.T) {
 // the SDK exists to prevent.
 func TestWorkflowScopeOffersRunContextAndNoStepOutput(t *testing.T) {
 	doc := Definition{
-		Triggers: []Trigger{{ID: "nightly", Use: "component.schedule.cron"}},
+		Triggers: []Trigger{{ID: "nightly", Use: "component.schedule.cron@1"}},
 		Vars:     []Variable{{Key: "digest_to", Value: "ops@example.com"}},
-		Steps:    []Step{{ID: "s1", Use: "component.email.fetch"}, {ID: "s2", Use: "component.email.send"}},
+		Steps:    []Step{{ID: "s1", Use: "component.email.fetch@1"}, {ID: "s2", Use: "component.email.send@1"}},
 	}
 	context := []ContextKey{
 		{K: "id", Label: "Run id", T: "text"},
@@ -246,8 +246,8 @@ func TestWorkflowScopeOffersRunContextAndNoStepOutput(t *testing.T) {
 // definition of the unpositioned half, two readers.
 func TestScopeForIsWorkflowScopePlusTheSteps(t *testing.T) {
 	doc := Definition{
-		Triggers: []Trigger{{ID: "nightly", Use: "component.schedule.cron"}},
-		Steps:    []Step{{ID: "s1", Use: "component.email.fetch"}, {ID: "s2", Use: "component.email.send"}},
+		Triggers: []Trigger{{ID: "nightly", Use: "component.schedule.cron@1"}},
+		Steps:    []Step{{ID: "s1", Use: "component.email.fetch@1"}, {ID: "s2", Use: "component.email.send@1"}},
 	}
 	context := []ContextKey{{K: "id", Label: "Run id", T: "text"}}
 
@@ -294,7 +294,7 @@ func TestRunContextResolvesFromItsOwnRoot(t *testing.T) {
 func blockDoc() Definition {
 	return Definition{
 		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
-		Triggers: []Trigger{{ID: "nightly", Use: "core.schedule"}},
+		Triggers: []Trigger{{ID: "nightly", Use: "core.schedule@1"}},
 		Vars:     []Variable{{Key: "digest_to", Value: "me@dane.dev"}},
 		Blocks: []Block{{
 			ID: "archive_entry",
@@ -305,14 +305,14 @@ func blockDoc() Definition {
 			Outputs: []Declaration{{K: "url", Label: "Archive URL", T: "text"}},
 			Vars:    []Variable{{Key: "attempt_note", Value: ""}},
 			Steps: []Step{
-				{ID: "put", Use: "component.s3.upload"},
+				{ID: "put", Use: "component.s3.upload@1"},
 				{ID: "ret", Use: ReturnVerb},
 			},
 		}},
 		Steps: []Step{
-			{ID: "s2", Use: "component.email.fetch"},
+			{ID: "s2", Use: "component.email.fetch@1"},
 			{ID: "audit_1", Use: "block.archive_entry"},
-			{ID: "s9", Use: "core.end"},
+			{ID: "s9", Use: "core.end@1"},
 		},
 	}
 }
@@ -473,7 +473,7 @@ func bindingManifests() []Manifest {
 	return []Manifest{
 		{
 			Kind: "component",
-			Use:  "component.inbox.fetch",
+			Use:  "component.inbox.fetch@1",
 			Name: "Fetch inbox",
 			Outputs: []Output{
 				{K: "messages", Label: "Messages", T: "list", Of: []Output{
@@ -485,7 +485,7 @@ func bindingManifests() []Manifest {
 		},
 		{
 			Kind:   "component",
-			Use:    "core.for_each",
+			Use:    "core.for_each@1",
 			Name:   "For each",
 			Fields: []Field{{K: "list", Label: "List", Kind: "ref", Req: true}},
 			// The escape hatch, and the reason this file exists: `item` is not a
@@ -494,7 +494,7 @@ func bindingManifests() []Manifest {
 		},
 		{
 			Kind: "component",
-			Use:  "core.try",
+			Use:  "core.try@1",
 			Name: "Try",
 			Outputs: []Output{
 				{K: "error", Label: "Error", T: "object", Of: []Output{
@@ -502,7 +502,7 @@ func bindingManifests() []Manifest {
 				}},
 			},
 		},
-		{Kind: "component", Use: "component.email.send", Name: "Send"},
+		{Kind: "component", Use: "component.email.send@1", Name: "Send"},
 	}
 }
 
@@ -510,14 +510,14 @@ func triedDoc() Definition {
 	return Definition{
 		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
 		Steps: []Step{
-			{ID: "before", Use: "component.email.send"},
+			{ID: "before", Use: "component.email.send@1"},
 			{
 				ID:      "guard",
 				Use:     TryVerb,
-				Steps:   []Step{{ID: "body", Use: "component.email.send"}},
-				Handler: []Step{{ID: "rescue", Use: "component.email.send"}},
+				Steps:   []Step{{ID: "body", Use: "component.email.send@1"}},
+				Handler: []Step{{ID: "rescue", Use: "component.email.send@1"}},
 			},
-			{ID: "after", Use: "component.email.send"},
+			{ID: "after", Use: "component.email.send@1"},
 		},
 	}
 }
@@ -571,12 +571,12 @@ func loopingDoc(list string) Definition {
 	return Definition{
 		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
 		Steps: []Step{
-			{ID: "fetch", Use: "component.inbox.fetch"},
+			{ID: "fetch", Use: "component.inbox.fetch@1"},
 			{
 				ID:    "each",
 				Use:   ForEachVerb,
 				With:  map[string]any{ForEachListField: "{{ " + list + " }}"},
-				Steps: []Step{{ID: "s1", Use: "component.email.send"}},
+				Steps: []Step{{ID: "s1", Use: "component.email.send@1"}},
 			},
 		},
 	}
@@ -609,7 +609,7 @@ func TestItemIsOneElementOfTheListItsFieldNames(t *testing.T) {
 func TestNestedLoopsEachResolveTheirOwnItem(t *testing.T) {
 	manifests := append(bindingManifests(), Manifest{
 		Kind: "component",
-		Use:  "component.inbox.threads",
+		Use:  "component.inbox.threads@1",
 		Name: "Threads",
 		Outputs: []Output{{K: "threads", Label: "Threads", T: "list", Of: []Output{
 			{K: "entries", Label: "Entries", T: "list", Of: []Output{
@@ -621,7 +621,7 @@ func TestNestedLoopsEachResolveTheirOwnItem(t *testing.T) {
 	doc := Definition{
 		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
 		Steps: []Step{
-			{ID: "fetch", Use: "component.inbox.threads"},
+			{ID: "fetch", Use: "component.inbox.threads@1"},
 			{
 				ID:   "outer",
 				Use:  ForEachVerb,
@@ -630,7 +630,7 @@ func TestNestedLoopsEachResolveTheirOwnItem(t *testing.T) {
 					ID:    "inner",
 					Use:   ForEachVerb,
 					With:  map[string]any{ForEachListField: "{{ steps.outer.item.entries }}"},
-					Steps: []Step{{ID: "s1", Use: "component.email.send"}},
+					Steps: []Step{{ID: "s1", Use: "component.email.send@1"}},
 				}},
 			},
 		},
@@ -732,24 +732,24 @@ func TestLoopItemStaysItemForAListWithNoOf(t *testing.T) {
 	doc := Definition{
 		ID: "wf", Name: "W", Version: 1, Status: "draft",
 		Steps: []Step{
-			{ID: "fetch", Use: "component.inbox.fetch"},
+			{ID: "fetch", Use: "component.inbox.fetch@1"},
 			{
 				ID:   "each",
 				Use:  ForEachVerb,
 				With: map[string]any{"list": "{{ steps.fetch.tags }}"},
 				Steps: []Step{
-					{ID: "send", Use: "component.email.send", With: map[string]any{"to": "x"}},
+					{ID: "send", Use: "component.email.send@1", With: map[string]any{"to": "x"}},
 				},
 			},
 		},
 	}
 	manifests := []Manifest{
 		{
-			Kind: "component", Use: "component.inbox.fetch", Name: "Fetch",
+			Kind: "component", Use: "component.inbox.fetch@1", Name: "Fetch",
 			Outputs: []Output{{K: "tags", Label: "Tags", T: "list"}},
 		},
 		{
-			Kind: "component", Use: "component.email.send", Name: "Send",
+			Kind: "component", Use: "component.email.send@1", Name: "Send",
 			Fields: []Field{{K: "to", Label: "To", Kind: "text", Req: true}},
 		},
 		{

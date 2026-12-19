@@ -343,7 +343,9 @@ func loopListType(
 	return TypeAtPath(ScopeFor(doc, StepRef{Board: board, ID: step.ID}, manifests, nil), path)
 }
 
-// UnknownComponents reports a step or a trigger whose verb nothing declares.
+// UnknownComponents reports a step or a trigger whose verb is malformed or
+// nothing declares. A verb outside the grammar is COMPONENT_MALFORMED and is
+// looked up no further.
 //
 // The two roots fail differently, so they are two codes. A `component.*` or
 // `core.*` verb nothing declares blocks editing, because building cannot produce
@@ -353,6 +355,14 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	out := []Diagnostic{}
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
+		if _, ok := ParseUse(step.Use); !ok {
+			out = append(out, raise(
+				CodeComponentMalformed,
+				Diagnostic{StepID: step.ID, BlockID: ref.Board},
+				map[string]string{"use": step.Use},
+			))
+			return
+		}
 		if called, ok := BlockIDOf(step.Use); ok {
 			if BlockOf(doc, called) != nil {
 				return
@@ -370,18 +380,26 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{StepID: step.ID, BlockID: ref.Board},
-			map[string]string{"use": step.Use},
+			map[string]string{"name": DisplayVerb(step.Use)},
 		))
 	})
 
 	for _, trigger := range doc.Triggers {
+		if _, ok := ParseUse(trigger.Use); !ok {
+			out = append(out, raise(
+				CodeComponentMalformed,
+				Diagnostic{TriggerID: trigger.ID},
+				map[string]string{"use": trigger.Use},
+			))
+			continue
+		}
 		if _, held := byUse[trigger.Use]; held {
 			continue
 		}
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{TriggerID: trigger.ID},
-			map[string]string{"use": trigger.Use},
+			map[string]string{"name": DisplayVerb(trigger.Use)},
 		))
 	}
 

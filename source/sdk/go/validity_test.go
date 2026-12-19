@@ -403,10 +403,10 @@ func TestATerminatorInATryHandlerInAConcurrentBranchIsReported(t *testing.T) {
 		Steps: []Step{
 			{ID: "split", Use: ForkVerb, Branches: []Branch{
 				{Label: "A", Steps: []Step{{ID: "guard", Use: TryVerb,
-					Steps:   []Step{{ID: "work", Use: "component.note"}},
+					Steps:   []Step{{ID: "work", Use: "component.note@1"}},
 					Handler: []Step{{ID: "done", Use: EndVerb}},
 				}}},
-				{Label: "B", Steps: []Step{{ID: "other", Use: "component.note"}}},
+				{Label: "B", Steps: []Step{{ID: "other", Use: "component.note@1"}}},
 			}},
 		},
 	}
@@ -457,5 +457,68 @@ func TestAnEndReachedThroughBlockCallsIsReportedOnTheCall(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != "direct" || ids[1] != "chained" {
 		t.Fatalf("expected the calls direct and chained, got %v", ids)
+	}
+}
+
+func TestParseUseReadsOnlyTheGrammar(t *testing.T) {
+	valid := map[string]Use{
+		"core.try@1":             {Root: "core", Name: "try", Version: 1},
+		"core.for_each@12":       {Root: "core", Name: "for_each", Version: 12},
+		"component.email.send@3": {Root: "component", Name: "email.send", Version: 3},
+		"component.a.b_c.d9@1":   {Root: "component", Name: "a.b_c.d9", Version: 1},
+		"block.archive":          {Root: "block", Name: "archive"},
+	}
+	for use, want := range valid {
+		got, ok := ParseUse(use)
+		if !ok || got != want {
+			t.Errorf("ParseUse(%q) = %+v, %v; want %+v", use, got, ok, want)
+		}
+	}
+	for _, use := range []string{
+		"core.try", "component.email.send", "try@1", "email.send@1", "crm.lookup@1",
+		"block.x@1", "core.try@0", "core.try@01", "core.try@1x", "component.@1",
+		"component.x@1@2", "@1", "", "core.@1", "core.Try@1", "core.1a@1", "block.", "core.try@-1",
+	} {
+		if got, ok := ParseUse(use); ok {
+			t.Errorf("ParseUse(%q) = %+v; want no match", use, got)
+		}
+	}
+}
+
+func TestDisplayVerbStripsTheVersion(t *testing.T) {
+	for use, want := range map[string]string{
+		"core.try@1": "core.try", "component.email.send@2": "component.email.send", "block.x": "block.x",
+	} {
+		if got := DisplayVerb(use); got != want {
+			t.Errorf("DisplayVerb(%q) = %q; want %q", use, got, want)
+		}
+	}
+}
+
+func TestAMalformedUseIsReportedAndNotLookedUp(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Triggers: []Trigger{{ID: "t", Use: "core.manual"}},
+		Steps: []Step{
+			{ID: "a", Use: "component.email.send"},
+			{ID: "b", Use: "block.x@1"},
+			{ID: "c", Use: "component.gone@4"},
+		},
+	}
+	got := map[DefinitionCode][]string{}
+	for _, d := range ValidateDefinition(doc, nil).All {
+		got[d.Code] = append(got[d.Code], d.StepID+d.TriggerID)
+	}
+	if len(got[CodeComponentMalformed]) != 3 || len(got[CodeBlockUnknown]) != 0 {
+		t.Fatalf("expected three malformed uses and no block lookup, got %+v", got)
+	}
+	unknown := Diagnostic{}
+	for _, d := range ValidateDefinition(doc, nil).All {
+		if d.Code == CodeComponentUnknown {
+			unknown = d
+		}
+	}
+	if unknown.StepID != "c" || FormatDefinitionMessage(CodeComponentUnknown, map[string]string{"name": DisplayVerb("component.gone@4")}) != "This version of component.gone is not available." {
+		t.Fatalf("unexpected unknown diagnostic %+v", unknown)
 	}
 }

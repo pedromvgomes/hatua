@@ -239,6 +239,9 @@ func LoadManifests(data []byte) ([]Manifest, error) {
 		if catalogue.Components == nil {
 			return []Manifest{}, nil
 		}
+		if err := checkManifestUses(catalogue.Components); err != nil {
+			return nil, err
+		}
 		return catalogue.Components, nil
 	}
 
@@ -246,7 +249,21 @@ func LoadManifests(data []byte) ([]Manifest, error) {
 	if err := decode(data, &single, "Component Manifest"); err != nil {
 		return nil, err
 	}
+	if err := checkManifestUses([]Manifest{single}); err != nil {
+		return nil, err
+	}
 	return []Manifest{single}, nil
+}
+
+// checkManifestUses refuses a manifest whose `use` is not a versioned core or
+// component verb: a block is the document's own and a manifest never declares one.
+func checkManifestUses(manifests []Manifest) error {
+	for _, manifest := range manifests {
+		if parsed, ok := ParseUse(manifest.Use); !ok || parsed.Root == "block" {
+			return fmt.Errorf("Component Manifest: use %q is not a versioned core or component verb", manifest.Use)
+		}
+	}
+	return nil
 }
 
 // LoadRunContext parses a Run Context Manifest: the ambient values the Host

@@ -16,13 +16,13 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: %s
   - id: done
-    use: core.end
+    use: core.end@1
 `, policy))
 }
 
@@ -74,7 +74,7 @@ version: 1
 status: published
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: POLICY
 `, 9},
 	"a block's steps": {`
@@ -87,7 +87,7 @@ blocks:
   - id: guarded
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         policy: POLICY
 `, 12},
 	"a Step's nested steps": {`
@@ -97,11 +97,11 @@ version: 1
 status: published
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { items: [] }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         policy: POLICY
 `, 13},
 	"a Step's handler": {`
@@ -111,10 +111,10 @@ version: 1
 status: published
 steps:
   - id: attempt
-    use: core.try
+    use: core.try@1
     handler:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         policy: POLICY
 `, 12},
 	"a branch's steps": {`
@@ -124,11 +124,11 @@ version: 1
 status: published
 steps:
   - id: choose
-    use: core.fork
+    use: core.fork@1
     branches:
       - steps:
           - id: lookup
-            use: crm.lookup
+            use: component.crm.lookup@1
             policy: POLICY
       - steps: []
 `, 13},
@@ -199,12 +199,12 @@ func TestAnIntegerSpelledDifferentlyInYAML12IsRefused(t *testing.T) {
 		line     int
 	}{
 		"a version with a leading zero": {"id: wf\nname: W\nversion: 010\nstatus: draft\nsteps: []\n", 3},
-		"an underscored input":          {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { n: 1_000 }\n", 8},
-		"a binary input":                {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { n: 0b1 }\n", 8},
+		"an underscored input":          {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: component.x.y@1\n    with: { n: 1_000 }\n", 8},
+		"a binary input":                {"id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: component.x.y@1\n    with: { n: 0b1 }\n", 8},
 		"a policy value":                {string(policyDocument("{ attempts: 010 }")), 12},
 		"under a %YAML 1.1 directive":   {"%YAML 1.1\n---\nid: wf\nname: W\nversion: 010\nstatus: draft\nsteps: []\n", 5},
 		"an explicitly tagged int":      {"id: wf\nname: W\nversion: !!int 010\nstatus: draft\nsteps: []\n", 3},
-		"a version aliasing a key":      {"id: wf\nname: W\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { &v 010: k }\nversion: *v\n", 7},
+		"a version aliasing a key":      {"id: wf\nname: W\nstatus: draft\nsteps:\n  - id: a\n    use: component.x.y@1\n    with: { &v 010: k }\nversion: *v\n", 7},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestAnIntegerSpelledDifferentlyInYAML12IsRefused(t *testing.T) {
 }
 
 func TestAnIntegerSpellingErrorDoesNotEchoTheValue(t *testing.T) {
-	_, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: x.y\n    with: { pin: 0123 }\n"))
+	_, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - id: a\n    use: component.x.y@1\n    with: { pin: 0123 }\n"))
 	if err == nil || !strings.Contains(err.Error(), "reads differently in YAML 1.2") {
 		t.Fatalf("the integer was not refused: %v", err)
 	}
@@ -235,7 +235,7 @@ version: 1
 status: draft
 steps:
   - id: a
-    use: x.y
+    use: component.x.y@1
     with: { quoted: "010", zero: 0, negative: -3, octal: 0o10, hex: 0x10, 010: key }
 `))
 	if err != nil {
@@ -254,25 +254,25 @@ func TestAStepKeyThatIsNotAPlainScalarIsRefused(t *testing.T) {
 		"an aliased policy key": {`
 steps:
   - id: seed
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { &p policy: 1 }
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     *p : null
 `, 12},
 		"a merged null policy": {`
 steps:
   - id: seed
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: &base { policy: null }
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     <<: *base
 `, 12},
 		"a binary-tagged policy key": {`
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     !!binary cG9saWN5: ~
 `, 9},
 		"a merge key in a block": {`
@@ -280,20 +280,20 @@ blocks:
   - <<: { id: lookups }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
 steps:
   - id: done
-    use: core.end
+    use: core.end@1
 `, 7},
 		"a merge key in a branch": {`
 steps:
   - id: fork
-    use: core.branch
+    use: core.branch@1
     branches:
       - <<: { label: left }
         steps:
           - id: lookup
-            use: crm.lookup
+            use: component.crm.lookup@1
 `, 10},
 	}
 	for name, c := range cases {
@@ -325,10 +325,10 @@ version: 1
 status: published
 steps:
   - id: first
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: { attempts: &budget 3 }
   - id: second
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: { attempts: *budget }
 `))
 	if err != nil {
@@ -346,34 +346,34 @@ func TestANullPolicyReachedThroughAnAliasIsRejected(t *testing.T) {
 		"an aliased null": `
 steps:
   - id: seed
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { exemplar: &none null }
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: *none
 `,
 		"an aliased steps list": `
 steps:
   - id: seed
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       template: &shared
         - id: lookup
-          use: crm.lookup
+          use: component.crm.lookup@1
           policy: null
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { items: [] }
     steps: *shared
 `,
 		"an aliased step": `
 steps:
   - id: seed
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
-      template: &shared { id: lookup, use: crm.lookup, policy: null }
+      template: &shared { id: lookup, use: component.crm.lookup@1, policy: null }
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { items: [] }
     steps: [*shared]
 `,
@@ -466,7 +466,7 @@ func TestPolicyIntegerRefusesAFloatTagItCannotDecode(t *testing.T) {
 }
 
 func TestALoadedDefinitionWithAMergeKeyAtTheRootIsRefused(t *testing.T) {
-	_, err := LoadDefinition([]byte("<<: { name: Policy }\nid: wf_policy\nversion: 1\nstatus: published\nsteps:\n  - id: done\n    use: core.end\n"))
+	_, err := LoadDefinition([]byte("<<: { name: Policy }\nid: wf_policy\nversion: 1\nstatus: published\nsteps:\n  - id: done\n    use: core.end@1\n"))
 	if err == nil || !strings.Contains(err.Error(), "line 1: step keys must be plain scalars") {
 		t.Fatalf("a root merge key was not refused: %v", err)
 	}
@@ -474,8 +474,8 @@ func TestALoadedDefinitionWithAMergeKeyAtTheRootIsRefused(t *testing.T) {
 
 func TestAnItemThatIsNotAMappingIsPassedOverByThePolicyWalk(t *testing.T) {
 	cases := map[string]string{
-		"a null step":  "steps:\n  - ~\n  - { id: lookup, use: crm.lookup, policy: null }\n",
-		"a null block": "blocks:\n  - ~\n  - id: b\n    steps:\n      - { id: lookup, use: crm.lookup, policy: null }\nsteps:\n  - { id: done, use: core.end }\n",
+		"a null step":  "steps:\n  - ~\n  - { id: lookup, use: component.crm.lookup@1, policy: null }\n",
+		"a null block": "blocks:\n  - ~\n  - id: b\n    steps:\n      - { id: lookup, use: component.crm.lookup@1, policy: null }\nsteps:\n  - { id: done, use: core.end@1 }\n",
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -500,10 +500,10 @@ blocks:
   - id: guarded
     steps:
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         steps:
           - id: split
-            use: core.fork
+            use: core.fork@1
             concurrent: ` + value + `
             branches: []
 `)
@@ -541,7 +541,7 @@ func TestConcurrentReadsAsTheBuilderReadsIt(t *testing.T) {
 
 // Absent and false are different documents: absent is a concurrent fork.
 func TestAnAbsentConcurrentLoadsAsNil(t *testing.T) {
-	def, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - { id: split, use: core.fork, branches: [] }\n"))
+	def, err := LoadDefinition([]byte("id: wf\nname: W\nversion: 1\nstatus: draft\nsteps:\n  - { id: split, use: core.fork@1, branches: [] }\n"))
 	if err != nil {
 		t.Fatalf("a fork with no concurrent key was refused: %v", err)
 	}

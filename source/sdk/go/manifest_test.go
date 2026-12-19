@@ -11,7 +11,7 @@ func TestLoadManifestsAcceptsEveryDocumentedFieldKey(t *testing.T) {
 	manifests, err := LoadManifests([]byte(`
 components:
   - kind: component
-    use: core.map
+    use: core.map@1
     name: Map values
     fields:
       - k: entries
@@ -34,5 +34,18 @@ components:
 	field := manifests[0].Fields[0]
 	if len(field.EntryTypes) != 2 || field.EntryTypes[0] != "text" {
 		t.Fatalf("entry_types did not round-trip: %#v", field.EntryTypes)
+	}
+}
+
+func TestLoadManifestsRefusesAUseThatIsNotAVersionedVerb(t *testing.T) {
+	for _, use := range []string{"component.email.send", "crm.lookup@1", "block.x", "core.try@0"} {
+		single := "kind: component\nuse: " + use + "\nname: N\nfields: []\noutputs: []\n"
+		if _, err := LoadManifests([]byte(single)); err == nil {
+			t.Errorf("single manifest with use %q was accepted", use)
+		}
+		catalogue := "components:\n  - kind: component\n    use: " + use + "\n    name: N\n    fields: []\n    outputs: []\n"
+		if _, err := LoadManifests([]byte(catalogue)); err == nil {
+			t.Errorf("catalogue with use %q was accepted", use)
+		}
 	}
 }
