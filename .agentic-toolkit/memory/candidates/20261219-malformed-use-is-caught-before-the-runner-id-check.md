@@ -1,14 +1,21 @@
 ---
-about: "A block id the runner would refuse as unsafe never reaches UnsafeIDError: ParseUse rejects it as COMPONENT_MALFORMED first, so the runner's block-id check has no test"
+about: "A reachable Block's id is checked against the reference grammar by ValidateDefinition before the runner's checkIDs runs, so checkIDs' block-id branch is unreachable through Run or Resume and only its message is tested"
 saw:
   - source/sdk/go/definition.go
+  - source/sdk/go/load.go
   - source/sdk/go/validity.go
   - source/runner/engine.go
+  - source/runner/errors_test.go
+  - source/runner/engine_store_test.go
 ---
-- `ParseUse` accepts `block.<id>` only when the id matches `identifierPattern`
-  (`[A-Za-z_][A-Za-z0-9_]*`) in definition.go, and `UnknownComponents` in validity.go raises
-  `COMPONENT_MALFORMED` for anything else before any block lookup.
-- A block call such as `block.gr/eet` is therefore refused at validation. The runner's
-  `UnsafeIDError` (engine.go) can still fire for a Step id or a Block declared and referenced
-  under an identifier-shaped name, but a block id with a path separator is no longer a case a
-  runner test can build.
+- `Engine.check` (engine.go) calls `hatua.ValidateDefinition` first and returns an
+  `InvalidDefinitionError` when it reports anything; only then does it call `checkIDs`.
+- A Block is reachable only through a `block.<id>` call. `ParseUse` (definition.go) accepts that
+  verb only when `<id>` matches `identifierPattern` (load.go, `[A-Za-z_][A-Za-z0-9_]*`), and
+  `UnknownComponents` (validity.go) raises `COMPONENT_MALFORMED` for any other.
+- So a reachable Block id holding a path separator, such as `gr/eet`, is refused as
+  `COMPONENT_MALFORMED` during validation. `checkIDs`' block-id branch (`UnsafeIDError` with
+  `Kind: "block"`) cannot be reached through `Run` or `Resume`; only its message is tested, in
+  errors_test.go.
+- The Step-id and Trigger-id branches of `checkIDs` stay reachable, because a Go-built
+  Definition skips the loader, and are tested in engine_store_test.go.
