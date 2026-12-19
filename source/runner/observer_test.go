@@ -1583,41 +1583,74 @@ type privateTyped struct{ typ string }
 func (e privateTyped) Error() string     { return "private" }
 func (e privateTyped) ErrorType() string { return e.typ }
 
-// failureObserver keeps every Failure the events carry.
+// failureObserver keeps the Failure each finishing event carries, keyed by
+// the event that supplied it.
 type failureObserver struct {
 	NopObserver
 	mu       sync.Mutex
-	failures []*Failure
+	failures []eventFailure
 }
 
-func (o *failureObserver) keep(f *Failure) {
+type eventFailure struct {
+	event   string
+	failure *Failure
+}
+
+func (o *failureObserver) keep(event string, f *Failure) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	o.failures = append(o.failures, f)
+	o.failures = append(o.failures, eventFailure{event, f})
 }
 
-func (o *failureObserver) AttemptFinished(_ context.Context, end AttemptEnd) { o.keep(end.Failure) }
-func (o *failureObserver) StepFinished(_ context.Context, end StepEnd)       { o.keep(end.Failure) }
-func (o *failureObserver) RunFinished(_ context.Context, end RunEnd)         { o.keep(end.Failure) }
+func (o *failureObserver) AttemptFinished(_ context.Context, end AttemptEnd) {
+	o.keep("AttemptFinished", end.Failure)
+}
+func (o *failureObserver) StepFinished(_ context.Context, end StepEnd) {
+	o.keep("StepFinished", end.Failure)
+}
+func (o *failureObserver) RunFinished(_ context.Context, end RunEnd) {
+	o.keep("RunFinished", end.Failure)
+}
 
-// requireErrorType fails unless every Failure the observer was told is of
-// ErrorTypeError and no log record carries secret.
-func requireErrorType(t *testing.T, obs *failureObserver, rec *logtest.Recorder, secret string) {
+// requireErrorType fails unless RunFinished and StepFinished each carried a
+// Failure with the given code, every Failure the observer was told is of
+// ErrorTypeError, a log record carries a failure of ErrorTypeError, and no
+// log record carries secret.
+func requireErrorType(t *testing.T, obs *failureObserver, rec *logtest.Recorder, code, secret string) {
 	t.Helper()
-	if len(obs.failures) == 0 {
-		t.Fatal("no event carried a Failure")
-	}
-	for _, f := range obs.failures {
-		if f != nil && f.ErrorType != ErrorTypeError {
-			t.Errorf("event failure %+v, want ErrorType %q", f, ErrorTypeError)
+	for _, event := range []string{"RunFinished", "StepFinished"} {
+		var found bool
+		for _, ef := range obs.failures {
+			if ef.event != event || ef.failure == nil {
+				continue
+			}
+			found = true
+			if ef.failure.Code != code {
+				t.Errorf("%s failure %+v, want Code %q", event, ef.failure, code)
+			}
+		}
+		if !found {
+			t.Errorf("%s carried no Failure", event)
 		}
 	}
+	for _, ef := range obs.failures {
+		if ef.failure != nil && ef.failure.ErrorType != ErrorTypeError {
+			t.Errorf("%s failure %+v, want ErrorType %q", ef.event, ef.failure, ErrorTypeError)
+		}
+	}
+	var logged bool
 	for _, r := range rec.Records() {
+		if r.Attrs["error_type"] == ErrorTypeError {
+			logged = true
+		}
 		for key, value := range r.Attrs {
 			if strings.Contains(fmt.Sprint(value), secret) {
 				t.Errorf("log record %q carries %q in %s", r.Message, secret, key)
 			}
 		}
+	}
+	if !logged {
+		t.Errorf("no log record carries error_type %q", ErrorTypeError)
 	}
 }
 
@@ -1638,7 +1671,7 @@ func TestACancelCauseThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing
 	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
-	requireErrorType(t, obs, rec, secret)
+	requireErrorType(t, obs, rec, ErrorCodeCancelled, secret)
 }
 
 func TestAStoreErrorThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.T) {
@@ -1657,5 +1690,5 @@ func TestAStoreErrorThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.
 	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
-	requireErrorType(t, obs, rec, secret)
+	requireErrorType(t, obs, rec, ErrorCodeSessionLost, secret)
 }
