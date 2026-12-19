@@ -1101,9 +1101,7 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 		return flowNext, &RepeatCeilingError{StepID: step.ID, Board: b.board, Ceiling: ceiling}
 	}
 	for pass := ran + 1; ; pass++ {
-		b.record.beginPass(b.walk, step, pass-1)
-		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path.pass(pass-1))
-		b.record.endPass(b.walk, err)
+		next, err := b.runPass(ctx, scope.nested(), step, path, pass-1)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -1170,9 +1168,7 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		item := list[i]
 		pass := scope.nested()
 		pass.RecordOutput(step.ID, map[string]any{"item": item})
-		b.record.beginPass(b.walk, step, i)
-		next, err := b.stepsAt(ctx, pass, step.Steps, path.pass(i))
-		b.record.endPass(b.walk, err)
+		next, err := b.runPass(ctx, pass, step, path, i)
 		if err != nil || next != flowNext {
 			return next, err
 		}
@@ -1183,6 +1179,24 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 		}
 	}
 	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// runPass runs the loop step's body once as the pass at index, held in the
+// record as an iteration. A panic unwinding through the body ends the pass
+// failed: left open, the pass hides the loop step from the record's finish, and
+// the pass and the loop both stay running in a failed run's record.
+func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, path Path, index int) (flow, error) {
+	b.record.beginPass(b.walk, step, index)
+	returned := false
+	defer func() {
+		if !returned {
+			b.record.endPass(b.walk, errPanicked)
+		}
+	}()
+	next, err := b.stepsAt(ctx, scope, step.Steps, path.pass(index))
+	b.record.endPass(b.walk, err)
+	returned = true
+	return next, err
 }
 
 // try runs a `core.try`: its body, again after a wait of `backoff_ms` for as

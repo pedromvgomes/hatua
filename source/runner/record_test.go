@@ -459,6 +459,47 @@ func TestRecordMarksARepeatPastItsCeiling(t *testing.T) {
 	}
 }
 
+func TestRecordMarksAPanickedLoopBodyFailedAtEveryLevel(t *testing.T) {
+	loops := map[string]struct {
+		definition, want string
+	}{
+		"repeat": {
+			repeatDefinition("{{var.count >= 10}}"),
+			"loop=failed[0=failed(bump=succeeded send=failed)] after=skipped",
+		},
+		"for_each": {
+			eachMailDefinition,
+			"each=failed[0=failed(send=failed find=skipped)] after=skipped",
+		},
+	}
+	for name, tc := range loops {
+		t.Run(name, func(t *testing.T) {
+			handlers := standardHandlers(&recorder{})
+			handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+				panic("boom")
+			}
+			seen := &emissions{}
+			engine := recordEngine(t, handlers, WithRecorder(seen.emit))
+			in := startInput()
+			in.Payload = map[string]any{"items": []any{"a"}}
+
+			if recovered(func() { engine.Run(context.Background(), loadDefinition(t, tc.definition), in) }) == nil {
+				t.Fatal("Run returned, want the Handler's panic to unwind it")
+			}
+			if len(seen.got) == 0 {
+				t.Fatal("no record emitted")
+			}
+			x := seen.got[len(seen.got)-1]
+			if x.Status != hatua.RunFailed {
+				t.Fatalf("status = %s, want failed", x.Status)
+			}
+			if got := outline(x.Steps); got != tc.want {
+				t.Fatalf("steps = %s, want %s", got, tc.want)
+			}
+		})
+	}
+}
+
 // recordTryDefinition retries lookup and notify up to attempts times, mailing
 // a warning from its handler once they run out.
 func recordTryDefinition(attempts int) string {
