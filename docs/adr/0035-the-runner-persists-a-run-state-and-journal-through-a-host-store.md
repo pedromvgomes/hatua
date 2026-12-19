@@ -159,9 +159,13 @@ The decisions above left these open.
 - **A resumed `core.try` body restarts at attempt 1** with a fresh retry budget. The retry count is
   Go-local state of the walk and is not persisted. The leaves already succeeded under it are
   skipped.
-- **The resumed record marks replayed steps succeeded with no resolved input.** The Run State holds
-  outputs, not the inputs they were computed from. Steps inside a container skipped whole are not in
-  the record at all.
+- **A resumed run's record lists a loop's earlier passes by index only.** The Run State carries each
+  succeeded Step's record (resolved input, output, duration) and the run's start time, so the record
+  of a resumed run is continuous. It keeps a loop's pass count and not its passes' accounts, so each
+  `core.repeat` or `core.for_each` pass completed before the resume is listed as succeeded with no
+  Steps, inputs, outputs or duration. Passes run after the resume are recorded in full. Keeping
+  each completed pass's accounts in the Run State was rejected: every commit would grow with the
+  passes run.
 - **`core.end`, `core.fail`, `core.stop` and `core.return` always re-run.** None reaches outside the
   run, and a replay would return "continue" where one stops the run or the **Block** call
   (ADR-0036).
