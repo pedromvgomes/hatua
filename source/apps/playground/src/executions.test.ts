@@ -71,6 +71,43 @@ describe('the fake run history', () => {
     expect(loop?.iterations?.[0]?.steps?.[0]?.id).toBe('s5')
   })
 
+  it('parks the waiting run on a Step that waits, with the Steps before it done and after it pending', async () => {
+    const runs = source()
+    const page = await runs.listExecutions('wf_morning')
+    const parked = [
+      ...page.items,
+      ...(await runs.listExecutions('wf_morning', page.next)).items,
+    ].find((one) => one.status === 'waiting')
+    const execution = await runs.loadExecution(parked?.runId ?? '')
+
+    const ids = execution.steps.map((one) => one.id)
+    const at = execution.steps.findIndex((one) => one.status === 'waiting')
+    expect(execution.steps.filter((one) => one.status === 'waiting')).toHaveLength(1)
+    expect(ids[at]).toBe('s7')
+    expect(execution.steps.slice(0, at).every((one) => one.status === 'succeeded')).toBe(true)
+    expect(execution.steps.slice(at + 1).every((one) => one.status === 'pending')).toBe(true)
+  })
+
+  it('carries the active status only on the last pass of a loop', async () => {
+    for (const index of [0, 1, 2]) {
+      const execution = await opened(index)
+      const loop = execution.steps.find((one) => one.id === 's4')
+      const passes = loop?.iterations ?? []
+      for (const pass of passes.slice(0, -1)) {
+        expect(pass.status).toBe('succeeded')
+        expect(pass.steps?.every((one) => one.status === 'succeeded')).toBe(true)
+      }
+    }
+  })
+
+  it('offers no waiting run when the workflow has no Step that waits', async () => {
+    const yaml = SEED.replace(/ {2}- id: s7[\s\S]*?(?= {2}- id: s6)/, '')
+    const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+    const page = await runs.listExecutions('wf_morning')
+    const all = [...page.items, ...(await runs.listExecutions('wf_morning', page.next)).items]
+    expect(all.some((one) => one.status === 'waiting')).toBe(false)
+  })
+
   it('fails part-way rather than at the first Step, so the map has something to say', async () => {
     const execution = await opened(0)
 

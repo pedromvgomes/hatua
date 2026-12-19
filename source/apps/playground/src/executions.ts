@@ -20,8 +20,10 @@ import { parse } from 'yaml'
  * ## What each run is for
  *
  * The list is small and each row is a different thing to look at: one that
- * failed part-way, one still running, one parked at a Step that waits for a signal, and
- * two that succeeded. A history where
+ * failed part-way, one still running, one parked at the workflow's first root
+ * `core.wait` or `core.signal` Step, and two that succeeded. A workflow with no
+ * such Step is offered no parked run, because a runner parks a run only on a
+ * Step that waits. A history where
  * every run looks the same shows none of what the view is for — which is the
  * same argument the workflow and catalogue switchers on `/host.html` make.
  */
@@ -77,6 +79,8 @@ const jitter = (seed: string, low: number, high: number): number => {
 
 /** The verbs whose manifests declare metadata in this playground's catalogue. */
 const AGENT = 'component.agent.act'
+
+const isWaiting = (step: Step) => step.use === 'core.wait' || step.use === 'core.signal'
 
 const isLoop = (step: Step) => step.use === 'core.for_each' || step.use === 'core.repeat'
 
@@ -156,16 +160,15 @@ function recordFor(
     record.iterations = Array.from({ length: passes }, (_, index) => {
       const lastPass = index === passes - 1
       const passFailed = shape === 'failed' && lastPass
+      // Only the last pass is the active one: a pass before it has finished, so
+      // its children are `succeeded` whatever the run is doing now.
+      const passShape: Shape = lastPass ? shape : 'succeeded'
       return {
         index,
-        status: passFailed
-          ? 'failed'
-          : (shape === 'running' || shape === 'waiting') && lastPass
-            ? shape
-            : 'succeeded',
+        status: passFailed ? 'failed' : passShape,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
         steps: (step.steps ?? []).map((child) =>
-          recordFor(child, passFailed ? 'failed' : shape, passFailed ? child.id : null, true),
+          recordFor(child, passFailed ? 'failed' : passShape, passFailed ? child.id : null, true),
         ),
       }
     })
@@ -176,6 +179,14 @@ function recordFor(
 
 /** The Steps on the root Board, flat — the level an execution reports at. */
 const rootSteps = (definition: WorkflowDefinition): Step[] => definition.steps ?? []
+
+/** The root Step a parked run waits at, or -1 when the workflow has none. */
+const waitingIndex = (definition: WorkflowDefinition): number =>
+  rootSteps(definition).findIndex(isWaiting)
+
+/** The runs this workflow can show: a parked run needs a Step to be parked at. */
+const plansFor = (definition: WorkflowDefinition): Plan[] =>
+  PLANS.filter((plan) => plan.shape !== 'waiting' || waitingIndex(definition) >= 0)
 
 function build(plan: Plan, version: number, definition: WorkflowDefinition): WorkflowExecution {
   const steps = rootSteps(definition)
@@ -191,11 +202,17 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
   /*
    * A run still going has reached part-way and no further, which is what makes
    * `pending` a status worth having: the Steps after the one in flight have not
-   * been skipped, they have not happened yet. A parked run is the same shape
-   * with one Step waiting where a running one has every reached Step running.
+   * been skipped, they have not happened yet. A parked run reaches exactly its
+   * waiting Step: every Step before it succeeded and every Step after it is
+   * pending.
    */
   const inFlight = plan.shape === 'running' || plan.shape === 'waiting'
-  const reachedUpTo = inFlight ? Math.max(1, Math.floor(steps.length / 2)) : steps.length
+  const reachedUpTo =
+    plan.shape === 'waiting'
+      ? waitingIndex(definition)
+      : inFlight
+        ? Math.max(1, Math.floor(steps.length / 2))
+        : steps.length
 
   const records = steps.map((step, index) => {
     if (inFlight && index > reachedUpTo) {
@@ -266,16 +283,17 @@ export function createLocalExecutionSource(
     async listExecutions(workflowId, cursor): Promise<Cursor<ExecutionSummary>> {
       await wait()
       const version = await versionToDrawAgainst(workflowId)
+      const plans = plansFor(parse(await workflows.loadVersion(workflowId, version)))
       // Held so the row and the record cannot disagree about which version a run
       // ran against — the reader would see a map of one and a caption of the
       // other.
       lastVersion.set(workflowId, version)
 
       const from = cursor ? Number(cursor) : 0
-      if (!Number.isInteger(from) || from < 0 || from >= PLANS.length) {
+      if (!Number.isInteger(from) || from < 0 || from >= plans.length) {
         throw new Error('That page of runs is no longer there. Try again.')
       }
-      const slice = PLANS.slice(from, from + PER_PAGE)
+      const slice = plans.slice(from, from + PER_PAGE)
       const next = from + PER_PAGE
 
       return {
@@ -285,8 +303,8 @@ export function createLocalExecutionSource(
           startedAt: startedAt(plan),
           ...(plan.durationMs === undefined ? {} : { durationMs: plan.durationMs }),
         })),
-        ...(next < PLANS.length ? { next: String(next) } : {}),
-        total: PLANS.length,
+        ...(next < plans.length ? { next: String(next) } : {}),
+        total: plans.length,
       }
     },
 
@@ -295,13 +313,12 @@ export function createLocalExecutionSource(
       if (options.failLoad) {
         throw new Error('That run is no longer available.')
       }
-      const plan = PLANS.find((one) => one.runId === runId)
-      if (!plan) throw new Error('No such run.')
-
       const workflowId = [...lastVersion.keys()][0] ?? 'wf_morning'
       const version = lastVersion.get(workflowId) ?? (await versionToDrawAgainst(workflowId))
       const yaml = await workflows.loadVersion(workflowId, version)
       const definition = parse(yaml) as WorkflowDefinition
+      const plan = plansFor(definition).find((one) => one.runId === runId)
+      if (!plan) throw new Error('No such run.')
 
       return build(plan, version, definition)
     },
