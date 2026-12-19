@@ -35,8 +35,9 @@ type RunInfo struct {
 	StartedAt time.Time
 }
 
-// RunEnd is what an Observer is told when a run ends or parks. Status is
-// succeeded, failed or waiting; Failure is set only when it is failed.
+// RunEnd is what an Observer is told when a run ends. Status is succeeded or
+// failed, a cancelled run being failed with Failure.Code ErrorCodeCancelled;
+// Failure is set only when it is failed.
 type RunEnd struct {
 	RunInfo
 	Status     hatua.RunStatus
@@ -121,6 +122,9 @@ type CheckpointInfo struct {
 // values; one that returns nil leaves the work on the context it was given.
 // The matching Finished method is handed a context carrying the values that
 // Started method returned, so an Observer finds what it opened there.
+//
+// A run's Steps on concurrent Branches run on their own goroutines, so an
+// Observer's methods may be called concurrently and must be safe for it.
 //
 // A Step the run replays from its journal on resume fires no event. An
 // Observer embeds NopObserver and overrides the events it wants.
