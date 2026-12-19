@@ -26,6 +26,11 @@ const (
 )
 
 // Definition is a Workflow Definition — read and written by the builder.
+//
+// LoadDefinition is the entry point for a definition that comes from outside the
+// process: it holds the document to its alias budget. Decoding a Definition
+// directly with yaml.Unmarshal or a yaml.Decoder skips that budget, because each
+// Step's `with` decodes through a decoder of its own.
 type Definition struct {
 	ID      string `yaml:"id"`
 	Name    string `yaml:"name"`
@@ -114,12 +119,12 @@ type Variable struct {
 // (loops); they are never an arbitrary graph. There is no position data, by
 // design — layout is derived on every render.
 type Step struct {
-	ID       string         `yaml:"id"`
-	Use      string         `yaml:"use"`
-	Name     string         `yaml:"name,omitempty"`
-	With     map[string]any `yaml:"with,omitempty"`
-	Branches []Branch       `yaml:"branches,omitempty"`
-	Steps    []Step         `yaml:"steps,omitempty"`
+	ID       string   `yaml:"id"`
+	Use      string   `yaml:"use"`
+	Name     string   `yaml:"name,omitempty"`
+	With     With     `yaml:"with,omitempty"`
+	Branches []Branch `yaml:"branches,omitempty"`
+	Steps    []Step   `yaml:"steps,omitempty"`
 	// Handler is a core.try's fallback region, and only meaningful there. The
 	// body under Steps runs; if it fails, this runs instead of the rest of it.
 	//
@@ -153,6 +158,59 @@ type Step struct {
 	// mappable boolean. Any other Step carrying it is CodeConcurrentOnNonFork
 	// (ADR-0039).
 	Concurrent *bool `yaml:"concurrent,omitempty"`
+}
+
+// With is a Step's field values, keyed by field.
+type With map[string]any
+
+// UnmarshalYAML reads every plain scalar under `with:` that yaml.v3 resolves to
+// a timestamp as its source text. The builder parses with the YAML 1.2 core
+// schema, which has no timestamp type, so without this an unquoted
+// `until: 2030-01-31T09:00:00Z` is a time.Time here and a string there, and a
+// field judged by its text is judged two ways. A date-only `2030-01-31` keeps
+// its text too, so it is refused as the builder refuses it.
+//
+// The decode runs through a decoder of its own, so the alias budget
+// LoadDefinition applies to the whole document does not reach it; a definition
+// from outside the process is read with LoadDefinition.
+//
+// The retagged nodes are restored once the With has decoded. An alias reaches
+// its anchor's node in the document tree the outer decoder is still walking, so
+// a tag left in place makes a later alias to the same anchor, in a Variable's
+// Value say, decode as text or as a time.Time by which key comes first.
+func (w *With) UnmarshalYAML(node *yaml.Node) error {
+	retagged := map[*yaml.Node]string{}
+	timestampsAsText(node, map[*yaml.Node]bool{}, retagged)
+	defer func() {
+		for n, tag := range retagged {
+			n.Tag = tag
+		}
+	}()
+	var values map[string]any
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	*w = values
+	return nil
+}
+
+// timestampsAsText retags each untagged plain scalar resolved to !!timestamp
+// as !!str, recording each node's original Tag in retagged. An alias is
+// followed because it decodes to its anchor's value, and seen stops a walk that
+// would otherwise revisit a shared anchor once per alias.
+func timestampsAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
+	node = deref(node)
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	if node.Kind == yaml.ScalarNode && node.Style&yaml.TaggedStyle == 0 && node.ShortTag() == "!!timestamp" {
+		retagged[node] = node.Tag
+		node.Tag = "!!str"
+	}
+	for _, child := range node.Content {
+		timestampsAsText(child, seen, retagged)
+	}
 }
 
 // RunsConcurrently reports whether a core.fork runs its selected branches at
@@ -310,7 +368,7 @@ type Branch struct {
 // read as an absent one: a blank Template is never checked, so treating it as a
 // condition would make the branch's running depend on text nothing validated.
 func (b Branch) Conditional() bool {
-	return strings.TrimSpace(b.When) != ""
+	return !Blank(b.When)
 }
 
 // BoardID says which Board a step sits on: a block's id, or "" for the root.

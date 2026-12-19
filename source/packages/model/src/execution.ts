@@ -47,9 +47,12 @@ export function recordsFor(execution: WorkflowExecution, stepId: string): StepRe
  * times and was skipped on the twenty-fourth pass did run, and reading `skipped`
  * on its card would say it never did. Everything above them is a state a reader
  * has to see whatever else happened, which is why `failed` is the top.
+ * `waiting` ranks above `running`: a parked run is not progressing and is
+ * waiting on something outside it, which a reader acts on.
  */
 const SEVERITY: Record<RunStatus, number> = {
-  failed: 4,
+  failed: 5,
+  waiting: 4,
   running: 3,
   pending: 2,
   succeeded: 1,

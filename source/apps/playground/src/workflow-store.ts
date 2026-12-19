@@ -114,6 +114,11 @@ steps:
           connection: mailbox
           to: me@example.com
           subject: "{{ steps.s4.item.filename }}"
+  - id: s7
+    use: core.signal
+    name: "Wait for approval"
+    with:
+      name: approved
   - id: s6
     # A call is a doorway into another Board, never a body drawn here
     # (ADR-0013). The card carries Open, and the canvas keeps a tab per Board.

@@ -77,6 +77,46 @@ scenarios:
     type: datetime
     error: EVAL_BAD_ARGUMENT
 
+  - name: hour 24 is not a time of day, whatever end-of-day reading Date.parse gives it
+    template: "{{ dt.parse('2030-01-01T24:00:00Z') }}"
+    type: datetime
+    error: EVAL_BAD_ARGUMENT
+
+  - name: minute 60 is refused
+    template: "{{ dt.parse('2030-01-01T23:60:00Z') }}"
+    type: datetime
+    error: EVAL_BAD_ARGUMENT
+
+  - name: second 60 (a leap second) is refused
+    template: "{{ dt.parse('2030-01-01T23:59:60Z') }}"
+    type: datetime
+    error: EVAL_BAD_ARGUMENT
+
+  - name: an offset hour of 24 is refused
+    template: "{{ dt.parse('2030-01-01T09:00:00+24:00') }}"
+    type: datetime
+    error: EVAL_BAD_ARGUMENT
+
+  - name: an offset minute of 60 is refused
+    template: "{{ dt.parse('2030-01-01T09:00:00+23:60') }}"
+    type: datetime
+    error: EVAL_BAD_ARGUMENT
+
+  - name: the last second of a day
+    template: "{{ dt.iso(dt.parse('2030-01-01T23:59:59Z')) }}"
+    type: text
+    value: "2030-01-01T23:59:59Z"
+
+  - name: the widest offsets
+    template: "{{ dt.iso(dt.parse('2030-01-01T12:00:00+23:59')) }}"
+    type: text
+    value: "2029-12-31T12:01:00Z"
+
+  - name: the widest negative offset
+    template: "{{ dt.iso(dt.parse('2030-01-01T12:00:00-23:59')) }}"
+    type: text
+    value: "2030-01-02T11:59:00Z"
+
   - name: but a four-hundred year is
     template: "{{ dt.iso(dt.parse('2000-02-29T00:00:00Z')) }}"
     type: text

@@ -32,6 +32,7 @@ describe('@hatua/expressions exports', () => {
       'formatMessage',
       'hostFunctions',
       'inferType',
+      'isInstantText',
       'isReference',
       'isScalar',
       'match',

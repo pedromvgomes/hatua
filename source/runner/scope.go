@@ -395,9 +395,10 @@ func (s *Scope) ResolveStep(step hatua.Step, manifest hatua.Manifest) (map[strin
 // resolveSlot resolves one typed Slot against ctx. A blank Template whose
 // expected type text does not satisfy resolves to nil: the validator skips a
 // blank Template as a field left empty, and resolving it would produce "" and
-// fail the type check the validator never ran.
+// fail the type check the validator never ran. hatua.Blank is that same
+// predicate, so a Template the validator calls blank is one this skips.
 func resolveSlot(ctx expressions.Context, slot expressions.Slot) (any, error) {
-	if strings.TrimSpace(slot.Template) == "" && !expressions.Satisfies("", slot.ExpectedType) {
+	if hatua.Blank(slot.Template) && !expressions.Satisfies("", slot.ExpectedType) {
 		return nil, nil
 	}
 	return expressions.Resolve(ctx, slot)

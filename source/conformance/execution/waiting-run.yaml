@@ -1,0 +1,34 @@
+# A run parked at a core.signal inside a loop: the parked Step, the iteration
+# holding it and the container above it all carry `waiting`, and the run is
+# `waiting` with no `finished_at`.
+run_id: run_5d2e7
+status: waiting
+workflow:
+  id: wf_approvals
+  version: 3
+trigger:
+  id: start
+  payload:
+    request: R-1042
+started_at: 2026-08-18T07:00:00.000Z
+steps:
+  - id: s1
+    status: succeeded
+    duration_ms: 120
+  - id: s2
+    status: waiting
+    iterations:
+      - index: 0
+        status: succeeded
+        steps:
+          - id: s3
+            status: succeeded
+            duration_ms: 40
+      - index: 1
+        status: waiting
+        steps:
+          - id: s3
+            status: succeeded
+            duration_ms: 35
+          - id: s4
+            status: waiting

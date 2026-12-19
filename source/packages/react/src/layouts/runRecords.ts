@@ -14,14 +14,16 @@ import type { WorkflowExecution } from '@hatua/schema'
 export const STATUS_LABEL: Record<RunStatus, string> = {
   pending: 'Not started',
   running: 'Running',
+  waiting: 'Waiting',
   succeeded: 'Succeeded',
   failed: 'Failed',
   skipped: 'Skipped',
 }
 
-/** The same for a whole run, which has three of the five. */
+/** The same for a whole run, which has four of the six. */
 export const RUN_STATUS_LABEL: Record<WorkflowExecution['status'], string> = {
   running: 'Running',
+  waiting: 'Waiting',
   succeeded: 'Succeeded',
   failed: 'Failed',
 }

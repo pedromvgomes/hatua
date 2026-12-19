@@ -45,6 +45,10 @@
     color: var(--hatua-status-warn);
   }
 
+  .waiting {
+    color: var(--hatua-text-accent);
+  }
+
   .section {
     padding: 12px;
     border-block-end: 1px solid var(--hatua-border-subtle);

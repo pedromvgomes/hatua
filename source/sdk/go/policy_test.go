@@ -549,3 +549,71 @@ func TestAnAbsentConcurrentLoadsAsNil(t *testing.T) {
 		t.Fatalf("an absent concurrent decoded as %v", split.Concurrent)
 	}
 }
+
+// aliasedWithDocument gives `steps` Steps whose `with` each alias the top of a
+// tower of `levels` anchors, every level a list of ten aliases to the one below
+// and the bottom a list of ten literals: each Step's `with` expands to about
+// 10^levels nodes while the source stays a few hundred bytes.
+func aliasedWithDocument(levels, steps int) []byte {
+	var b strings.Builder
+	b.WriteString("id: wf_alias\nname: Alias\nversion: 1\nstatus: published\nsteps:\n")
+	b.WriteString("  - id: anchors\n    use: crm.lookup\n    with:\n")
+	b.WriteString("      l0: &l0 [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n")
+	for i := 1; i <= levels; i++ {
+		fmt.Fprintf(&b, "      l%d: &l%d [%s]\n", i, i,
+			strings.TrimSuffix(strings.Repeat(fmt.Sprintf("*l%d, ", i-1), 10), ", "))
+	}
+	for i := 0; i < steps; i++ {
+		fmt.Fprintf(&b, "  - id: s%d\n    use: crm.lookup\n    with: { v: *l%d }\n", i, levels)
+	}
+	return []byte(b.String())
+}
+
+func TestADefinitionExpandingPastTheNodeBudgetThroughAliasesIsRefused(t *testing.T) {
+	_, err := LoadDefinition(aliasedWithDocument(4, 30))
+	if err == nil {
+		t.Fatal("a definition expanding past the node budget loaded")
+	}
+	if !strings.Contains(err.Error(), "through its aliases") {
+		t.Fatalf("error %q does not name the alias expansion", err)
+	}
+}
+
+func TestADefinitionAliasingWithinTheNodeBudgetLoads(t *testing.T) {
+	if _, err := LoadDefinition(aliasedWithDocument(1, 3)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// aliasedListDocument anchors a list of 99 scalars once and aliases it from
+// `aliases` Steps, so each alias charges the node budget 100 nodes: the list and
+// its items.
+func aliasedListDocument(aliases int) []byte {
+	items := strings.TrimSuffix(strings.Repeat("1, ", 99), ", ")
+	var b strings.Builder
+	b.WriteString("id: wf_budget\nname: Budget\nversion: 1\nstatus: published\nsteps:\n")
+	fmt.Fprintf(&b, "  - id: anchor\n    use: crm.lookup\n    with: { v: &l [%s] }\n", items)
+	for i := 0; i < aliases; i++ {
+		fmt.Fprintf(&b, "  - id: s%d\n    use: crm.lookup\n    with: { v: *l }\n", i)
+	}
+	return []byte(b.String())
+}
+
+func TestAnAliasedDefinitionIsChargedOnlyForTheNodesAliasesReach(t *testing.T) {
+	if _, err := LoadDefinition(aliasedListDocument(maxDefinitionNodes / 100)); err != nil {
+		t.Fatalf("a definition at the budget was refused: %v", err)
+	}
+	_, err := LoadDefinition(aliasedListDocument(maxDefinitionNodes/100 + 1))
+	if err == nil || !strings.Contains(err.Error(), "through its aliases") {
+		t.Fatalf("a definition one alias over the budget was not refused for its aliases: %v", err)
+	}
+}
+
+func TestALargePlainDefinitionWithNoAliasesLoads(t *testing.T) {
+	items := strings.TrimSuffix(strings.Repeat("1, ", 2*maxDefinitionNodes), ", ")
+	doc := "id: wf_large\nname: Large\nversion: 1\nstatus: published\nsteps:\n" +
+		"  - id: s\n    use: crm.lookup\n    with: { v: [" + items + "] }\n"
+	if _, err := LoadDefinition([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+}

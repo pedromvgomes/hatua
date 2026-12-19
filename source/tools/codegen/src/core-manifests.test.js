@@ -22,7 +22,7 @@ const outputsOf = (use) => {
 }
 
 describe('the core manifest set', () => {
-  it('declares ten step verbs and two triggers', () => {
+  it('declares twelve step verbs and two triggers', () => {
     expect(manifests.filter((manifest) => manifest.kind === 'component').map((m) => m.use)).toEqual(
       expect.arrayContaining([
         'core.fork',
@@ -35,13 +35,15 @@ describe('the core manifest set', () => {
         'core.map',
         'core.set_var',
         'core.return',
+        'core.wait',
+        'core.signal',
       ]),
     )
     expect(manifests.filter((manifest) => manifest.kind === 'trigger').map((m) => m.use)).toEqual([
       'core.manual',
       'core.schedule',
     ])
-    expect(manifests).toHaveLength(12)
+    expect(manifests).toHaveLength(14)
   })
 
   it('gives the structural verbs no fields and no outputs', () => {

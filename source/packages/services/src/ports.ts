@@ -131,7 +131,7 @@ export interface ManifestSource {
 
 export interface ExecutionSummary {
   runId: string
-  status: 'running' | 'succeeded' | 'failed'
+  status: 'running' | 'waiting' | 'succeeded' | 'failed'
   startedAt: string
   durationMs?: number
 }

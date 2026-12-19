@@ -188,6 +188,54 @@ components:
     fields: []
     outputs: []
 
+  # --- Waiting. A run parked at either verb is `waiting` until it resumes
+  # (ADR-0042). Neither runs inside a branch of a concurrent fork. Both
+  # durations are milliseconds, the unit a Policy's `timeout_ms` and a
+  # core.try's `backoff_ms` use.
+
+  # Exactly one of `for` and `until` is set; the pair is a cross-field rule the
+  # manifest cannot state, so it is a diagnostic.
+  - kind: component
+    use: core.wait
+    name: Wait
+    group: Built-in
+    blurb: Pause the workflow for a while, or until a set time.
+    fields:
+      - k: for
+        label: Wait for
+        kind: number
+        ph: "60000"
+        hint: How many milliseconds to pause. Fill in this or "Wait until", not both.
+      - k: until
+        label: Wait until
+        kind: text
+        ph: "2030-01-31T09:00:00Z"
+        hint: The date and time to resume at, such as 2030-01-31T09:00:00Z. Fill in this or "Wait for", not both.
+    outputs: []
+
+  - kind: component
+    use: core.signal
+    name: Wait for a signal
+    group: Built-in
+    blurb: Pause the workflow until something outside sends it a signal.
+    fields:
+      - k: name
+        label: Signal name
+        kind: text
+        req: true
+        hint: The name the signal arrives under.
+      - k: timeout
+        label: Give up after
+        kind: number
+        ph: "3600000"
+        hint: How many milliseconds to wait before the step fails. Wait without limit, if left empty.
+    outputs:
+      # What the signal carried. It declares no members: whatever sends the
+      # signal decides its shape, so its members resolve untyped.
+      - k: payload
+        label: Signal data
+        t: object
+
   # --- Triggers. A trigger's outputs are the workflow's parameters.
 
   # Its outputs are whatever `inputs` declares, so this manifest declares none:

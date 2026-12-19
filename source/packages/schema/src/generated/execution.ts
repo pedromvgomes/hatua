@@ -8,7 +8,7 @@ export const stepExecution = z.strictObject({
    * Matches a `Step.id` in the referenced definition version.
    */
   id: z.string().min(1),
-  status: z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']),
+  status: z.enum(['pending', 'running', 'waiting', 'succeeded', 'failed', 'skipped']),
   duration_ms: z.number().min(0).optional(),
   /**
    * The step's inputs with every Reference replaced by the value it received.
@@ -33,7 +33,7 @@ export type StepExecution = z.infer<typeof stepExecution>
 
 export const iteration = z.strictObject({
   index: z.number().int().min(0),
-  status: z.enum(['pending', 'running', 'succeeded', 'failed', 'skipped']),
+  status: z.enum(['pending', 'running', 'waiting', 'succeeded', 'failed', 'skipped']),
   duration_ms: z.number().min(0).optional(),
   get steps() {
     return z.array(stepExecution).optional()
@@ -78,7 +78,7 @@ export type LogEntry = z.infer<typeof logEntry>
  */
 export const workflowExecution = z.strictObject({
   run_id: z.string().min(1),
-  status: z.enum(['running', 'succeeded', 'failed']),
+  status: z.enum(['running', 'waiting', 'succeeded', 'failed']),
   /**
    * Resolved through `WorkflowStore.loadVersion(id, version)`.
    */

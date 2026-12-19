@@ -173,6 +173,51 @@ codes:
       Publish-blocking rather than edit-blocking: moving the Step out of the
       branch, or setting `concurrent: false`, is ordinary building.
 
+  - code: WAIT_IN_CONCURRENT_BRANCH
+    blocks: publish
+    message: "`core.wait` and `core.signal` cannot run inside a branch that runs at the same time as others. Set `concurrent: false` on the fork."
+    summary: >-
+      A `core.wait` or `core.signal` anywhere in the subtree of a branch of a
+      concurrent fork, nested forks included, or reachable through a block the
+      branch calls (`use: block.<id>`), directly or through further calls. A
+      parked branch would need its own resume state beside the others, so the
+      verbs run only where one cursor resumes: sequential forks, loops, `core.try`
+      bodies and handlers, and the blocks called from them. Carries the offending
+      Step as `stepId`; a call into a block that waits is reported once, on the
+      call in the branch, not on the wait — see ADR-0042.
+
+      Publish-blocking rather than edit-blocking: moving the Step out of the
+      branch, or setting `concurrent: false`, is ordinary building.
+
+  - code: WAIT_DURATION_AMBIGUOUS
+    blocks: publish
+    message: "`core.wait` takes either a duration or a time to wait until. Fill in one of them."
+    summary: >-
+      A `core.wait` whose `for` and `until` are both set, or both empty. Exactly
+      one says when the run resumes: with both, which one wins is arbitrary, and
+      with neither there is no resume time. A cross-field rule the manifest
+      cannot state, so the diagnostic sits on the Step.
+
+      Publish-blocking rather than edit-blocking: filling in or clearing one
+      field is ordinary building.
+
+  - code: WAIT_VALUE_INVALID
+    blocks: publish
+    message: "This needs {expected}."
+    summary: >-
+      A literal resume time that names no moment: a `core.wait` `until` that is
+      not an RFC 3339 date-time with an offset, or a `core.wait` `for` or
+      `core.signal` `timeout` that is not a number above zero. The value is read
+      when the run parks, so without this a workflow publishes clean and fails
+      only when a run reaches the Step. Carries the field as `fieldKey`.
+
+      A `{{ }}` Template is never judged here: it is an expression typed by its
+      Slot and checked when it runs. A text value under `for` or `timeout` is a
+      Template too, and the Slot check already reports that it is not a number.
+      An empty field is WAIT_DURATION_AMBIGUOUS's, or nobody's for an optional
+      `timeout`. Publish-blocking rather than edit-blocking: a half-typed value
+      is ordinary building.
+
   # ---- blocks ---------------------------------------------------------------
 
   - code: BLOCK_UNKNOWN

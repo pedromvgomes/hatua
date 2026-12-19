@@ -16,6 +16,11 @@ about: >-
   and `core.stop` are legal in every branch, and all four are legal in a fork
   with `concurrent: false`.
 
+  `core.wait` and `core.signal` park the run, so anywhere in a branch of a
+  concurrent fork they are WAIT_IN_CONCURRENT_BRANCH on the offending Step, and
+  one in a block that branch calls is reported once, on the call. Sequential
+  forks, loop bodies, `core.try` bodies and handlers accept them.
+
   A fork ends a path only when a branch with no `when` always ends: a branch
   with one may not run. Only `var.*` crosses the join, so a branch's outputs are
   out of scope after the fork while a variable two branches write is not.
@@ -315,6 +320,126 @@ scenarios:
                   when: "{{ true }}"
                   steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
       steps: []
+    expect: []
+
+  # ---- waiting in a branch -----------------------------------------------------
+
+  - name: a wait or a signal in a branch of a concurrent fork is reported on the step
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - {
+                label: A,
+                when: "{{ true }}",
+                steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+              }
+            - {
+                label: B,
+                when: "{{ true }}",
+                steps: [{ id: approval, use: core.signal, with: { name: go } }],
+              }
+            - { label: C, steps: [{ id: other, use: component.note }] }
+    expect:
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: pause }
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: approval }
+
+  - name: a wait nested below a concurrent branch is reported, even inside a sequential fork, a loop and a try
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: outer
+          use: core.fork
+          branches:
+            - label: A
+              when: "{{ true }}"
+              steps:
+                - id: inner
+                  use: core.fork
+                  concurrent: false
+                  branches:
+                    - {
+                        label: C,
+                        when: "{{ true }}",
+                        steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+                      }
+                    - { label: D, steps: [{ id: other, use: component.note }] }
+            - label: B
+              when: "{{ true }}"
+              steps:
+                - id: again
+                  use: core.repeat
+                  until: "{{ true }}"
+                  steps:
+                    - id: guard
+                      use: core.try
+                      steps: [{ id: work, use: component.note }]
+                      handler: [{ id: approval, use: core.signal, with: { name: go } }]
+    expect:
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: pause }
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: approval }
+
+  - name: a wait in a block a concurrent branch calls is reported once, on the call
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: pause
+          steps:
+            - { id: sleep, use: core.wait, with: { for: 1000 } }
+            - { id: approval, use: core.signal, with: { name: go } }
+        - id: outer
+          steps:
+            - { id: inner, use: block.pause }
+      steps:
+        - id: split
+          use: core.fork
+          branches:
+            - { label: A, steps: [{ id: direct, use: block.pause }] }
+            - { label: B, steps: [{ id: chained, use: block.outer }] }
+    expect:
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: direct }
+      - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: chained }
+
+  - name: a wait is legal in a sequential fork, a loop body, a try handler and a block called from them
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      blocks:
+        - id: pause
+          steps:
+            - { id: sleep, use: core.wait, with: { for: 1000 } }
+      steps:
+        - id: in_turn
+          use: core.fork
+          concurrent: false
+          branches:
+            - {
+                label: A,
+                when: "{{ true }}",
+                steps: [{ id: pause_a, use: core.wait, with: { for: 1000 } }],
+              }
+            - { label: B, when: "{{ true }}", steps: [{ id: call, use: block.pause }] }
+        - id: again
+          use: core.repeat
+          until: "{{ true }}"
+          steps: [{ id: approval, use: core.signal, with: { name: go } }]
+        - id: guard
+          use: core.try
+          steps: [{ id: work, use: component.note }]
+          handler: [{ id: pause_b, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }]
     expect: []
 
   # ---- whether a fork ends the path --------------------------------------------

@@ -61,7 +61,7 @@ describe('the fake run history', () => {
   })
 
   it('gives a loop one record per pass, which is what iterations is for', async () => {
-    const execution = await opened()
+    const execution = await opened(2)
 
     // `s4` is the seed's `core.for_each`. A flat `stepId -> status` list cannot
     // say "succeeded twice and failed once", and the card beside the map shows
@@ -69,6 +69,51 @@ describe('the fake run history', () => {
     const loop = execution.steps.find((one) => one.id === 's4')
     expect(loop?.iterations).toHaveLength(3)
     expect(loop?.iterations?.[0]?.steps?.[0]?.id).toBe('s5')
+  })
+
+  it('parks the waiting run on a Step that waits, with the Steps before it done and after it pending', async () => {
+    const runs = source()
+    const page = await runs.listExecutions('wf_morning')
+    const parked = [
+      ...page.items,
+      ...(await runs.listExecutions('wf_morning', page.next)).items,
+    ].find((one) => one.status === 'waiting')
+    const execution = await runs.loadExecution(parked?.runId ?? '')
+
+    const ids = execution.steps.map((one) => one.id)
+    const at = execution.steps.findIndex((one) => one.status === 'waiting')
+    expect(execution.steps.filter((one) => one.status === 'waiting')).toHaveLength(1)
+    expect(ids[at]).toBe('s7')
+    expect(execution.steps.slice(0, at).every((one) => one.status === 'succeeded')).toBe(true)
+    expect(execution.steps.slice(at + 1).every((one) => one.status === 'pending')).toBe(true)
+  })
+
+  it('carries the active status only on the last pass of a loop', async () => {
+    for (const index of [0, 1, 2]) {
+      const execution = await opened(index)
+      const loop = execution.steps.find((one) => one.id === 's4')
+      // A skipped loop has no passes; any other loop's last pass carries its status.
+      if (loop?.status === 'skipped') {
+        expect(loop.iterations).toBeUndefined()
+        continue
+      }
+      const passes = loop?.iterations ?? []
+      expect(passes).toHaveLength(3)
+      for (const pass of passes) expect(pass.steps?.some((one) => one.id === 's5')).toBe(true)
+      expect(passes.map((pass) => pass.status)).toEqual(['succeeded', 'succeeded', loop?.status])
+      for (const pass of passes.slice(0, -1)) {
+        expect(pass.steps?.every((one) => one.status === 'succeeded')).toBe(true)
+      }
+      expect(passes[2]?.steps?.every((one) => one.status === loop?.status)).toBe(true)
+    }
+  })
+
+  it('offers no waiting run when the workflow has no Step that waits', async () => {
+    const yaml = SEED.replace(/ {2}- id: s7[\s\S]*?(?= {2}- id: s6)/, '')
+    const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+    const page = await runs.listExecutions('wf_morning')
+    const all = [...page.items, ...(await runs.listExecutions('wf_morning', page.next)).items]
+    expect(all.some((one) => one.status === 'waiting')).toBe(false)
   })
 
   it('fails part-way rather than at the first Step, so the map has something to say', async () => {
@@ -106,5 +151,495 @@ describe('the fake run history', () => {
   it('refuses a cursor it never issued', async () => {
     const runs = source()
     await expect(runs.listExecutions('wf_morning', 'nonsense')).rejects.toThrow()
+  })
+
+  it('refuses a cursor at or past the end, and one that is negative or fractional', async () => {
+    const runs = source()
+    const [version, , drawn] = ((await runs.listExecutions('wf_morning')).next ?? '').split(':')
+    for (const from of ['6', '7', '-1', '1.5']) {
+      const cursor = `${version}:${from}:${drawn}`
+      await expect(runs.listExecutions('wf_morning', cursor)).rejects.toThrow()
+    }
+    const last = await runs.listExecutions('wf_morning', `${version}:5:${drawn}`)
+    expect(last.items).toHaveLength(1)
+    expect((await runs.listExecutions('wf_morning', `${version}:0:${drawn}`)).items).toHaveLength(3)
+  })
+
+  it('refuses a cursor drawn against another version', async () => {
+    const runs = source()
+    const first = await runs.listExecutions('wf_morning')
+    const [version, from, drawn] = (first.next ?? '').split(':')
+    await expect(
+      runs.listExecutions('wf_morning', `${Number(version) + 1}:${from}:${drawn}`),
+    ).rejects.toThrow(/no longer there/)
+    expect((await runs.listExecutions('wf_morning', first.next)).items).toHaveLength(3)
+  })
+
+  it('refuses a cursor missing its run ids, or with more parts than it issues', async () => {
+    const runs = source()
+    const [version, from, drawn] = ((await runs.listExecutions('wf_morning')).next ?? '').split(':')
+    for (const cursor of [`${version}:${from}`, `${version}:${from}:${drawn}:x`]) {
+      await expect(runs.listExecutions('wf_morning', cursor)).rejects.toThrow(/no longer there/)
+    }
+  })
+
+  it('refuses a cursor drawn before the Draft changed which runs it offers', async () => {
+    const store = createMemoryWorkflowStore()
+    const runs = createLocalExecutionSource(store)
+    const first = await runs.listExecutions('wf_morning')
+    const { token, yaml } = await store.openDraft('wf_morning')
+    await store.saveDraft(token, yaml.replace(/ {2}- id: s7[\s\S]*?(?= {2}- id: s6)/, ''))
+
+    await expect(runs.listExecutions('wf_morning', first.next)).rejects.toThrow(/no longer there/)
+    expect((await runs.listExecutions('wf_morning')).total).toBe(5)
+  })
+
+  it('draws against the published version rather than a newer draft', async () => {
+    const store = createMemoryWorkflowStore()
+    const versioned = (id: string) => workflowOf([PLAIN]).replace('id: s0', `id: ${id}`)
+    const runs = createLocalExecutionSource({
+      ...store,
+      loadVersion: async (_id, version) =>
+        versioned(version === 1 ? 'published_step' : 'draft_step'),
+      listVersions: async () => ({
+        items: [
+          { version: 2, status: 'draft', updatedAt: new Date().toISOString() },
+          { version: 1, status: 'published', updatedAt: new Date().toISOString() },
+        ],
+        total: 2,
+      }),
+    })
+    const page = await runs.listExecutions('wf_morning')
+    const run = await runs.loadExecution(page.items[0]?.runId ?? '')
+    expect(run.workflow.version).toBe(1)
+    expect(run.steps.map((one) => one.id)).toEqual(['published_step'])
+  })
+
+  it('reports the total and offers a next page only while runs remain', async () => {
+    const runs = source()
+    const first = await runs.listExecutions('wf_morning')
+    expect(first.total).toBe(6)
+    expect(first.next).toMatch(/^\d+:3:run_[\w,]+$/)
+    const second = await runs.listExecutions('wf_morning', first.next)
+    expect(second.items).toHaveLength(3)
+    expect(second.next).toBeUndefined()
+  })
+})
+
+type Run = Awaited<ReturnType<ReturnType<typeof source>['loadExecution']>>
+
+const PLAIN = 'component.email.send'
+const LOOP = 'core.for_each'
+
+/** A workflow whose root Steps use the given verbs, in order; a loop holds one child. */
+const workflowOf = (uses: string[]): string =>
+  [
+    'id: wf_morning',
+    'name: "Shapes"',
+    'version: 1',
+    'status: draft',
+    uses.length === 0 ? 'steps: []' : 'steps:',
+    ...uses.flatMap((use, index) => [
+      `  - id: s${index}`,
+      `    use: ${use}`,
+      ...(use === LOOP ? ['    steps:', `      - id: c${index}`, `        use: ${PLAIN}`] : []),
+    ]),
+  ].join('\n')
+
+/** Every run the workflow offers, keyed by its shape. */
+const runsOfYaml = async (yaml: string): Promise<Partial<Record<string, Run>>> => {
+  const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+  const first = await runs.listExecutions('wf_morning')
+  const second = first.next ? await runs.listExecutions('wf_morning', first.next) : { items: [] }
+  const byShape: Partial<Record<string, Run>> = {}
+  for (const item of [...first.items, ...second.items]) {
+    byShape[item.status] ??= await runs.loadExecution(item.runId)
+  }
+  return byShape
+}
+
+const runsOf = (uses: string[]) => runsOfYaml(workflowOf(uses))
+
+const statuses = (run: Run | undefined) => run?.steps.map((one) => one.status)
+
+describe('the shape of each run', () => {
+  it('fails on the second Step, or the last when there is only one', async () => {
+    expect(statuses((await runsOf([PLAIN])).failed)).toEqual(['failed'])
+    expect(statuses((await runsOf([PLAIN, PLAIN])).failed)).toEqual(['succeeded', 'failed'])
+    expect(statuses((await runsOf([PLAIN, PLAIN, PLAIN])).failed)).toEqual([
+      'succeeded',
+      'failed',
+      'skipped',
+    ])
+    expect(statuses((await runsOf([PLAIN, PLAIN, PLAIN, PLAIN])).failed)).toEqual([
+      'succeeded',
+      'failed',
+      'skipped',
+      'skipped',
+    ])
+  })
+
+  it('has a running run reach half the Steps, at least the first two', async () => {
+    const r = 'running'
+    const p = 'pending'
+    expect(statuses((await runsOf([PLAIN])).running)).toEqual([r])
+    expect(statuses((await runsOf([PLAIN, PLAIN])).running)).toEqual([r, r])
+    expect(statuses((await runsOf([PLAIN, PLAIN, PLAIN])).running)).toEqual([r, r, p])
+    expect(statuses((await runsOf([PLAIN, PLAIN, PLAIN, PLAIN])).running)).toEqual([r, r, r, p])
+    expect(statuses((await runsOf(Array(5).fill(PLAIN))).running)).toEqual([r, r, r, p, p])
+    expect(statuses((await runsOf(Array(6).fill(PLAIN))).running)).toEqual([r, r, r, r, p, p])
+  })
+
+  it('has a succeeded run finish every Step', async () => {
+    expect(statuses((await runsOf([PLAIN, PLAIN, PLAIN])).succeeded)).toEqual([
+      'succeeded',
+      'succeeded',
+      'succeeded',
+    ])
+  })
+
+  it('parks at the first root Step that waits, wherever it sits', async () => {
+    const s = 'succeeded'
+    const w = 'waiting'
+    const p = 'pending'
+    expect(statuses((await runsOf(['core.wait'])).waiting)).toEqual([w])
+    expect(statuses((await runsOf(['core.wait', PLAIN, PLAIN])).waiting)).toEqual([w, p, p])
+    expect(statuses((await runsOf([PLAIN, 'core.signal', PLAIN])).waiting)).toEqual([s, w, p])
+    expect(statuses((await runsOf([PLAIN, PLAIN, 'core.wait'])).waiting)).toEqual([s, s, w])
+    expect(statuses((await runsOf([PLAIN, 'core.wait', PLAIN, 'core.signal'])).waiting)).toEqual([
+      s,
+      w,
+      p,
+      p,
+    ])
+  })
+
+  it('offers no waiting run when the run ends before the Step that waits', async () => {
+    expect((await runsOf(['core.end', 'core.signal'])).waiting).toBeUndefined()
+    expect(statuses((await runsOf([PLAIN, 'core.wait', 'core.end'])).waiting)).toEqual([
+      'succeeded',
+      'waiting',
+      'pending',
+    ])
+  })
+
+  it('offers no waiting run when no root Step waits', async () => {
+    expect((await runsOf([PLAIN, PLAIN])).waiting).toBeUndefined()
+    expect(Object.keys(await runsOf([PLAIN, PLAIN]))).toHaveLength(3)
+  })
+
+  it('serves no Steps for an empty workflow and offers no waiting run', async () => {
+    const byShape = await runsOf([])
+    expect(byShape.waiting).toBeUndefined()
+    for (const run of Object.values(byShape)) expect(run?.steps).toEqual([])
+  })
+
+  it('records what each status carries', async () => {
+    const byShape = await runsOf([PLAIN, PLAIN, PLAIN])
+    const [done, failed, skipped] = byShape.failed?.steps ?? []
+    expect(done?.duration_ms).toBeGreaterThan(0)
+    expect(done?.output).toBeDefined()
+    expect(done?.error).toBeUndefined()
+    expect(failed?.duration_ms).toBeGreaterThan(0)
+    expect(failed?.output).toBeUndefined()
+    expect(failed?.error).toBeDefined()
+    expect(skipped?.duration_ms).toBeUndefined()
+    expect(skipped?.resolved_input).toBeUndefined()
+    expect(skipped?.output).toBeUndefined()
+    expect(skipped?.error).toBeUndefined()
+
+    const running = byShape.running?.steps[0]
+    expect(running?.duration_ms).toBeUndefined()
+    expect(running?.resolved_input).toBeDefined()
+    expect(running?.output).toBeUndefined()
+    const pending = byShape.running?.steps[2]
+    expect(pending).toEqual({ id: 's2', status: 'pending' })
+  })
+
+  it('logs every Step that is not pending, and closes a finished run but not a live one', async () => {
+    const byShape = await runsOf([PLAIN, PLAIN, PLAIN])
+    expect(byShape.running?.log?.map((one) => one.message)).toEqual([
+      'Run started',
+      'Step s0 running',
+      'Step s1 running',
+    ])
+    expect(byShape.succeeded?.log?.map((one) => one.message)).toEqual([
+      'Run started',
+      'Step s0 succeeded',
+      'Step s1 succeeded',
+      'Step s2 succeeded',
+      'Run succeeded',
+    ])
+    expect(byShape.failed?.log?.at(-1)?.message).toBe('Run failed')
+    expect(byShape.failed?.log?.some((one) => one.channel === 'error')).toBe(true)
+  })
+
+  describe('a run that ends part-way', () => {
+    const REPEAT = 'core.repeat'
+    const yamlOf = (steps: string[]): string =>
+      ['id: wf_morning', 'name: "Ends"', 'version: 1', 'status: draft', 'steps:', ...steps].join(
+        '\n',
+      )
+    it('skips the Steps after a root end in a finished run, with no fabricated output', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf(['  - id: a', '    use: core.end', '  - id: b', `    use: ${PLAIN}`]),
+      )
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded', 'skipped'])
+      expect(byShape.succeeded?.steps[1]).toEqual({ id: 'b', status: 'skipped' })
+      expect(statuses(byShape.failed)).toEqual(['failed', 'skipped'])
+    })
+
+    it('leaves the Steps after a root end pending in a live run', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf([
+          '  - id: a',
+          '    use: core.end',
+          ...['b', 'c', 'd'].flatMap((id) => [`  - id: ${id}`, `    use: ${PLAIN}`]),
+        ]),
+      )
+      expect(statuses(byShape.running)).toEqual(['running', 'pending', 'pending', 'pending'])
+    })
+
+    it('fails on the last reachable Step when the end comes first', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf([
+          '  - id: a',
+          '    use: core.end',
+          '  - id: b',
+          `    use: ${PLAIN}`,
+          '  - id: c',
+          `    use: ${PLAIN}`,
+        ]),
+      )
+      expect(statuses(byShape.failed)).toEqual(['failed', 'skipped', 'skipped'])
+    })
+
+    it('offers no waiting run behind a repeat whose body always ends', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf([
+          '  - id: r',
+          `    use: ${REPEAT}`,
+          '    steps:',
+          '      - id: e',
+          '        use: core.end',
+          '      - id: x',
+          `        use: ${PLAIN}`,
+          '  - id: w',
+          '    use: core.wait',
+        ]),
+      )
+      expect(byShape.waiting).toBeUndefined()
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded', 'skipped'])
+    })
+
+    it('runs a repeat whose body always ends through one pass, with nothing after the end', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf([
+          '  - id: r',
+          `    use: ${REPEAT}`,
+          '    steps:',
+          '      - id: e',
+          '        use: core.end',
+          '      - id: x',
+          `        use: ${PLAIN}`,
+        ]),
+      )
+      const pass = (shape: string) => {
+        const iterations = byShape[shape]?.steps[0]?.iterations
+        expect(iterations).toHaveLength(1)
+        return iterations?.[0]?.steps
+      }
+      expect(pass('succeeded')?.map((one) => one.status)).toEqual(['succeeded', 'skipped'])
+      expect(pass('failed')?.map((one) => one.status)).toEqual(['failed', 'skipped'])
+      expect(pass('running')?.map((one) => one.status)).toEqual(['running', 'pending'])
+    })
+
+    it('offers no succeeded run when the root ends in core.fail', async () => {
+      const byShape = await runsOfYaml(yamlOf(['  - id: f', '    use: core.fail']))
+      expect(byShape.succeeded).toBeUndefined()
+      expect(statuses(byShape.failed)).toEqual(['failed'])
+      expect(statuses(byShape.running)).toEqual(['running'])
+    })
+
+    it('offers no waiting or succeeded run when the root ends in core.stop', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf(['  - id: a', `    use: ${PLAIN}`, '  - id: s', '    use: core.stop']),
+      )
+      expect(Object.keys(byShape).sort()).toEqual(['failed', 'running'])
+      expect(statuses(byShape.failed)).toEqual(['succeeded', 'failed'])
+    })
+
+    it('still offers the succeeded run when the root ends in core.end', async () => {
+      const byShape = await runsOfYaml(yamlOf(['  - id: a', '    use: core.end']))
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded'])
+    })
+
+    it('reads a document under a %YAML 1.1 directive with the core schema', async () => {
+      const yaml = `%YAML 1.1\n---\n${yamlOf(['  - id: a', '    use: core.end']).replace('"Ends"', 'On')}`
+      const byShape = await runsOfYaml(yaml)
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded'])
+    })
+
+    it('refuses to list runs for a document whose Steps cannot be walked', async () => {
+      const yaml = yamlOf(['  - id: f', '    use: core.fork', '    branches: nope'])
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+      await expect(runs.listExecutions('wf_morning')).rejects.toThrow(
+        'This workflow cannot be read right now, so its runs cannot be shown.',
+      )
+    })
+  })
+
+  describe('a loop', () => {
+    const passes = (run: Run | undefined, id: string) => run?.steps.find((one) => one.id === id)
+
+    it('has three passes, the last one carrying the failure when the loop fails', async () => {
+      const loop = passes((await runsOf([LOOP])).failed, 's0')
+      expect(loop?.status).toBe('failed')
+      expect(loop?.iterations?.map((one) => one.index)).toEqual([0, 1, 2])
+      expect(loop?.iterations?.map((one) => one.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'failed',
+      ])
+      expect(loop?.iterations?.map((one) => one.steps?.[0]?.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'failed',
+      ])
+      expect(loop?.iterations?.[2]?.steps?.[0]?.error).toBeDefined()
+      expect(loop?.iterations?.[0]?.steps?.[0]?.error).toBeUndefined()
+    })
+
+    it('has only the last pass carry the status of a run still going', async () => {
+      const loop = passes((await runsOf([LOOP, PLAIN, PLAIN])).running, 's0')
+      expect(loop?.status).toBe('running')
+      expect(loop?.iterations?.map((one) => one.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'running',
+      ])
+      expect(loop?.iterations?.map((one) => one.steps?.[0]?.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'running',
+      ])
+    })
+
+    it('fails one child of the last pass, leaving the children before it succeeded', async () => {
+      const yaml = [
+        'id: wf_morning',
+        'name: "Two"',
+        'version: 1',
+        'status: draft',
+        'steps:',
+        '  - id: l',
+        `    use: ${LOOP}`,
+        '    steps:',
+        '      - id: x',
+        `        use: ${PLAIN}`,
+        '      - id: y',
+        `        use: ${PLAIN}`,
+      ].join('\n')
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+      const page = await runs.listExecutions('wf_morning')
+      const failedRun = await runs.loadExecution(
+        page.items.find((one) => one.status === 'failed')?.runId ?? '',
+      )
+      const loop = passes(failedRun, 'l')
+      const children = (index: number) => loop?.iterations?.[index]?.steps?.map((one) => one.status)
+      expect(children(0)).toEqual(['succeeded', 'succeeded'])
+      expect(children(1)).toEqual(['succeeded', 'succeeded'])
+      expect(children(2)).toEqual(['succeeded', 'failed'])
+      expect(loop?.iterations?.[2]?.steps?.[0]?.error).toBeUndefined()
+    })
+
+    it('has every pass succeed when the run succeeded or the loop sits before the wait', async () => {
+      const done = passes((await runsOf([PLAIN, LOOP])).succeeded, 's1')
+      expect(done?.iterations?.map((one) => one.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'succeeded',
+      ])
+      const before = passes((await runsOf([LOOP, 'core.wait'])).waiting, 's0')
+      expect(before?.status).toBe('succeeded')
+      expect(before?.iterations?.map((one) => one.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'succeeded',
+      ])
+    })
+
+    it('gives a succeeded for_each over a body that always fails no passes', async () => {
+      const yaml = [
+        'id: wf_morning',
+        'name: "Empty"',
+        'version: 1',
+        'status: draft',
+        'steps:',
+        '  - id: l',
+        `    use: ${LOOP}`,
+        '    steps:',
+        '      - id: x',
+        '        use: core.fail',
+      ].join('\n')
+      const byShape = await runsOfYaml(yaml)
+      const loop = passes(byShape.succeeded, 'l')
+      expect(loop?.status).toBe('succeeded')
+      expect(loop?.iterations).toEqual([])
+    })
+
+    it('leaves a loop after the failing Step skipped', async () => {
+      const run = (await runsOf([PLAIN, PLAIN, LOOP])).failed
+      expect(statuses(run)).toEqual(['succeeded', 'failed', 'skipped'])
+      expect(passes(run, 's2')?.iterations).toBeUndefined()
+    })
+
+    it('has every pass succeed for a loop that ran before the failing Step', async () => {
+      const loop = passes((await runsOf([LOOP, PLAIN])).failed, 's0')
+      expect(loop?.status).toBe('succeeded')
+      expect(loop?.iterations?.map((one) => one.status)).toEqual([
+        'succeeded',
+        'succeeded',
+        'succeeded',
+      ])
+      expect(loop?.iterations?.flatMap((one) => one.steps ?? []).some((one) => one.error)).toBe(
+        false,
+      )
+    })
+
+    it('gives a nested loop one pass, so records grow linearly with depth', async () => {
+      const yaml = [
+        'id: wf_morning',
+        'name: "Nested"',
+        'version: 1',
+        'status: draft',
+        'steps:',
+        '  - id: a',
+        `    use: ${LOOP}`,
+        '    steps:',
+        '      - id: b',
+        `        use: ${LOOP}`,
+        '        steps:',
+        '          - id: c',
+        `            use: ${LOOP}`,
+        '            steps:',
+        '              - id: d',
+        `                use: ${PLAIN}`,
+      ].join('\n')
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+      const page = await runs.listExecutions('wf_morning')
+      const run = await runs.loadExecution(
+        page.items.find((one) => one.status === 'succeeded')?.runId ?? '',
+      )
+      const outer = passes(run, 'a')
+      expect(outer?.iterations).toHaveLength(3)
+      const middle = outer?.iterations?.[0]?.steps?.[0]
+      expect(middle?.iterations).toHaveLength(1)
+      expect(middle?.iterations?.[0]?.steps?.[0]?.iterations).toHaveLength(1)
+    })
+
+    it('records a plain Step with no iterations', async () => {
+      expect((await runsOf([PLAIN])).succeeded?.steps[0]?.iterations).toBeUndefined()
+    })
   })
 })

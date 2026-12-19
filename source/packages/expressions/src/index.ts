@@ -7,6 +7,7 @@ export {
 } from '#generated/builtins.js'
 export type * from './ast.js'
 export * from './errors.js'
+export { isInstantText } from './functions/dt.js'
 export {
   coreFunctions,
   hostFunctions,

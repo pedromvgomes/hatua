@@ -551,6 +551,8 @@ describe('the core verbs’ manifests', () => {
     'core.end',
     'core.fail',
     'core.stop',
+    'core.wait',
+    'core.signal',
     'core.map',
     'core.set_var',
     'core.return',
@@ -558,9 +560,9 @@ describe('the core verbs’ manifests', () => {
     'core.schedule',
   ]
 
-  it('declare exactly the twelve core verbs, each once', () => {
+  it('declare exactly the fourteen core verbs, each once', () => {
     const uses = coreManifests.map((m) => m.use)
-    expect(uses).toHaveLength(12)
+    expect(uses).toHaveLength(14)
     expect(new Set(uses).size).toBe(uses.length)
     expect([...uses].sort()).toEqual([...CORE_VERBS].sort())
   })
@@ -667,6 +669,20 @@ describe('the core verbs’ manifests', () => {
 
   it('put the core outputs in scope for the expression rules with no Host manifests', () => {
     expect(expressionRules(everyCoreVerb(), new Map())).toEqual([])
+  })
+
+  it('puts a core.signal payload in scope for later steps with no Host manifests', () => {
+    const doc = workflow([
+      { id: 'wait_for_it', use: 'core.signal', with: { name: 'approved' } },
+      {
+        id: 'shape',
+        use: 'core.map',
+        with: {
+          entries: [{ key: 'who', value: '{{ steps.wait_for_it.payload.who }}', type: 'text' }],
+        },
+      },
+    ])
+    expect(expressionRules(doc, new Map())).toEqual([])
   })
 
   // A core.try's `attempts` is a number only because its core manifest says so,

@@ -222,3 +222,236 @@ scenarios:
                 entries:
                   - { key: subject, value: "{{ steps.loop.entry }}", type: text }
     expect: []
+
+  # ---- waiting ----------------------------------------------------------------
+
+  - name: a wait with a duration and a wait until a time are each whole
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 60000 } }
+        - { id: until, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+    expect: []
+
+  - name: a wait with both a duration and a time is ambiguous
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 60000, until: "2030-01-31T09:00:00Z" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+
+  - name: a wait with neither a duration nor a time, or only blank ones, is ambiguous
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: bare, use: core.wait }
+        - { id: blank, use: core.wait, with: { until: "  " } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: bare }
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: blank }
+
+  - name: a resume time is a positive duration, an RFC 3339 date-time with an offset, or a Template
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: zulu, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+        - { id: offset, use: core.wait, with: { until: "2030-01-31T09:00:00.250+02:00" } }
+        - { id: short, use: core.wait, with: { for: 1 } }
+        - { id: computed, use: core.wait, with: { for: "{{ 60 * 1000 }}" } }
+        - { id: later, use: core.wait, with: { until: "{{ dt.iso(dt.now()) }}" } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: 1 } }
+        - { id: reckoned, use: core.signal, with: { name: approved, timeout: "{{ 2 * 1000 }}" } }
+    expect: []
+
+  - name: an unquoted resume time is judged by its text, so a date-time with an offset holds and a date alone does not
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: zulu
+          use: core.wait
+          with:
+            until: 2030-01-31T09:00:00Z
+        - id: offset
+          use: core.wait
+          with:
+            until: 2030-01-31T09:00:00+02:00
+        - id: dateonly
+          use: core.wait
+          with:
+            until: 2030-01-31
+    expect:
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: dateonly, fieldKey: until }
+
+  - name: a literal resume time that names no moment is reported on its field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: prose, use: core.wait, with: { until: next monday } }
+        - { id: dateonly, use: core.wait, with: { until: "2030-01-31" } }
+        - { id: zero, use: core.wait, with: { for: 0 } }
+        - { id: negative, use: core.wait, with: { for: -5 } }
+        - { id: never, use: core.signal, with: { name: approved, timeout: 0 } }
+        - { id: before, use: core.signal, with: { name: approved, timeout: -5 } }
+    expect:
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: prose, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: dateonly, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: zero, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: negative, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: never, fieldKey: timeout }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: before, fieldKey: timeout }
+
+  - name: a literal resume time that names no real moment is reported on its field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: month, use: core.wait, with: { until: "2030-13-01T09:00:00Z" } }
+        - { id: hour, use: core.wait, with: { until: "2030-01-01T25:00:00Z" } }
+        - { id: day, use: core.wait, with: { until: "2030-02-30T09:00:00Z" } }
+        - { id: leap, use: core.wait, with: { until: "2031-02-29T09:00:00Z" } }
+        - { id: real, use: core.wait, with: { until: "2032-02-29T09:00:00+05:00" } }
+        - { id: h24, use: core.wait, with: { until: "2030-01-01T24:00:00Z" } }
+        - { id: m60, use: core.wait, with: { until: "2030-01-01T23:60:00Z" } }
+        - { id: s60, use: core.wait, with: { until: "2030-01-01T23:59:60Z" } }
+        - { id: oh24, use: core.wait, with: { until: "2030-01-01T09:00:00+24:00" } }
+        - { id: om60, use: core.wait, with: { until: "2030-01-01T09:00:00+23:60" } }
+        - { id: edge, use: core.wait, with: { until: "2030-01-01T23:59:59-23:59" } }
+    expect:
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: month, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: hour, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: day, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: leap, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: h24, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: m60, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: s60, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: oh24, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: om60, fieldKey: until }
+
+  - name: a wait with both fields set reports the ambiguity before either value
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: -5, until: tomorrow } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: until }
+
+  - name: an empty list is a supplied resume value, so it is ambiguous beside a duration and invalid on its own
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: both, use: core.wait, with: { for: 1000, until: [] } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: [] } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: limited, fieldKey: timeout }
+
+  - name: a signal with a name, with and without a timeout, is whole
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: 3600000 } }
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: data, value: "{{ steps.approval.payload }}", type: object }
+    expect: []
+
+  - name: a signal with no name is missing a required field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { timeout: 1000 } }
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, stepId: approval, fieldKey: name }
+
+  - name: a resume value of U+0085 is supplied, so it is ambiguous beside a duration and invalid
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: both, use: core.wait, with: { for: 1000, until: "\N" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
+
+  - name: a resume value of U+FEFF is blank, so a duration beside it stands alone
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 1000, until: "\uFEFF" } }
+    expect: []
+
+  - name: a resume value of U+00A0 alone is blank, so the wait has no duration
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { until: "\u00A0" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+
+  - name: a signal timeout of U+FEFF is blank, so it is absent and no type is checked
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved, timeout: "\uFEFF" } }
+    expect: []
+
+  - name: a signal timeout of U+0085 is not blank, so it is typed as text against the number slot
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved, timeout: "\N" } }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: approval, fieldKey: timeout }

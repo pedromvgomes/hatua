@@ -1,6 +1,7 @@
 package hatua
 
 import (
+	"math"
 	"testing"
 
 	"hatua.dev/go/expressions"
@@ -457,5 +458,92 @@ func TestAnEndReachedThroughBlockCallsIsReportedOnTheCall(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != "direct" || ids[1] != "chained" {
 		t.Fatalf("expected the calls direct and chained, got %v", ids)
+	}
+}
+
+// A core.wait or core.signal in a concurrent branch is reported on the step,
+// and one in a block the branch calls on the call, through further calls. A
+// sequential fork, a loop body and a try handler accept them.
+func TestAWaitInAConcurrentBranchIsReportedOnTheStepOrTheCall(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Blocks: []Block{
+			{ID: "pauses", Steps: []Step{{ID: "sleep", Use: WaitVerb}}},
+			{ID: "outer", Steps: []Step{{ID: "inner", Use: "block.pauses"}}},
+		},
+		Steps: []Step{
+			{ID: "together", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "signal", Use: SignalVerb}}},
+				{Label: "B", Steps: []Step{{ID: "chained", Use: "block.outer"}}},
+			}},
+			{ID: "in_turn", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
+				{Label: "C", Steps: []Step{{ID: "sequential", Use: WaitVerb}}},
+			}},
+			{ID: "again", Use: RepeatVerb, Steps: []Step{{ID: "looped", Use: SignalVerb}}},
+			{ID: "guard", Use: TryVerb, Handler: []Step{{ID: "handled", Use: WaitVerb}}},
+		},
+	}
+	var ids []string
+	for _, d := range ReturnsInConcurrentBranches(doc) {
+		if d.Code != CodeWaitInConcurrentBranch {
+			t.Fatalf("unexpected diagnostic %+v", d)
+		}
+		ids = append(ids, d.StepID)
+	}
+	if len(ids) != 2 || ids[0] != "signal" || ids[1] != "chained" {
+		t.Fatalf("expected signal and chained, got %v", ids)
+	}
+}
+
+// A duration is any Go number above zero, whatever its width, and the same
+// judgement serves core.wait's `for` and core.signal's `timeout`.
+func TestADurationOfAnyNumericWidthIsJudgedByItsValue(t *testing.T) {
+	cases := []struct {
+		value any
+		valid bool
+	}{
+		{float32(1000), true},
+		{uint(1000), true},
+		{uint8(5), true},
+		{int32(5), true},
+		{"{{ vars.delay }}", true},
+		{int8(-1), false},
+		{float32(0), false},
+		{uint(0), false},
+		{math.Inf(1), false},
+		{math.NaN(), false},
+		{true, false},
+	}
+	for _, key := range []struct{ verb, field string }{{WaitVerb, "for"}, {SignalVerb, "timeout"}} {
+		for _, field := range resumeFields[key.verb] {
+			if field.key != key.field {
+				continue
+			}
+			for _, c := range cases {
+				if got := field.valid(c.value); got != c.valid {
+					t.Errorf("%s %s %T(%v): valid = %v, want %v", key.verb, key.field, c.value, c.value, got, c.valid)
+				}
+			}
+		}
+	}
+}
+
+// blank agrees with ECMAScript String.prototype.trim on every BMP rune.
+func TestBlankMatchesECMAScriptWhitespace(t *testing.T) {
+	want := map[rune]bool{
+		0x09: true, 0x0A: true, 0x0B: true, 0x0C: true, 0x0D: true, 0x20: true,
+		0xA0: true, 0x1680: true, 0x2028: true, 0x2029: true, 0x202F: true,
+		0x205F: true, 0x3000: true, 0xFEFF: true,
+	}
+	for r := rune(0x2000); r <= 0x200A; r++ {
+		want[r] = true
+	}
+	for r := rune(0); r <= 0xFFFF; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		if got := Blank(string(r)); got != want[r] {
+			t.Errorf("Blank(U+%04X) = %v, want %v", r, got, want[r])
+		}
 	}
 }
