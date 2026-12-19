@@ -28,7 +28,7 @@ const q = (value) => JSON.stringify(value)
 /**
  * Checks `value` against the JSON Schema subset the manifest schema uses —
  * `$ref`, `oneOf`, `enum`, `type`, `required`, `properties`,
- * `additionalProperties: false`, `items`, `minLength`, `minItems`, `maxItems`.
+ * `additionalProperties: false`, `items`, `minLength`, `pattern`, `minItems`, `maxItems`.
  * A keyword outside that subset throws rather than passing silently, so the
  * schema cannot grow a rule this check quietly ignores.
  */
@@ -49,6 +49,7 @@ export function validate(value, schema, root, at = '') {
     'additionalProperties',
     'items',
     'minLength',
+    'pattern',
     'minItems',
     'maxItems',
   ])
@@ -111,6 +112,9 @@ export function validate(value, schema, root, at = '') {
     if (typeof value !== 'string') return [`${at || '/'}: expected a string`]
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push(`${at || '/'}: shorter than ${schema.minLength}`)
+    }
+    if (schema.pattern !== undefined && !new RegExp(schema.pattern).test(value)) {
+      errors.push(`${at || '/'}: ${q(value)} does not match ${schema.pattern}`)
     }
   } else if (type === 'boolean') {
     if (typeof value !== 'boolean') return [`${at || '/'}: expected a boolean`]

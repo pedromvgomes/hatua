@@ -19,6 +19,7 @@ type DefinitionCode string
 const (
 	CodeFieldRequired            DefinitionCode = "FIELD_REQUIRED"
 	CodeComponentUnknown         DefinitionCode = "COMPONENT_UNKNOWN"
+	CodeComponentMalformed       DefinitionCode = "COMPONENT_MALFORMED"
 	CodeForkHasNoBranches        DefinitionCode = "FORK_HAS_NO_BRANCHES"
 	CodeForkNeedsTwoBranches     DefinitionCode = "FORK_NEEDS_TWO_BRANCHES"
 	CodeLoopHasNoBody            DefinitionCode = "LOOP_HAS_NO_BODY"
@@ -61,7 +62,8 @@ type DefinitionDiagnosticSpec struct {
 // here would let a workflow publish from one builder and not another.
 var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeFieldRequired:            {Code: CodeFieldRequired, Blocks: BlocksPublish, Message: "{label} is required."},
-	CodeComponentUnknown:         {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "Nothing declares \"{use}\". It may no longer be available."},
+	CodeComponentUnknown:         {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "This version of {name} is not available."},
+	CodeComponentMalformed:       {Code: CodeComponentMalformed, Blocks: BlocksEdit, Message: "\"{use}\" is not a valid component reference."},
 	CodeForkHasNoBranches:        {Code: CodeForkHasNoBranches, Blocks: BlocksPublish, Message: "This fork has no branches. Add the two paths it chooses between."},
 	CodeForkNeedsTwoBranches:     {Code: CodeForkNeedsTwoBranches, Blocks: BlocksPublish, Message: "A fork needs at least two branches — add the other path."},
 	CodeLoopHasNoBody:            {Code: CodeLoopHasNoBody, Blocks: BlocksPublish, Message: "This loop repeats nothing. Add at least one Step inside it."},

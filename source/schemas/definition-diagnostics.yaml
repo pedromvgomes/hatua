@@ -32,11 +32,19 @@ codes:
 
   - code: COMPONENT_UNKNOWN
     blocks: edit
-    message: 'Nothing declares "{use}". It may no longer be available.'
+    message: "This version of {name} is not available."
     summary: >-
       A `component.*` or `core.*` verb no manifest declares. Blocks editing
       because building cannot produce it: the catalogue only offers what it
       declares, so this is a hand-edit or a Host that dropped a component.
+
+  - code: COMPONENT_MALFORMED
+    blocks: edit
+    message: '"{use}" is not a valid component reference.'
+    summary: >-
+      A `use:` that is none of `core.<verb>@N`, `component.<path>@N` or
+      `block.<slug>`. Blocks editing for the COMPONENT_UNKNOWN reason: building
+      writes a well-formed reference, so a hand-edit is the only source.
 
   # ---- the structural verbs ------------------------------------------------
 

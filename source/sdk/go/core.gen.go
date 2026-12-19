@@ -12,7 +12,7 @@ package hatua
 var coreManifests = []Manifest{
 	{
 		Kind:    KindComponent,
-		Use:     "core.fork",
+		Use:     "core.fork@1",
 		Name:    "Branch",
 		Group:   "Built-in",
 		Blurb:   "Take one path or several, on a condition.",
@@ -21,7 +21,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:    KindComponent,
-		Use:     "core.repeat",
+		Use:     "core.repeat@1",
 		Name:    "Repeat",
 		Group:   "Built-in",
 		Blurb:   "Run the steps inside it, then again until a condition is met.",
@@ -30,7 +30,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.for_each",
+		Use:   "core.for_each@1",
 		Name:  "For each",
 		Group: "Built-in",
 		Blurb: "Run the steps inside it once per item in a list.",
@@ -43,7 +43,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.try",
+		Use:   "core.try@1",
 		Name:  "Attempt",
 		Group: "Built-in",
 		Blurb: "Run the steps inside it, and do something else if they fail.",
@@ -57,7 +57,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.end",
+		Use:   "core.end@1",
 		Name:  "End",
 		Group: "Built-in",
 		Blurb: "Finish the workflow here, as a success.",
@@ -68,7 +68,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.fail",
+		Use:   "core.fail@1",
 		Name:  "Fail",
 		Group: "Built-in",
 		Blurb: "Finish the workflow here as failed. An Attempt around it can catch the failure.",
@@ -80,7 +80,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.stop",
+		Use:   "core.stop@1",
 		Name:  "Stop",
 		Group: "Built-in",
 		Blurb: "Finish the workflow here as failed, with nothing able to catch it.",
@@ -92,7 +92,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindComponent,
-		Use:   "core.map",
+		Use:   "core.map@1",
 		Name:  "Map values",
 		Group: "Built-in",
 		Blurb: "Name and shape values for the steps that follow.",
@@ -103,7 +103,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:    KindComponent,
-		Use:     "core.set_var",
+		Use:     "core.set_var@1",
 		Name:    "Set variable",
 		Group:   "Built-in",
 		Blurb:   "Change the value of a variable.",
@@ -112,7 +112,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:    KindComponent,
-		Use:     "core.return",
+		Use:     "core.return@1",
 		Name:    "Return",
 		Group:   "Built-in",
 		Blurb:   "Hand back this block's results and stop it.",
@@ -121,7 +121,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindTrigger,
-		Use:   "core.manual",
+		Use:   "core.manual@1",
 		Name:  "Run manually",
 		Group: "Built-in",
 		Blurb: "Start the workflow by hand, with the values you fill in.",
@@ -132,7 +132,7 @@ var coreManifests = []Manifest{
 	},
 	{
 		Kind:  KindTrigger,
-		Use:   "core.schedule",
+		Use:   "core.schedule@1",
 		Name:  "On a schedule",
 		Group: "Built-in",
 		Blurb: "Start the workflow at set times.",
