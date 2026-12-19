@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -688,6 +689,33 @@ func DisplayVerb(use string) string {
 		return use[:i]
 	}
 	return use
+}
+
+// VersionsOf returns the manifests of kind that declare the same root and verb
+// as use, whatever their version, highest version first. A use outside the
+// grammar, or a block, has none.
+func VersionsOf(byUse map[string]Manifest, use string, kind ManifestKind) []Manifest {
+	wanted, ok := ParseUse(use)
+	if !ok || wanted.Root == "block" {
+		return nil
+	}
+	type versioned struct {
+		manifest Manifest
+		version  int
+	}
+	var found []versioned
+	for declared, manifest := range byUse {
+		parsed, ok := ParseUse(declared)
+		if ok && manifest.Kind == kind && parsed.Root == wanted.Root && parsed.Name == wanted.Name {
+			found = append(found, versioned{manifest, parsed.Version})
+		}
+	}
+	sort.Slice(found, func(i, j int) bool { return found[i].version > found[j].version })
+	out := make([]Manifest, len(found))
+	for i, f := range found {
+		out[i] = f.manifest
+	}
+	return out
 }
 
 // BlockOf returns one block by id, or nil.

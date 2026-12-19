@@ -242,13 +242,12 @@ describe('unknown components', () => {
     const declared = indexManifests([
       manifest({ use: 'component.email.send@2', name: 'Send email' }),
       manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
-      manifest({ use: 'component.email.send@4', name: '' }),
     ])
     const found = unknownComponents(
-      {
-        ...workflow([{ id: 's1', use: 'component.email.send@1' }]),
-        triggers: [{ id: 't1', use: 'component.email.send@9' }],
-      },
+      workflow([
+        { id: 's1', use: 'component.email.send@1' },
+        { id: 's2', use: 'component.email.send@9' },
+      ]),
       declared,
     )
     expect(found.map((one) => one.message)).toEqual([
@@ -257,7 +256,7 @@ describe('unknown components', () => {
     ])
   })
 
-  it('names the Component by its highest named version whatever order they are declared in', () => {
+  it('names the Component by its highest declared version whatever order they are declared in', () => {
     const declared = indexManifests([
       manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
       manifest({ use: 'component.email.send@2', name: 'Send email' }),

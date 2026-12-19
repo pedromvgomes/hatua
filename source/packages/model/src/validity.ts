@@ -28,6 +28,7 @@ import {
   parseUse,
   RETURN_VERB,
   RUN_TERMINATORS,
+  versionsOf,
 } from './blocks'
 import {
   type ConnectionTypes,
@@ -253,12 +254,11 @@ export function missingRequiredFields(
  */
 export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIndex): Diagnostic[] {
   const out: Diagnostic[] = []
-  // Built on the first unknown verb: a document whose every use is held never
-  // reads a display name, so it never parses the manifests for one.
-  let names: Map<string, string> | undefined
-  const nameOf = (use: string): string => {
-    names ??= displayNames(manifests)
-    return names.get(displayVerb(use)) ?? displayVerb(use)
+  // The highest declared version's name, so the problem names the Component by
+  // what the user reads; the verb itself when no version is declared.
+  const nameOf = (use: string, kind: 'component' | 'trigger'): string => {
+    const name = versionsOf(manifests, use, kind)[0]?.name
+    return typeof name === 'string' && name !== '' ? name : displayVerb(use)
   }
 
   for (const { step, board } of walkDocument(doc)) {
@@ -284,7 +284,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       raise(
         'COMPONENT_UNKNOWN',
         { stepId: step.id, ...boardOn(board) },
-        { name: nameOf(step.use) },
+        { name: nameOf(step.use, 'component') },
       ),
     )
   }
@@ -297,34 +297,16 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
     }
     const unimplementedCore = parsed.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
     if (manifests.get(trigger.use)?.kind === 'trigger' && !unimplementedCore) continue
-    out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
+    out.push(
+      raise(
+        'COMPONENT_UNKNOWN',
+        { triggerId: trigger.id },
+        { name: nameOf(trigger.use, 'trigger') },
+      ),
+    )
   }
 
   return out
-}
-
-/**
- * Each unversioned verb's display name: the `name` of its highest declared
- * version that has one, so a problem about a version nobody declares can name
- * the Component by what the user reads.
- */
-function displayNames(manifests: ManifestIndex): Map<string, string> {
-  const highest = new Map<string, number>()
-  for (const [use, manifest] of manifests) {
-    const parsed = parseUse(use)
-    if (!parsed || parsed.root === 'block') continue
-    if (typeof manifest.name !== 'string' || manifest.name === '') continue
-    const verb = displayVerb(use)
-    highest.set(verb, Math.max(highest.get(verb) ?? 0, parsed.version))
-  }
-  // A versioned verb is canonical — no leading zeros — so the verb and its
-  // highest version spell the key that version is indexed under.
-  return new Map(
-    [...highest].map(([verb, version]) => [
-      verb,
-      manifests.get(`${verb}@${version}`)?.name as string,
-    ]),
-  )
 }
 
 /**
