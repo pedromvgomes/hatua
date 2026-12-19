@@ -14,7 +14,8 @@ import { parse } from 'yaml'
  * perfectly.
  *
  * So this reads the version through the same `WorkflowStore` the designer reads,
- * walks the Steps it actually holds, and mints a record per Step. Edit the
+ * walks the Steps it actually holds, and mints a record per Step: the root Steps,
+ * the Steps of a Fork's first branch, and a loop's Steps once per pass. Edit the
  * workflow, publish, run it again here, and the marks follow.
  *
  * ## What each run is for
@@ -172,8 +173,8 @@ function recordFor(
         index,
         status: passStatus,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
-        steps: children.map((child) =>
-          recordFor(
+        steps: children.flatMap((child) =>
+          recordsFor(
             child,
             passStatus,
             passFailed && child === children[children.length - 1] ? child.id : null,
@@ -187,6 +188,30 @@ function recordFor(
 
   return record as WorkflowExecution['steps'][number]
 }
+
+/** The Steps a reached Fork takes: its first branch, reported in the Fork's own frame. */
+const takenSteps = (step: Step): Step[] =>
+  step.use === 'core.fork@1' ? (step.branches?.[0]?.steps ?? []) : []
+
+/** A Step's record followed by the records of the Steps its Fork takes, loops expanded as ever. */
+function recordsFor(
+  step: Step,
+  shape: Shape,
+  failingId: string | null,
+  reached: boolean,
+  depth = 0,
+): WorkflowExecution['steps'] {
+  return [
+    recordFor(step, shape, failingId, reached, depth),
+    ...takenSteps(step).flatMap((inner) => recordsFor(inner, shape, failingId, reached, depth)),
+  ]
+}
+
+/** A Step the run has not got to, and the taken Steps behind it. */
+const pendingFor = (step: Step): WorkflowExecution['steps'] => [
+  { id: step.id, status: 'pending' } as WorkflowExecution['steps'][number],
+  ...takenSteps(step).flatMap(pendingFor),
+]
 
 /** The Steps on the root Board, flat — the level an execution reports at. */
 const rootSteps = (definition: WorkflowDefinition): Step[] => definition.steps ?? []
@@ -210,12 +235,10 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
   const reachedUpTo =
     plan.shape === 'running' ? Math.max(1, Math.floor(steps.length / 2)) : steps.length
 
-  const records = steps.map((step, index) => {
-    if (plan.shape === 'running' && index > reachedUpTo) {
-      return { id: step.id, status: 'pending' } as WorkflowExecution['steps'][number]
-    }
+  const records = steps.flatMap((step, index) => {
+    if (plan.shape === 'running' && index > reachedUpTo) return pendingFor(step)
     const reached = failingId === null || index <= steps.findIndex((one) => one.id === failingId)
-    return recordFor(step, plan.shape, failingId, reached)
+    return recordsFor(step, plan.shape, failingId, reached)
   })
 
   const started = startedAt(plan)

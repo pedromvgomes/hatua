@@ -19,9 +19,16 @@ import { createMemoryWorkflowStore, SEED } from './workflow-store'
  * unmarked, which looks exactly like a broken Runs view.
  */
 
+type Doc = { id: string; use?: string; branches?: { steps?: Doc[] }[] }
+
+/** Root Steps, each followed by the Steps its Fork takes (the first branch). */
 const stepIds = (yaml: string): string[] => {
-  const definition = parse(yaml) as { steps?: { id: string }[] }
-  return (definition.steps ?? []).map((step) => step.id)
+  const ids = (steps: Doc[]): string[] =>
+    steps.flatMap((step) => [
+      step.id,
+      ...(step.use === 'core.fork@1' ? ids(step.branches?.[0]?.steps ?? []) : []),
+    ])
+  return ids((parse(yaml) as { steps?: Doc[] }).steps ?? [])
 }
 
 const LOOP_VERBS = new Set(['core.for_each@1', 'core.repeat@1'])
@@ -170,6 +177,44 @@ describe('the fake run history', () => {
         expect(new Set(statuses(pass.steps ?? []))).toEqual(new Set(['succeeded']))
       }
     })
+  })
+
+  it("records the Steps of a Fork's first branch, loops among them with their passes", async () => {
+    const definition = {
+      id: 'wf_morning',
+      steps: [
+        {
+          id: 'fork',
+          use: 'core.fork@1',
+          branches: [
+            {
+              label: 'Always',
+              steps: [
+                {
+                  id: 'rep',
+                  use: 'core.repeat@1',
+                  steps: [{ id: 'inner', use: 'component.agent.act@1' }],
+                },
+              ],
+            },
+            { label: 'Otherwise', steps: [] },
+          ],
+        },
+      ],
+    }
+    const runs = createLocalExecutionSource(createMemoryWorkflowStore(stringify(definition)))
+    const page = await runs.listExecutions('wf_morning')
+    const succeeded = page.items.find((one) => one.status === 'succeeded')
+    if (!succeeded) throw new Error('The fixture served no succeeded run.')
+
+    const execution = await runs.loadExecution(succeeded.runId)
+
+    expect(execution.steps.map((one) => one.id)).toEqual(['fork', 'rep'])
+    const loop = execution.steps.find((one) => one.id === 'rep')
+    expect(loop?.iterations?.length).toBeGreaterThan(0)
+    for (const pass of loop?.iterations ?? []) {
+      expect(pass.steps?.map((one) => one.id)).toEqual(['inner'])
+    }
   })
 
   it('gives a skipped loop no iterations, because it never ran', async () => {
