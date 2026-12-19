@@ -108,16 +108,16 @@ export const whenSlot = (when: string): Slot => ({
 })
 
 /** The verb whose outputs come from its own configuration. */
-export const MAPPING_VERB = 'core.map'
+export const MAPPING_VERB = 'core.map@1'
 
 /** The verb that iterates a collection. */
-export const FOR_EACH_VERB = 'core.for_each'
+export const FOR_EACH_VERB = 'core.for_each@1'
 
 /** The verb that branches. */
-export const FORK_VERB = 'core.fork'
+export const FORK_VERB = 'core.fork@1'
 
 /** The verb that writes one of its Board's variables. */
-export const SET_VAR_VERB = 'core.set_var'
+export const SET_VAR_VERB = 'core.set_var@1'
 
 /**
  * The field a `core.for_each` iterates, and the one `item` is resolved through.
@@ -237,7 +237,7 @@ export function mapEntries(value: unknown): MapEntry[] {
 }
 
 /** The Trigger verb whose outputs come from its own configuration. */
-export const MANUAL_VERB = 'core.manual'
+export const MANUAL_VERB = 'core.manual@1'
 
 /** The `core.manual` field whose value decides the Trigger's outputs. */
 export const MANUAL_INPUTS_FIELD = 'inputs'

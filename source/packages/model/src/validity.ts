@@ -22,7 +22,9 @@ import {
   blockIdOf,
   blockOf,
   cyclicBlocks,
+  displayVerb,
   PATH_TERMINATORS,
+  parseUse,
   RETURN_VERB,
   RUN_TERMINATORS,
 } from './blocks'
@@ -219,7 +221,8 @@ export function missingRequiredFields(
 }
 
 /**
- * A Step or a Trigger whose verb nothing declares.
+ * A Step or a Trigger whose verb is malformed or nothing declares. A verb
+ * outside the grammar is COMPONENT_MALFORMED and is looked up no further.
  *
  * The two roots fail differently, so they are two codes. A `component.*` verb
  * nothing declares blocks editing, because building cannot produce it: the
@@ -239,6 +242,13 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
   const out: Diagnostic[] = []
 
   for (const { step, board } of walkDocument(doc)) {
+    if (!parseUse(step.use)) {
+      out.push(
+        raise('COMPONENT_MALFORMED', { stepId: step.id, ...boardOn(board) }, { use: step.use }),
+      )
+      continue
+    }
+
     const called = blockIdOf(step.use)
 
     if (called !== null) {
@@ -248,12 +258,24 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
     }
 
     if (manifests.has(step.use)) continue
-    out.push(raise('COMPONENT_UNKNOWN', { stepId: step.id, ...boardOn(board) }, { use: step.use }))
+    out.push(
+      raise(
+        'COMPONENT_UNKNOWN',
+        { stepId: step.id, ...boardOn(board) },
+        { name: displayVerb(step.use) },
+      ),
+    )
   }
 
   for (const trigger of doc.triggers ?? []) {
+    if (!parseUse(trigger.use)) {
+      out.push(raise('COMPONENT_MALFORMED', { triggerId: trigger.id }, { use: trigger.use }))
+      continue
+    }
     if (manifests.has(trigger.use)) continue
-    out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { use: trigger.use }))
+    out.push(
+      raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: displayVerb(trigger.use) }),
+    )
   }
 
   return out
@@ -472,7 +494,7 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
 }
 
 /** The verb that ends the run and carries its outcome out. */
-const END_VERB = 'core.end'
+const END_VERB = 'core.end@1'
 
 /**
  * A `core.return` or `core.end` anywhere in a branch of a concurrent fork,

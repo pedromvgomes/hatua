@@ -38,7 +38,7 @@ describe('mismatchedConnections', () => {
     withBlock.blocks = [
       {
         id: 'archive',
-        steps: [{ id: 'send', use: 'component.email.send', with: { connection: 'brain' } }],
+        steps: [{ id: 'send', use: 'component.email.send@1', with: { connection: 'brain' } }],
       },
     ]
 
@@ -136,7 +136,7 @@ describe('with nobody able to describe a connection', () => {
     // ConnectionSource is correctly configured, and must still be told about a
     // required field it left empty.
     const bad = structuredClone(DOC)
-    bad.steps[0]!.use = 'component.nothing.here'
+    bad.steps[0]!.use = 'component.nothing.here@1'
     expect(validateDefinition(bad, index).all.map((d) => d.code)).toContain('COMPONENT_UNKNOWN')
   })
 })

@@ -41,7 +41,7 @@ const RUN: WorkflowExecution = {
 }
 
 const descriptors = descriptorsByUse(MANIFESTS)
-const useOf = (stepId: string) => (stepId === 's5' ? 'component.agent.act' : 'core.for_each')
+const useOf = (stepId: string) => (stepId === 's5' ? 'component.agent.act@1' : 'core.for_each@1')
 
 describe('totals', () => {
   it('sums a measure across every loop iteration', () => {
@@ -94,7 +94,11 @@ describe('pivot correctness', () => {
       ],
     }
     const useFor = (id: string) =>
-      id === 's5' ? 'component.agent.act' : id === 's6' ? 'component.email.send' : 'core.for_each'
+      id === 's5'
+        ? 'component.agent.act@1'
+        : id === 's6'
+          ? 'component.email.send@1'
+          : 'core.for_each@1'
 
     expect(totals(withStray, descriptors, useFor)[0]?.total).toBe(5500)
     const rows = pivot(withStray, descriptors, useFor, 'tokens', 'model')?.rows ?? []
