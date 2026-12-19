@@ -269,7 +269,7 @@ func readInputs(value any) []Declaration {
 	for _, item := range items {
 		fields, _ := item.(map[string]any)
 		key, _ := fields["k"].(string)
-		if blank(key) {
+		if Blank(key) {
 			continue
 		}
 		label, _ := fields["label"].(string)

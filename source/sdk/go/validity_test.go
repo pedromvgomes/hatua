@@ -542,8 +542,8 @@ func TestBlankMatchesECMAScriptWhitespace(t *testing.T) {
 		if r >= 0xD800 && r <= 0xDFFF {
 			continue
 		}
-		if got := blank(string(r)); got != want[r] {
-			t.Errorf("blank(U+%04X) = %v, want %v", r, got, want[r])
+		if got := Blank(string(r)); got != want[r] {
+			t.Errorf("Blank(U+%04X) = %v, want %v", r, got, want[r])
 		}
 	}
 }

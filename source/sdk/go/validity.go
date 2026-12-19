@@ -200,10 +200,10 @@ func scalarText(value any) string {
 	}
 }
 
-// blank: a string of nothing but whitespace, by the ECMAScript String.prototype.trim
+// Blank: a string of nothing but whitespace, by the ECMAScript String.prototype.trim
 // set so the builder and this validator agree on every string. strings.TrimSpace
 // differs at U+0085 (trimmed there, not by ECMAScript) and U+FEFF (the reverse).
-func blank(s string) bool {
+func Blank(s string) bool {
 	return strings.TrimFunc(s, func(r rune) bool {
 		switch {
 		case r >= 0x09 && r <= 0x0D, r == ' ', r == 0xA0, r == 0x1680,
@@ -222,7 +222,7 @@ func unfilled(value any) bool {
 	case nil:
 		return true
 	case string:
-		return blank(held)
+		return Blank(held)
 	case []any:
 		return len(held) == 0
 	default:
@@ -238,7 +238,7 @@ func resumeAbsent(value any) bool {
 	case nil:
 		return true
 	case string:
-		return blank(held)
+		return Blank(held)
 	default:
 		return false
 	}
@@ -515,7 +515,7 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		// Read from the tree rather than from With, because that is where it
 		// lives: FieldKindTypes has no mappable boolean, so a condition under
 		// With would type-check as text — see RepeatSlot.
-		if step.Use == RepeatVerb && blank(step.Until) {
+		if step.Use == RepeatVerb && Blank(step.Until) {
 			out = append(out, raise(CodeRepeatHasNoCondition, subject, nil))
 		}
 
@@ -898,7 +898,7 @@ func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix str
 	for _, item := range items {
 		fields, _ := item.(map[string]any)
 		key, _ := fields["k"].(string)
-		if blank(key) {
+		if Blank(key) {
 			out = append(out, raise(CodeTriggerInputKeyMissing, subject, nil))
 			continue
 		}
@@ -1007,7 +1007,7 @@ func ExpressionRules(
 			// condition is RepeatHasNoCondition's — both already say so.
 			// Checking it too reports "blank is not a boolean" beside "this has
 			// no condition", which is one gap described twice.
-			if blank(slot.Template) {
+			if Blank(slot.Template) {
 				return
 			}
 			if !built {
