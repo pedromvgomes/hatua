@@ -527,3 +527,23 @@ func TestADurationOfAnyNumericWidthIsJudgedByItsValue(t *testing.T) {
 		}
 	}
 }
+
+// blank agrees with ECMAScript String.prototype.trim on every BMP rune.
+func TestBlankMatchesECMAScriptWhitespace(t *testing.T) {
+	want := map[rune]bool{
+		0x09: true, 0x0A: true, 0x0B: true, 0x0C: true, 0x0D: true, 0x20: true,
+		0xA0: true, 0x1680: true, 0x2028: true, 0x2029: true, 0x202F: true,
+		0x205F: true, 0x3000: true, 0xFEFF: true,
+	}
+	for r := rune(0x2000); r <= 0x200A; r++ {
+		want[r] = true
+	}
+	for r := rune(0); r <= 0xFFFF; r++ {
+		if r >= 0xD800 && r <= 0xDFFF {
+			continue
+		}
+		if got := blank(string(r)); got != want[r] {
+			t.Errorf("blank(U+%04X) = %v, want %v", r, got, want[r])
+		}
+	}
+}

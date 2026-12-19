@@ -401,3 +401,36 @@ scenarios:
         - { id: approval, use: core.signal, with: { timeout: 1000 } }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: approval, fieldKey: name }
+
+  - name: a resume value of U+0085 is supplied, so it is ambiguous beside a duration and invalid
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: both, use: core.wait, with: { for: 1000, until: "\N" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
+
+  - name: a resume value of U+FEFF is blank, so a duration beside it stands alone
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 1000, until: "\uFEFF" } }
+    expect: []
+
+  - name: a resume value of U+00A0 alone is blank, so the wait has no duration
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { until: "\u00A0" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }

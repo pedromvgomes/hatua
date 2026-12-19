@@ -200,6 +200,21 @@ func scalarText(value any) string {
 	}
 }
 
+// blank: a string of nothing but whitespace, by the ECMAScript String.prototype.trim
+// set so the builder and this validator agree on every string. strings.TrimSpace
+// differs at U+0085 (trimmed there, not by ECMAScript) and U+FEFF (the reverse).
+func blank(s string) bool {
+	return strings.TrimFunc(s, func(r rune) bool {
+		switch {
+		case r >= 0x09 && r <= 0x0D, r == ' ', r == 0xA0, r == 0x1680,
+			r >= 0x2000 && r <= 0x200A, r == 0x2028, r == 0x2029,
+			r == 0x202F, r == 0x205F, r == 0x3000, r == 0xFEFF:
+			return true
+		}
+		return false
+	}) == ""
+}
+
 // unfilled: empty means empty — absent, nil, or a string of nothing but
 // whitespace. `false` and `0` are values.
 func unfilled(value any) bool {
@@ -207,7 +222,7 @@ func unfilled(value any) bool {
 	case nil:
 		return true
 	case string:
-		return strings.TrimSpace(held) == ""
+		return blank(held)
 	case []any:
 		return len(held) == 0
 	default:
@@ -223,7 +238,7 @@ func resumeAbsent(value any) bool {
 	case nil:
 		return true
 	case string:
-		return strings.TrimSpace(held) == ""
+		return blank(held)
 	default:
 		return false
 	}
