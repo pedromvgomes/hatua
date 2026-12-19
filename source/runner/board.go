@@ -214,21 +214,24 @@ func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (c
 }
 
 // observedFailure is the Failure an Observer is told for err, carrying the
-// code outcome gives the record for it; nil when err is nil. Its Message is
+// code the record gives it (recordedCode); nil when err is nil. Its Message is
 // the record's only where the runner fixes that text — a lost Session and a
 // cancellation — and empty otherwise: every other record quotes the Go error
 // or a `core.fail`'s resolved message, either of which can carry a Store's
 // error or a resolved input.
 func observedFailure(err error, p *persister) *Failure {
-	lost := p.ownsLoss(err)
-	_, recorded := outcome(err, lost, p.runOwner())
-	if recorded == nil {
+	if err == nil {
 		return nil
 	}
-	failure := &Failure{Code: recorded.Code, ErrorType: errorType(err, p.runOwner())}
+	owner := p.runOwner()
+	lost := p.ownsLoss(err)
+	failure := &Failure{Code: recordedCode(err, lost, owner), ErrorType: errorType(err, owner)}
 	var cancelled *cancelError
-	if lost || errors.As(err, &cancelled) {
-		failure.Message = recorded.Message
+	switch {
+	case lost:
+		failure.Message = sessionLostMessage
+	case errors.As(err, &cancelled):
+		failure.Message = cancelled.recorded
 	}
 	return failure
 }

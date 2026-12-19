@@ -1212,3 +1212,17 @@ func TestDurationsAreZeroWhenTheHostClockStepsBackward(t *testing.T) {
 		}
 	}
 }
+
+func TestObservedFailureOfACoreFailCarriesTheErrorTypeAndNoMessage(t *testing.T) {
+	payload := map[string]any{"rows": []any{map[string]any{"name": "Ada"}}}
+	err := &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused Ada", payload: payload}}
+
+	failure := observedFailure(err, nil)
+
+	if failure == nil || failure.Code != ErrorTypeFail || failure.Message != "" {
+		t.Fatalf("failure = %+v, want code %q and no message", failure, ErrorTypeFail)
+	}
+	if observedFailure(nil, nil) != nil {
+		t.Error("a nil error produced a failure")
+	}
+}
