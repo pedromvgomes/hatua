@@ -284,7 +284,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
     }
     const unimplementedCore =
       parseUse(trigger.use)?.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
-    if (manifests.has(trigger.use) && !unimplementedCore) continue
+    if (manifests.get(trigger.use)?.kind === 'trigger' && !unimplementedCore) continue
     out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
   }
 

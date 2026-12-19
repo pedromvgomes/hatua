@@ -539,6 +539,18 @@ func TestUnknownComponentsRejectsADeclaredCoreTriggerNothingImplements(t *testin
 	}
 }
 
+func TestUnknownComponentsRejectsATriggerWhoseManifestIsAComponent(t *testing.T) {
+	manifests := []Manifest{{Kind: KindComponent, Use: "component.mail.send@1", Name: "Send mail"}}
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Triggers: []Trigger{{ID: "start", Use: "component.mail.send@1"}},
+	}
+	found := UnknownComponents(doc, indexByUse(manifests))
+	if len(found) != 1 || found[0].Code != CodeComponentUnknown || found[0].TriggerID != "start" {
+		t.Fatalf("expected one COMPONENT_UNKNOWN on trigger start, got %+v", found)
+	}
+}
+
 func TestUnknownComponentsRejectsADeclaredCoreStepNothingImplements(t *testing.T) {
 	manifests := []Manifest{{Kind: KindComponent, Use: "core.repeat@2", Name: "Repeat"}}
 	doc := Definition{

@@ -597,6 +597,18 @@ describe('validateDefinition', () => {
     expect(found[0]).toMatchObject({ stepId: 's1' })
   })
 
+  it('raises COMPONENT_UNKNOWN for a Trigger whose manifest is a component', () => {
+    const catalogue = indexManifests([
+      manifest({ use: 'component.mail.send@1', name: 'Send mail' }),
+    ])
+    const doc = { ...workflow([]), triggers: [{ id: 'start', use: 'component.mail.send@1' }] }
+
+    const found = unknownComponents(doc, catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ triggerId: 'start' })
+  })
+
   it('raises COMPONENT_UNKNOWN for a declared core Trigger version nothing implements', () => {
     const catalogue = indexManifests([
       manifest({ kind: 'trigger', use: 'core.manual@2', name: 'Manual' }),

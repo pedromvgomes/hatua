@@ -405,7 +405,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		}
 		use, _ := ParseUse(trigger.Use)
 		implemented := use.Root != "core" || trigger.Use == ManualVerb || trigger.Use == ScheduleVerb
-		if _, held := byUse[trigger.Use]; held && implemented {
+		if held, ok := byUse[trigger.Use]; ok && held.Kind == KindTrigger && implemented {
 			continue
 		}
 		out = append(out, raise(
