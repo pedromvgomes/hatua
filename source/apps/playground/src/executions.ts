@@ -1,4 +1,4 @@
-import { RUN_TERMINATORS } from '@hatua/model'
+import { alwaysEnds, RUN_TERMINATORS } from '@hatua/model'
 import type { Cursor, ExecutionSource, ExecutionSummary, WorkflowStore } from '@hatua/react'
 import type { Step, WorkflowDefinition, WorkflowExecution } from '@hatua/schema'
 import { parse } from 'yaml'
@@ -173,14 +173,14 @@ function recordFor(
         index,
         status: passFailed ? 'failed' : passShape,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
-        steps: (step.steps ?? []).map((child) =>
-          recordFor(
-            child,
-            passFailed ? 'failed' : passShape,
-            passFailed ? child.id : null,
-            true,
-            depth + 1,
-          ),
+        steps: (step.steps ?? []).map((child, position, children) =>
+          // A body stops at its first unhandled failure, so the pass fails on one
+          // child: the last, with every child before it succeeded.
+          passFailed
+            ? position === children.length - 1
+              ? recordFor(child, 'failed', child.id, true, depth + 1)
+              : recordFor(child, 'succeeded', null, true, depth + 1)
+            : recordFor(child, passShape, null, true, depth + 1),
         ),
       }
     })
@@ -193,16 +193,18 @@ function recordFor(
 const rootSteps = (definition: WorkflowDefinition): Step[] => definition.steps ?? []
 
 /**
- * The root Step a parked run waits at, or -1 when the workflow has none before
- * the run ends. A fork whose every branch ends is not handled: only a root
- * terminator is seen.
+ * The root Steps a run can reach: up to and including the first one that always
+ * ends the run, by the same rule the model uses to report a Step after an end.
  */
-const waitingIndex = (definition: WorkflowDefinition): number => {
+const reachableSteps = (definition: WorkflowDefinition): Step[] => {
   const steps = rootSteps(definition)
-  const end = steps.findIndex((step) => RUN_TERMINATORS.has(step.use))
-  const reachable = end < 0 ? steps : steps.slice(0, end)
-  return reachable.findIndex(isWaiting)
+  const end = steps.findIndex((step) => alwaysEnds([step], RUN_TERMINATORS))
+  return end < 0 ? steps : steps.slice(0, end + 1)
 }
+
+/** The root Step a parked run waits at, or -1 when the workflow has none before the run ends. */
+const waitingIndex = (definition: WorkflowDefinition): number =>
+  reachableSteps(definition).findIndex(isWaiting)
 
 /** The runs this workflow can show: a parked run needs a Step to be parked at. */
 const plansFor = (definition: WorkflowDefinition): Plan[] =>
@@ -210,6 +212,7 @@ const plansFor = (definition: WorkflowDefinition): Plan[] =>
 
 function build(plan: Plan, version: number, definition: WorkflowDefinition): WorkflowExecution {
   const steps = rootSteps(definition)
+  const reachable = reachableSteps(definition)
 
   /*
    * Which Step a failed run failed on: the second, or the last when the workflow
@@ -217,7 +220,9 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
    * leaves every card `skipped` and the map has nothing to say.
    */
   const failingId =
-    plan.shape === 'failed' ? (steps[1]?.id ?? steps[steps.length - 1]?.id ?? null) : null
+    plan.shape === 'failed'
+      ? (reachable[1]?.id ?? reachable[reachable.length - 1]?.id ?? null)
+      : null
 
   /*
    * A run still going has reached part-way and no further, which is what makes
@@ -231,10 +236,17 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
     plan.shape === 'waiting'
       ? waitingIndex(definition)
       : inFlight
-        ? Math.max(1, Math.floor(steps.length / 2))
-        : steps.length
+        ? Math.max(1, Math.floor(reachable.length / 2))
+        : reachable.length
 
   const records = steps.map((step, index) => {
+    // A Step after the one that ends the run never happens: pending while the
+    // run is live, skipped once it has finished.
+    if (index >= reachable.length) {
+      return inFlight
+        ? ({ id: step.id, status: 'pending' } as WorkflowExecution['steps'][number])
+        : recordFor(step, plan.shape, null, false)
+    }
     if (inFlight && index > reachedUpTo) {
       return { id: step.id, status: 'pending' } as WorkflowExecution['steps'][number]
     }
@@ -305,15 +317,21 @@ export function createLocalExecutionSource(
       const version = await versionToDrawAgainst(workflowId)
       const plans = plansFor(parse(await workflows.loadVersion(workflowId, version)))
       /*
-       * A cursor carries the version its list was drawn against. The plans depend
-       * on the definition, so an index from another version can skip rows; it is
+       * A cursor carries the version and the run ids its list was drawn from. The
+       * plans depend on the definition, which an edit to the Draft changes without
+       * moving the version, so an index into a different list can skip rows; it is
        * refused before `lastVersion` moves, so rows already on screen keep
        * resolving against the version they were listed from.
        */
-      const [cursorVersion, cursorFrom] = cursor ? cursor.split(':') : [String(version), '0']
+      const drawn = plans.map((plan) => plan.runId).join(',')
+      const [cursorVersion, cursorFrom, cursorPlans, ...extra] = cursor
+        ? cursor.split(':')
+        : [String(version), '0', drawn]
       const from = Number(cursorFrom)
       if (
         Number(cursorVersion) !== version ||
+        cursorPlans !== drawn ||
+        extra.length > 0 ||
         !Number.isInteger(from) ||
         from < 0 ||
         from >= plans.length
@@ -334,7 +352,7 @@ export function createLocalExecutionSource(
           startedAt: startedAt(plan),
           ...(plan.durationMs === undefined ? {} : { durationMs: plan.durationMs }),
         })),
-        ...(next < plans.length ? { next: `${version}:${next}` } : {}),
+        ...(next < plans.length ? { next: `${version}:${next}:${drawn}` } : {}),
         total: plans.length,
       }
     },

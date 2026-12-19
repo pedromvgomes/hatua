@@ -462,7 +462,7 @@ function alwaysReturns(steps: readonly Step[]): boolean {
 }
 
 /** Whether a step list always reaches one of `terminators`, by the rules `alwaysReturns` states. */
-function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): boolean {
+export function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): boolean {
   return steps.some((step) => {
     if (terminators.has(step.use)) return true
 
