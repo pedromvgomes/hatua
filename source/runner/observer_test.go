@@ -1697,3 +1697,43 @@ func TestAStoreErrorThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.
 	}
 	requireErrorType(t, obs, rec, ErrorCodeSessionLost, secret)
 }
+
+func TestNopObserverEveryMethodIsCallable(t *testing.T) {
+	var o NopObserver
+	ctx := context.WithValue(context.Background(), ctxKey("k"), "v")
+	if got := o.RunStarted(ctx, RunInfo{}); got != ctx {
+		t.Fatal("RunStarted replaced the context")
+	}
+	if got := o.StepStarted(ctx, StepInfo{}); got != ctx {
+		t.Fatal("StepStarted replaced the context")
+	}
+	if got := o.AttemptStarted(ctx, AttemptInfo{}); got != ctx {
+		t.Fatal("AttemptStarted replaced the context")
+	}
+	o.RunFinished(ctx, RunEnd{})
+	o.StepFinished(ctx, StepEnd{})
+	o.AttemptFinished(ctx, AttemptEnd{})
+	o.Checkpointed(ctx, CheckpointInfo{})
+}
+
+func TestObserverContextDelegatesDeadlineAndDoneToItsParent(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	c := observerContext{parent: parent}
+	want, _ := parent.Deadline()
+	if got, ok := c.Deadline(); !ok || !got.Equal(want) {
+		t.Fatalf("Deadline = %v, %v; want %v, true", got, ok, want)
+	}
+	if c.Done() != parent.Done() {
+		t.Fatal("Done is not the parent's channel")
+	}
+}
+
+func TestReportedCauseKeepsASiblingFailedCause(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	cause := &siblingFailed{fork: "fork"}
+	cancel(cause)
+	if got := reportedCause(ctx); got != error(cause) {
+		t.Fatalf("reportedCause = %v, want the *siblingFailed", got)
+	}
+}

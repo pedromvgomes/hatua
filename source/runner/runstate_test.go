@@ -805,3 +805,10 @@ func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
 		t.Errorf("try bodies held once every walk finished = %v, want none", p.bodies)
 	}
 }
+
+func TestNilPersisterHasNoRunID(t *testing.T) {
+	var p *persister
+	if got := p.run(); got != "" {
+		t.Fatalf("run() = %q, want empty", got)
+	}
+}
