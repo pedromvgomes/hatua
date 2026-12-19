@@ -482,7 +482,8 @@ type RunInput struct {
 //     *MissingHandlersError;
 //   - in.Trigger is not a Trigger the definition declares: ErrUnknownTrigger;
 //   - the Trigger is a `core.manual` and in.Payload lacks one of its declared
-//     inputs, or gives one a value of another type: *PayloadError;
+//     inputs, or gives one a value of another type, or the Trigger is a
+//     `core.schedule` and in.Payload has no `at` datetime: *PayloadError;
 //   - a root variable's Template value does not resolve: *VariableError;
 //   - with a Store, the Store refuses to start an Execution Session on
 //     in.RunID — another Session holds it, ErrSessionHeld — or refuses to
@@ -983,20 +984,42 @@ func executable(board hatua.BoardID, step hatua.Step) bool {
 	return !strings.HasPrefix(step.Use, corePrefix)
 }
 
-// checkPayload refuses a payload that does not carry what trigger declares,
-// when trigger is a `core.manual`: every declared input must be present, not
-// null, and of its declared type, at every level of `of`. Any other Trigger
-// declares no inputs, and its payload is taken as given.
+// checkPayload refuses a payload that does not carry what trigger declares.
+// A `core.manual` needs every declared input present, not null, and of its
+// declared type, at every level of `of`. A `core.schedule` needs `at`, the
+// scheduled instant, as a datetime the SDK accepts. Any other Trigger is
+// Host-defined, and its payload is taken as given.
 func checkPayload(trigger hatua.Trigger, payload map[string]any) error {
-	if trigger.Use != hatua.ManualVerb {
-		return nil
-	}
 	var misfits []PayloadInput
-	checkInputs(hatua.ManualInputs(trigger), normalizeMap(payload), "", &misfits)
+	switch trigger.Use {
+	case hatua.ManualVerb:
+		checkInputs(hatua.ManualInputs(trigger), normalizeMap(payload), "", &misfits)
+	case hatua.ScheduleVerb:
+		checkScheduledAt(normalizeMap(payload)["at"], &misfits)
+	}
 	if len(misfits) > 0 {
 		return &PayloadError{Trigger: trigger.ID, Inputs: misfits}
 	}
 	return nil
+}
+
+// checkScheduledAt appends a misfit unless at is a datetime: a time.Time, or
+// text that `dt.parse` accepts.
+func checkScheduledAt(at any, misfits *[]PayloadInput) {
+	want := PayloadInput{Path: "at", Want: string(expressions.TypeDatetime)}
+	switch v := at.(type) {
+	case nil:
+	case time.Time:
+		return
+	case string:
+		if expressions.ValidInstantText(v) {
+			return
+		}
+		want.Got = expressions.TypeOf(v)
+	default:
+		want.Got = expressions.TypeOf(v)
+	}
+	*misfits = append(*misfits, want)
 }
 
 // checkInputs appends to misfits each declaration in declared that values

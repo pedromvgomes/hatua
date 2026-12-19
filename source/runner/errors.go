@@ -497,7 +497,8 @@ func (e *ListError) Error() string {
 func (e *ListError) ErrorType() string { return ErrorTypeList }
 
 // PayloadError reports a run of a `core.manual` Trigger whose payload does not
-// carry what the Trigger declares as its inputs. The run is refused before
+// carry what the Trigger declares as its inputs, or of a `core.schedule`
+// Trigger whose payload has no `at` datetime. The run is refused before
 // any Step runs. Inputs lists every input that does not fit, in declaration
 // order, nested ones after their parent's position.
 type PayloadError struct {

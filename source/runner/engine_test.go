@@ -3196,10 +3196,7 @@ func TestReachableBoardsWalksCallsDepthFirstAndSkipsUndeclaredBlocks(t *testing.
 	}
 }
 
-func TestEngineTakesAPayloadAsGivenForATriggerThatDeclaresNoInputs(t *testing.T) {
-	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
-	def := loadDefinition(t, `
+const scheduledDefinition = `
 id: wf_scheduled
 name: Scheduled
 version: 1
@@ -3210,14 +3207,50 @@ triggers:
     with: { cron: "0 7 * * *" }
 steps:
   - { id: send, use: component.mail.send@1, with: { to: "{{triggers.nightly.at}}" } }
-`)
+`
 
-	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "07:00", "extra": 1}})
+func TestEngineRunsAScheduleWithAUTCDatetimeAndTakesExtraKeysAsGiven(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, scheduledDefinition)
+
+	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "2030-01-31T07:00:00Z", "extra": 1}})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if want := []string{"07:00"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
+	if want := []string{"2030-01-31T07:00:00Z"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
 		t.Fatalf("sent to %v, status %q; want %v and succeeded", sentTo(rec), result.Status, want)
+	}
+}
+
+func TestEngineRefusesAScheduleWhoseAtIsNotADatetime(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    []PayloadInput
+	}{
+		{"a time of day", map[string]any{"at": "07:00"}, []PayloadInput{{Path: "at", Want: "datetime", Got: expressions.TypeText}}},
+		{"a missing at", map[string]any{"extra": 1}, []PayloadInput{{Path: "at", Want: "datetime"}}},
+		{"a nil payload", nil, []PayloadInput{{Path: "at", Want: "datetime"}}},
+		{"a non-string at", map[string]any{"at": 7.0}, []PayloadInput{{Path: "at", Want: "datetime", Got: expressions.TypeNumber}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := newEngine(t, standardHandlers(rec))
+			def := loadDefinition(t, scheduledDefinition)
+
+			result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: tc.payload})
+			var payloadErr *PayloadError
+			if !errors.As(err, &payloadErr) || payloadErr.Trigger != "nightly" {
+				t.Fatalf("err = %v, want *PayloadError naming nightly", err)
+			}
+			if !reflect.DeepEqual(payloadErr.Inputs, tc.want) {
+				t.Fatalf("inputs = %+v, want %+v", payloadErr.Inputs, tc.want)
+			}
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+			}
+		})
 	}
 }
 
