@@ -1048,6 +1048,22 @@ func TestNewEngineRefusesTwoManifestsForOneUse(t *testing.T) {
 	}
 }
 
+func TestNewEngineRejectsANilLogger(t *testing.T) {
+	if _, err := NewEngine(NewRegistry(), nil, WithLogger(nil)); !errors.Is(err, ErrNilLogger) {
+		t.Fatalf("err = %v, want ErrNilLogger", err)
+	}
+}
+
+func TestNewEngineDefaultsToADiscardingLogger(t *testing.T) {
+	e, err := NewEngine(NewRegistry(), nil)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	if e.logger == nil {
+		t.Fatal("logger is nil, want a default")
+	}
+}
+
 func TestInvalidDefinitionErrorNamesTheFirstDiagnostic(t *testing.T) {
 	err := &InvalidDefinitionError{Diagnostics: []hatua.Diagnostic{{
 		Code: hatua.CodeFieldRequired, Message: "To is required.", StepID: "notify",

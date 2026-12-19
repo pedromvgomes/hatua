@@ -12,6 +12,8 @@ import (
 
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
+
+	"go.vipengele.org/commons/logging"
 )
 
 // EndVerb is the core verb that stops a run. It has no Handler: the engine
@@ -47,6 +49,8 @@ const DefaultSessionTTL = 30 * time.Second
 var (
 	// ErrNilRegistry reports an Engine constructed without a Registry.
 	ErrNilRegistry = errors.New("runner: registry is nil")
+	// ErrNilLogger reports a nil logger given through WithLogger.
+	ErrNilLogger = errors.New("runner: logger is nil")
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
@@ -261,6 +265,13 @@ func WithMaxRunBranches(n int) Option {
 	return func(e *Engine) { e.maxRunBranches = n }
 }
 
+// WithLogger sets the logger the engine writes its own diagnostics to;
+// logging.Discard() when not given. NewEngine refuses a nil logger with
+// ErrNilLogger.
+func WithLogger(logger *logging.Logger) Option {
+	return func(e *Engine) { e.logger = logger }
+}
+
 // WithStore makes every run persist its Run State and journal through store,
 // under an Execution Session it holds for the length of the run. Without it a
 // run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
@@ -339,6 +350,9 @@ type Engine struct {
 	sessionClock resourceClock
 	// resources is what every Handler reaches through Use, or nil.
 	resources *Resources
+	// logger is where the engine writes its own diagnostics, as WithLogger
+	// gave it; never nil once NewEngine returns.
+	logger *logging.Logger
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
@@ -347,7 +361,8 @@ type Engine struct {
 // through hatua.CoreManifests; a Host manifest under a core verb wins over
 // the SDK's, as it does in the SDK's validator.
 //
-// It returns ErrNilRegistry when reg is nil, an error wrapping
+// It returns ErrNilRegistry when reg is nil, ErrNilLogger when WithLogger is
+// given a nil logger, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
 // wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
@@ -369,6 +384,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 		maxRunBranches:        DefaultMaxRunBranches,
 		sessionTTL:            DefaultSessionTTL,
 		sessionClock:          systemClock{},
+		logger:                logging.Discard(),
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
 	// ones, as in the SDK's validator, so a Step's fields are typed by the
@@ -389,6 +405,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.clock == nil {
 		e.clock = time.Now
+	}
+	if e.logger == nil {
+		return nil, ErrNilLogger
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
