@@ -41,7 +41,7 @@ components:
 }
 
 func TestLoadManifestsRefusesAUseThatIsNotAVersionedVerb(t *testing.T) {
-	for _, use := range []string{"component.email.send", "crm.lookup@1", "block.x", "core.try@0"} {
+	for _, use := range []string{"component.email.send", "crm.lookup@1", "block.x", "core.try@0", "component.x@1000000000"} {
 		single := "kind: component\nuse: " + use + "\nname: N\nfields: []\noutputs: []\n"
 		if _, err := LoadManifests([]byte(single)); err == nil {
 			t.Errorf("single manifest with use %q was accepted", use)

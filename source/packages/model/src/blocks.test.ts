@@ -850,6 +850,7 @@ describe('parseUse', () => {
     ['core.try@1', { root: 'core', name: 'try', version: 1 }],
     ['core.for_each@12', { root: 'core', name: 'for_each', version: 12 }],
     ['component.email.send@3', { root: 'component', name: 'email.send', version: 3 }],
+    ['component.x@999999999', { root: 'component', name: 'x', version: 999999999 }],
     ['block.fetch_all', { root: 'block', name: 'fetch_all', version: 0 }],
   ])('reads %s', (use, expected) => {
     expect(parseUse(use)).toEqual(expected)
@@ -862,6 +863,7 @@ describe('parseUse', () => {
     'block.x@1',
     'core.try@0',
     'core.try@01',
+    'component.x@1000000000',
     'core.try@1x',
     'component.@1',
     'component.x@1@2',

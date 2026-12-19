@@ -287,7 +287,7 @@ $defs:
           Hatua's, `component.` is the Host's, `block.` names a Block in this document.
 
           The grammar is `core.<verb>@N` and `component.<dotted path>@N`, where N is a positive
-          integer with no leading zero and names the version of the contract the Step is written
+          integer of at most nine digits with no leading zero and names the version of the contract the Step is written
           against, and `block.<slug>` with no version: a Block is declared in this document, so
           there is nothing for it to be versioned against. Nothing
           sits at the root itself, so a Host may declare `component.block.render` and collide with

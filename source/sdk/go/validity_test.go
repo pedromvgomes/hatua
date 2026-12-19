@@ -466,6 +466,7 @@ func TestParseUseReadsOnlyTheGrammar(t *testing.T) {
 		"core.for_each@12":       {Root: "core", Name: "for_each", Version: 12},
 		"component.email.send@3": {Root: "component", Name: "email.send", Version: 3},
 		"component.a.b_c.d9@1":   {Root: "component", Name: "a.b_c.d9", Version: 1},
+		"component.x@999999999":  {Root: "component", Name: "x", Version: 999999999},
 		"block.archive":          {Root: "block", Name: "archive"},
 	}
 	for use, want := range valid {
@@ -476,7 +477,7 @@ func TestParseUseReadsOnlyTheGrammar(t *testing.T) {
 	}
 	for _, use := range []string{
 		"core.try", "component.email.send", "try@1", "email.send@1", "crm.lookup@1",
-		"block.x@1", "core.try@0", "core.try@01", "core.try@1x", "component.@1",
+		"block.x@1", "core.try@0", "core.try@01", "component.x@1000000000", "core.try@1x", "component.@1",
 		"component.x@1@2", "@1", "", "core.@1", "core.Try@1", "core.1a@1", "block.", "core.try@-1",
 	} {
 		if got, ok := ParseUse(use); ok {

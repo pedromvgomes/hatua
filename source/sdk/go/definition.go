@@ -603,11 +603,12 @@ type Use struct {
 	Version int
 }
 
-var versionedUse = regexp.MustCompile(`^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]*)$`)
+var versionedUse = regexp.MustCompile(`^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$`)
 
 // ParseUse reads a verb against the grammar and reports whether it matches.
 // Anything else — a bare verb, a versioned block, a leading-zero or zero
-// version, trailing text after the version — is not a use.
+// version, a version of more than nine digits, trailing text after the
+// version — is not a use.
 func ParseUse(use string) (Use, bool) {
 	if id, ok := BlockIDOf(use); ok {
 		if !identifierPattern.MatchString(id) {
@@ -619,10 +620,7 @@ func ParseUse(use string) (Use, bool) {
 	if m == nil {
 		return Use{}, false
 	}
-	version, err := strconv.Atoi(m[3])
-	if err != nil {
-		return Use{}, false
-	}
+	version, _ := strconv.Atoi(m[3]) // at most nine digits: fits every int
 	return Use{Root: m[1], Name: m[2], Version: version}, true
 }
 

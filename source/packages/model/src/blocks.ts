@@ -45,14 +45,14 @@ export interface Use {
 }
 
 const BLOCK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
-const VERSIONED_USE = /^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]*)$/
+const VERSIONED_USE = /^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$/
 
 /**
  * A verb read against the grammar, or null when it is not a use.
  *
- * `core.<verb>@N` and `component.<dotted path>@N` carry a positive version with
- * no leading zero; `block.<id>` carries none. A bare verb, a versioned Block, a
- * zero or zero-padded version and trailing text after the version are not uses.
+ * `core.<verb>@N` and `component.<dotted path>@N` carry a positive version of at
+ * most nine digits with no leading zero, which is exact in every language; `block.<id>` carries none. A bare verb, a versioned Block, a
+ * zero, zero-padded or ten-digit version and trailing text after the version are not uses.
  */
 export function parseUse(use: string): Use | null {
   const id = blockIdOf(use)
@@ -60,7 +60,6 @@ export function parseUse(use: string): Use | null {
   const match = VERSIONED_USE.exec(use)
   if (!match) return null
   const version = Number(match[3])
-  if (!Number.isSafeInteger(version)) return null
   return { root: match[1] as 'core' | 'component', name: match[2] as string, version }
 }
 

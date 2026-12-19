@@ -2,7 +2,7 @@ about: >-
   The grammar of a `use`, as both languages must report it.
 
   A verb is `core.<verb>@N`, `component.<dotted path>@N` or `block.<slug>`: N is
-  a positive integer with no leading zero, and a Block carries no version
+  a positive integer of at most nine digits with no leading zero, and a Block carries no version
   because it is declared in the document it is called from. Anything else is
   COMPONENT_MALFORMED, quoting what was written, and is never looked up in a
   catalogue or among the document's Blocks. A well-formed `block.` naming no
@@ -15,6 +15,11 @@ manifests:
   - kind: component
     use: component.email.send@1
     name: Send email
+    fields: []
+    outputs: []
+  - kind: component
+    use: component.x@999999999
+    name: Largest version
     fields: []
     outputs: []
 
@@ -39,6 +44,8 @@ scenarios:
         - { id: component_without_path, use: "component.@1" }
         - { id: two_versions, use: "component.x@1@2" }
         - { id: upper_case_verb, use: "component.Email.send@1" }
+        - { id: version_nine_digits, use: "component.x@999999999" }
+        - { id: version_ten_digits, use: "component.x@1000000000" }
         - { id: undeclared_block, use: block.y }
     expect:
       - { code: COMPONENT_MALFORMED, blocks: edit, triggerId: bare_trigger }
@@ -54,4 +61,5 @@ scenarios:
       - { code: COMPONENT_MALFORMED, blocks: edit, stepId: component_without_path }
       - { code: COMPONENT_MALFORMED, blocks: edit, stepId: two_versions }
       - { code: COMPONENT_MALFORMED, blocks: edit, stepId: upper_case_verb }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: version_ten_digits }
       - { code: BLOCK_UNKNOWN, blocks: publish, stepId: undeclared_block }

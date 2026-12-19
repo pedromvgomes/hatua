@@ -42,11 +42,11 @@ $defs:
       use:
         type: string
         minLength: 1
-        pattern: "^(core|component)\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*@[1-9][0-9]*$"
+        pattern: "^(core|component)\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)*@[1-9][0-9]{0,8}$"
         description: >-
           The YAML verb a step or trigger writes, with the version of the contract it names after
-          `@`: `core.try@1`, `component.email.send@1`. The version is a positive integer with no
-          leading zero. A Host's own verbs sit under `component.`, which
+          `@`: `core.try@1`, `component.email.send@1`. The version is a positive integer of at most nine
+          digits, with no leading zero. A Host's own verbs sit under `component.`, which
           is what leaves the Host's namespace below it entirely unconstrained: `component.email.send@1`,
           `component.block.render@2`. `core.` is Hatua's, and its manifests come from the SDKs rather than from
           a Host (ADR-0014). `block.` names a Block declared in a Workflow Definition. Neither is a
