@@ -1237,6 +1237,12 @@ func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
 			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: -1, Reason: "is below 0"},
 		},
 		{
+			"a repeat above the repeat ceiling that has not completed",
+			map[Path]LoopState{"again": {Next: DefaultRepeatCeiling + 1}},
+			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: DefaultRepeatCeiling + 1,
+				Reason: fmt.Sprintf("is above the repeat ceiling of %d", DefaultRepeatCeiling)},
+		},
+		{
 			"a for_each in a Block past the end of its list",
 			map[Path]LoopState{"call.walk/each": {Next: 2, Items: []any{"c"}}},
 			InvalidRunStateError{RunID: "run_1", Path: "call.walk/each", Field: "loops.next", Value: 2, Reason: "is past the end of the list of 1 stored"},

@@ -1105,7 +1105,7 @@ func (b *boardRun) selectBranches(scope *Scope, step hatua.Step) ([]int, error) 
 // hold a second time.
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	ceiling := b.engine.repeatCeiling
-	progress, _ := b.persist.loopAt(path)
+	progress, _ := b.persist.loopAt(path, ceiling)
 	b.record.restore(b.walk, progress.Record)
 	// Resume refuses a Next below 0 before the walk; the floor keeps any that
 	// reaches here from numbering a pass below 0.
@@ -1161,7 +1161,7 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 // record: a list calling an impure function may resolve to another the second
 // time.
 func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	progress, resumed := b.persist.loopAt(path)
+	progress, resumed := b.persist.loopAt(path, math.MaxInt)
 	list := progress.Items
 	if resumed {
 		b.record.input(b.walk, step, map[string]any{hatua.ForEachListField: list})

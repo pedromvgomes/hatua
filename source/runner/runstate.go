@@ -643,9 +643,10 @@ func (p *persister) forkAt(path Path) (ForkState, bool) {
 // loopAt is the progress of the loop at path, and whether it has any: a loop
 // that has progressed continues at its Next pass, and a `core.for_each`
 // iterates its Items rather than resolving its list. Its Record lists each of
-// the Next passes the loop completed as succeeded, holding none of its body's
-// accounts, which the Run State does not keep.
-func (p *persister) loopAt(path Path) (LoopState, bool) {
+// the Next passes the loop completed, at most most of them, as succeeded,
+// holding none of its body's accounts, which the Run State does not keep. The
+// bound keeps a stored Next that is never reached from allocating a pass each.
+func (p *persister) loopAt(path Path, most int) (LoopState, bool) {
 	if p == nil {
 		return LoopState{}, false
 	}
@@ -655,7 +656,7 @@ func (p *persister) loopAt(path Path) (LoopState, bool) {
 	if len(loop.Record) > 0 {
 		own := loop.Record[0]
 		own.Passes = nil
-		for i := range max(loop.Next, 0) {
+		for i := range min(max(loop.Next, 0), most) {
 			own.Passes = append(own.Passes, PassRecord{Index: i, Status: hatua.StepSucceeded})
 		}
 		loop.Record = []StepRecord{own}

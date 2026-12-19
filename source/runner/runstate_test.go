@@ -348,7 +348,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	if _, ok := p.forkAt("s"); ok {
 		t.Error("forkAt found progress")
 	}
-	if _, ok := p.loopAt("s"); ok {
+	if _, ok := p.loopAt("s", 1); ok {
 		t.Error("loopAt found progress")
 	}
 	if _, ok := p.tryAt("s"); ok {

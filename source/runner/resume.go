@@ -233,7 +233,7 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
-	if err := validLoops(def, runID, state.Loops); err != nil {
+	if err := validLoops(def, runID, e.repeatCeiling, state.Loops); err != nil {
 		return RunState{}, hatua.Definition{}, nil, err
 	}
 	handlers, err := e.check(def)
@@ -353,21 +353,28 @@ func setsVar(steps []hatua.Step) bool {
 }
 
 // validLoops refuses, with an *InvalidRunStateError, loop progress the walk
-// cannot continue from: a Next pass below 0, or a `core.for_each`'s past the
-// end of the list it stored. A `core.for_each` indexes its list by Next, so
-// without this a Store returning a negative one panics the walk, and every
-// later resume of the run panics alike. A `core.for_each` is told from a
+// cannot continue from: a Next pass below 0, a `core.for_each`'s past the end
+// of the list it stored, or a `core.repeat`'s above ceiling that has not
+// completed. A `core.for_each` indexes its list by Next, so without this a
+// Store returning a negative one panics the walk, and every later resume of
+// the run panics alike. A repeat is held to the ceiling only while it has
+// passes to run, so one that completed stays valid after the Host lowers the
+// ceiling; a Next equal to the ceiling is left for the walk to fail as a
+// RepeatCeilingError. A `core.for_each` is told from a
 // `core.repeat` by def, not by its stored Items: a list stored empty
 // round-trips through encoding/json as none at all. Paths are checked in
 // order, so the same Run State is always refused with the same error.
-func validLoops(def hatua.Definition, runID string, loops map[Path]LoopState) error {
+func validLoops(def hatua.Definition, runID string, ceiling int, loops map[Path]LoopState) error {
 	if len(loops) == 0 {
 		return nil
 	}
-	forEach := map[string]bool{}
+	forEach, repeat := map[string]bool{}, map[string]bool{}
 	hatua.WalkDocument(def, func(ref hatua.StepRef, step hatua.Step) {
 		if step.Use == hatua.ForEachVerb {
 			forEach[hatua.StepKey(ref.Board, ref.ID)] = true
+		}
+		if step.Use == hatua.RepeatVerb {
+			repeat[hatua.StepKey(ref.Board, ref.ID)] = true
 		}
 	})
 	for _, path := range slices.Sorted(maps.Keys(loops)) {
@@ -379,6 +386,9 @@ func validLoops(def hatua.Definition, runID string, loops map[Path]LoopState) er
 			return invalid
 		case forEach[path.key()] && loop.Next > len(loop.Items):
 			invalid.Reason = fmt.Sprintf("is past the end of the list of %d stored", len(loop.Items))
+			return invalid
+		case repeat[path.key()] && !loop.Done && loop.Next > ceiling:
+			invalid.Reason = fmt.Sprintf("is above the repeat ceiling of %d", ceiling)
 			return invalid
 		}
 	}
