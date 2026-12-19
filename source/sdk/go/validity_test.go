@@ -580,17 +580,60 @@ func TestUnknownComponentNamesTheHighestDeclaredVersionsDisplayName(t *testing.T
 	manifests := []Manifest{
 		{Kind: KindComponent, Use: "component.email.send@2", Name: "Send email"},
 		{Kind: KindComponent, Use: "component.email.send@3", Name: "Send email v3"},
-		{Kind: KindComponent, Use: "component.email.send@4"},
 	}
 	doc := Definition{
 		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
-		Triggers: []Trigger{{ID: "t", Use: "component.email.send@9"}},
-		Steps:    []Step{{ID: "s", Use: "component.email.send@1"}},
+		Steps: []Step{{ID: "s", Use: "component.email.send@1"}, {ID: "t", Use: "component.email.send@9"}},
 	}
 	want := "This version of Send email v3 is not available."
 	found := UnknownComponents(doc, indexByUse(manifests))
 	if len(found) != 2 || found[0].Message != want || found[1].Message != want {
 		t.Fatalf("expected two diagnostics reading %q, got %+v", want, found)
+	}
+}
+
+func TestUnknownComponentFallsBackToTheVerbWhenNoVersionIsDeclared(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Steps: []Step{{ID: "s", Use: "component.email.send@1"}},
+	}
+	manifests := []Manifest{{Kind: KindComponent, Use: "component.email.fetch@1", Name: "Fetch"}}
+	found := UnknownComponents(doc, indexByUse(manifests))
+	want := "This version of component.email.send is not available."
+	if len(found) != 1 || found[0].Message != want {
+		t.Fatalf("expected one diagnostic reading %q, got %+v", want, found)
+	}
+}
+
+func TestUnknownComponentFallsBackToTheVerbWhenTheHighestVersionHasNoName(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Steps: []Step{{ID: "s", Use: "component.email.send@1"}},
+	}
+	manifests := []Manifest{
+		{Kind: KindComponent, Use: "component.email.send@2", Name: "Send email"},
+		{Kind: KindComponent, Use: "component.email.send@3"},
+	}
+	found := UnknownComponents(doc, indexByUse(manifests))
+	want := "This version of component.email.send is not available."
+	if len(found) != 1 || found[0].Message != want {
+		t.Fatalf("expected one diagnostic reading %q, got %+v", want, found)
+	}
+}
+
+func TestVersionsOfListsTheSameVerbOfOneKindHighestFirst(t *testing.T) {
+	manifests := indexByUse([]Manifest{
+		{Kind: KindComponent, Use: "component.x@2", Name: "two"},
+		{Kind: KindComponent, Use: "component.x@10", Name: "ten"},
+		{Kind: KindTrigger, Use: "component.x@3", Name: "trigger"},
+		{Kind: KindComponent, Use: "component.y@4", Name: "other"},
+	})
+	got := VersionsOf(manifests, "component.x@1", KindComponent)
+	if len(got) != 2 || got[0].Name != "ten" || got[1].Name != "two" {
+		t.Fatalf("got %+v", got)
+	}
+	if len(VersionsOf(manifests, "block.x", KindComponent)) != 0 {
+		t.Fatal("a block has no versions")
 	}
 }
 

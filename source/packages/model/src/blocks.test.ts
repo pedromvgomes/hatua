@@ -11,6 +11,7 @@ import {
   parseUse,
   returnSlots,
   troubledBlocks,
+  versionsOf,
 } from './blocks'
 import { indexManifests } from './connections'
 import type { Diagnostic } from './diagnostic'
@@ -911,5 +912,21 @@ describe('latestVersions', () => {
       { use: 'component.email.send@2', from: 'second' },
     ]
     expect(latestVersions(entries)).toEqual([{ use: 'component.email.send@2', from: 'first' }])
+  })
+})
+
+describe('versionsOf', () => {
+  it('lists the manifests of one kind that share the verb, highest version first', () => {
+    const index = indexManifests([
+      { kind: 'component', use: 'component.x@2', name: 'two', fields: [], outputs: [] },
+      { kind: 'component', use: 'component.x@10', name: 'ten', fields: [], outputs: [] },
+      { kind: 'trigger', use: 'component.x@3', name: 'trigger', fields: [], outputs: [] },
+      { kind: 'component', use: 'component.y@4', name: 'other', fields: [], outputs: [] },
+    ])
+    expect(versionsOf(index, 'component.x@1', 'component').map((m) => m.name)).toEqual([
+      'ten',
+      'two',
+    ])
+    expect(versionsOf(index, 'block.x', 'component')).toEqual([])
   })
 })

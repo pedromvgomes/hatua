@@ -1,0 +1,31 @@
+about: >-
+  Several versions of one Component are declared side by side, and a Step at a
+  version nobody declares is COMPONENT_UNKNOWN, as both languages must report
+  it. The problem names the Component by the highest declared version's name, but
+  the code is the same whichever versions exist.
+
+manifests:
+  - kind: component
+    use: component.x@1
+    name: X
+    fields: []
+    outputs: []
+  - kind: component
+    use: component.x@2
+    name: X two
+    fields: []
+    outputs: []
+
+scenarios:
+  - name: a Step at a version no manifest declares is unknown beside the versions that are
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers: [{ id: by_hand, use: core.manual@1 }]
+      steps:
+        - { id: held, use: component.x@2 }
+        - { id: missing, use: component.x@3 }
+    expect:
+      - { code: COMPONENT_UNKNOWN, blocks: edit, stepId: missing }

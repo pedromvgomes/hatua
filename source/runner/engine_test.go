@@ -4037,3 +4037,130 @@ func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
 		t.Fatalf("call resolved_input = %#v, want the token masked", call.ResolvedInput)
 	}
 }
+
+const versionedManifests = `
+components:
+  - { kind: component, use: component.x@1, name: X one, fields: [], outputs: [] }
+  - { kind: component, use: component.x@2, name: X two, fields: [], outputs: [] }
+`
+
+// versionRefusal is a Definition naming a version the Engine cannot run, and
+// what refusing it must look like.
+type versionRefusal struct {
+	name string
+	// manifests is the Host's own manifests, and registered the verbs it
+	// registers Handlers for.
+	manifests  string
+	registered []string
+	steps      string
+	trigger    string
+	check      func(t *testing.T, err error)
+}
+
+func wantDiagnostic(code hatua.DefinitionCode) func(*testing.T, error) {
+	return func(t *testing.T, err error) {
+		t.Helper()
+		var invalid *InvalidDefinitionError
+		if !errors.As(err, &invalid) {
+			t.Fatalf("err = %v, want *InvalidDefinitionError", err)
+		}
+		if !slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool { return d.Code == code }) {
+			t.Fatalf("diagnostics = %+v, want %s", invalid.Diagnostics, code)
+		}
+	}
+}
+
+var versionRefusals = []versionRefusal{
+	{
+		name:       "a version of a Component with no Handler",
+		manifests:  versionedManifests,
+		registered: []string{"component.x@2"},
+		steps:      "- { id: one, use: component.x@1 }",
+		check: func(t *testing.T, err error) {
+			var missing *MissingHandlersError
+			if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"component.x@1"}) {
+				t.Fatalf("err = %v, want *MissingHandlersError naming component.x@1", err)
+			}
+		},
+	},
+	{
+		name:       "a version of a Component the Host does not declare",
+		manifests:  "components:\n  - { kind: component, use: component.x@2, name: X two, fields: [], outputs: [] }",
+		registered: []string{"component.x@2"},
+		steps:      "- { id: one, use: component.x@1 }",
+		check:      wantDiagnostic(hatua.CodeComponentUnknown),
+	},
+	{
+		name:  "a version of core.try the runner does not implement",
+		steps: "- { id: guard, use: core.try@2, steps: [{ id: inner, use: core.end@1 }], handler: [{ id: h, use: core.end@1 }] }",
+		check: wantDiagnostic(hatua.CodeComponentUnknown),
+	},
+	{
+		name:      "a Host-declared core verb at a version the runner does not implement is refused as unknown",
+		manifests: "components:\n  - { kind: component, use: core.try@2, name: Try two, fields: [], outputs: [] }",
+		steps:     "- { id: guard, use: core.try@2 }",
+		check:     wantDiagnostic(hatua.CodeComponentUnknown),
+	},
+	{
+		name:    "a Trigger version the runner does not implement",
+		trigger: "core.manual@2",
+		check:   wantDiagnostic(hatua.CodeComponentUnknown),
+	},
+}
+
+// versionEngine is an Engine for the Host r describes, and the Definition r
+// names.
+func (r versionRefusal) versionEngine(t *testing.T, rec *recorder, opts ...Option) (*Engine, hatua.Definition) {
+	t.Helper()
+	manifests := loadEngineManifests(t)
+	if r.manifests != "" {
+		extra, err := hatua.LoadManifests([]byte(r.manifests))
+		if err != nil {
+			t.Fatalf("LoadManifests: %v", err)
+		}
+		manifests = append(manifests, extra...)
+	}
+	reg := NewRegistry()
+	for _, verb := range r.registered {
+		if err := reg.Register(verb, rec.handler(verb, func(context.Context, map[string]any) (map[string]any, error) {
+			return map[string]any{}, nil
+		})); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	engine, err := NewEngine(reg, manifests, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	trigger, steps := r.trigger, r.steps
+	if trigger == "" {
+		trigger = "core.manual@1"
+	}
+	if steps == "" {
+		steps = "- { id: done, use: core.end@1 }"
+	}
+	return engine, loadDefinition(t, fmt.Sprintf(`
+id: wf_versions
+name: Versions
+version: 1
+status: published
+triggers:
+  - { id: start, use: %s }
+steps:
+  %s
+`, trigger, steps))
+}
+
+func TestEngineRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
+	for _, r := range versionRefusals {
+		t.Run(r.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine, def := r.versionEngine(t, rec)
+			result, err := engine.Run(context.Background(), def, startInput())
+			r.check(t, err)
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, handlers = %v; want the zero Result and none called", result, rec.verbs())
+			}
+		})
+	}
+}

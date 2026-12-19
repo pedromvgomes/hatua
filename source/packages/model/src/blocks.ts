@@ -1,5 +1,5 @@
 import type { Slot } from '@hatua/expressions'
-import type { Block, Declaration, Step, WorkflowDefinition } from '@hatua/schema'
+import type { Block, Declaration, Manifest, Step, WorkflowDefinition } from '@hatua/schema'
 import type { Diagnostic } from './diagnostic'
 import { own, regionsOf, type StepRef, walkDocument } from './tree'
 
@@ -68,6 +68,29 @@ export function parseUse(use: string): Use | null {
 export const displayVerb = (use: string): string => {
   const at = use.lastIndexOf('@')
   return at >= 0 ? use.slice(0, at) : use
+}
+
+/**
+ * The manifests of `kind` that declare the same root and verb as `use`, whatever
+ * their version, highest version first. A `use` outside the grammar, or a Block,
+ * has none.
+ */
+export function versionsOf(
+  manifests: ReadonlyMap<string, Manifest>,
+  use: string,
+  kind: Manifest['kind'],
+): Manifest[] {
+  const wanted = parseUse(use)
+  if (!wanted || wanted.root === 'block') return []
+  const found: { manifest: Manifest; version: number }[] = []
+  for (const [declared, manifest] of manifests) {
+    const parsed = parseUse(declared)
+    if (manifest.kind !== kind || !parsed) continue
+    if (parsed.root === wanted.root && parsed.name === wanted.name) {
+      found.push({ manifest, version: parsed.version })
+    }
+  }
+  return found.sort((a, b) => b.version - a.version).map((entry) => entry.manifest)
 }
 
 /**
