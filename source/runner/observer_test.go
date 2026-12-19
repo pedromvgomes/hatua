@@ -162,9 +162,9 @@ type eventLog struct {
 	runEnds     []RunEnd
 	attempts    []AttemptInfo
 	checkpoints []CheckpointInfo
-	// attemptStarted, when set, is called from AttemptStarted before it
-	// returns.
-	attemptStarted func(AttemptInfo)
+	// attemptStarted, when set, is called from AttemptStarted, with the
+	// context it was given, before it returns.
+	attemptStarted func(context.Context, AttemptInfo)
 	// stepFinished, when set, is called from StepFinished.
 	stepFinished func(StepEnd)
 	// runCtx, when set, is the context RunStarted returns, given its own.
@@ -238,7 +238,7 @@ func (l *eventLog) AttemptStarted(ctx context.Context, info AttemptInfo) context
 	l.mu.Unlock()
 	l.add(fmt.Sprintf("attempt+ %s %d", info.Path, info.Attempt))
 	if l.attemptStarted != nil {
-		l.attemptStarted(info)
+		l.attemptStarted(ctx, info)
 	}
 	return context.WithValue(ctx, spanKey{}, fmt.Sprintf("attempt %s %d", info.Path, info.Attempt))
 }
@@ -476,6 +476,74 @@ func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing
 	}
 }
 
+func TestARunCancelledDuringAttemptStartedCallsNoHandler(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var called atomic.Bool
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		called.Store(true)
+		return map[string]any{"customer": "c"}, nil
+	}
+	store, _ := newTestStore()
+	log := &eventLog{attemptStarted: func(context.Context, AttemptInfo) { cancel() }}
+	engine, _ := observedEngine(t, handlers, store, log)
+
+	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
+	}
+	if called.Load() {
+		t.Error("the Handler ran after AttemptStarted saw the run cancelled")
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ lookup",
+		"attempt+ lookup 1", "attempt- lookup 1 cancelled",
+		"step- lookup failed cancelled",
+		"run- failed cancelled",
+	})
+	if got, held := loadStored(t, store, "run_1").Attempts["lookup"]; held {
+		t.Errorf("stored attempts = %d, want none: no Handler ran", got)
+	}
+}
+
+func TestASessionLostDuringAttemptStartedCallsNoHandler(t *testing.T) {
+	store, storeClock := newSpyStore()
+	var called atomic.Bool
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		called.Store(true)
+		return map[string]any{"customer": "c"}, nil
+	}
+	var clock *tickerClock
+	log := &eventLog{attemptStarted: func(ctx context.Context, _ AttemptInfo) {
+		storeClock.Advance(testTTL + 1)
+		clock.ticker(t).tick()
+		if err := await(ctx.Done(), "the run's context to be cancelled"); err != nil {
+			t.Error(err)
+		}
+	}}
+	engine, c := observedEngine(t, handlers, store, log)
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	if called.Load() {
+		t.Error("the Handler ran after its Session was lost during AttemptStarted")
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ guard",
+		"step+ guard.slow",
+		"attempt+ guard.slow 1", "attempt- guard.slow 1 session_lost",
+		"step- guard.slow failed session_lost",
+		"step- guard failed session_lost",
+		"run- failed session_lost",
+	})
+}
+
 func TestAHandlerPanicFinishesEverythingItStarted(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
 	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
@@ -498,7 +566,7 @@ func TestABlockedObserverOnOneBranchLeavesItsSiblingRunning(t *testing.T) {
 	bDone := make(chan struct{})
 	var once sync.Once
 	log := &eventLog{
-		attemptStarted: func(info AttemptInfo) {
+		attemptStarted: func(_ context.Context, info AttemptInfo) {
 			if info.StepID == "a" {
 				if err := await(bDone, "branch b's Step to finish"); err != nil {
 					panic(err)

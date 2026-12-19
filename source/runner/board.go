@@ -627,9 +627,12 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 // attempt is invoke, telling the Engine's Observers that the attempt started
 // and that it ended, a panic unwinding out of the Handler included. It is
 // called only once the attempt has begun, so an attempt the run abandons
-// before its Handler is called tells them nothing. retried is the failure of
-// the attempt before it in this walk, nil for the first, after which the
-// Policy waited delay.
+// before AttemptStarted tells them nothing. AttemptStarted is synchronous, so
+// the run can be cancelled or its Session lost while it runs: the Handler is
+// then never called, and the attempt is told as finished with that
+// cancellation and is not counted. retried is the failure of the attempt
+// before it in this walk, nil for the first, after which the Policy waited
+// delay.
 func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration, retried error, delay time.Duration) (out map[string]any, err error) {
 	if !b.engine.observed() {
 		return b.invoke(ctx, step, path, attempt, fields, timeout)
@@ -649,6 +652,14 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 		}
 		b.engine.attemptFinished(ctx, end)
 	}()
+	// Without this check a Handler would run, and act outside the run, after
+	// the caller cancelled it or its Session was lost during AttemptStarted.
+	if ctx.Err() != nil {
+		b.persist.abandonAttempt(path)
+		returned = true
+		at := fmt.Sprintf("while step %q began an attempt", step.ID)
+		return nil, interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+	}
 	out, err = b.invoke(ctx, step, path, attempt, fields, timeout)
 	returned = true
 	return out, err
