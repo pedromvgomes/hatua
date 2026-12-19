@@ -378,7 +378,11 @@ func reportedCause(ctx context.Context) error {
 	cause := context.Cause(ctx)
 	var loss *runLoss
 	if errors.As(cause, &loss) {
-		return &SessionLostError{RunID: loss.lost.RunID}
+		runID := loss.lost.RunID
+		if loss.owner != nil {
+			runID = loss.owner.runID
+		}
+		return &SessionLostError{RunID: runID}
 	}
 	var sibling *siblingFailed
 	if errors.As(cause, &sibling) {

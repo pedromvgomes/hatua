@@ -1341,6 +1341,14 @@ func TestObserversOfAnAttemptSeeNoneOfTheStoresErrorTextInTheCauseOfALostSession
 		t.Errorf("Handler's cause = %v, want the Session's own error", handlerCause)
 	}
 	obs.requireCauses(t, ErrSessionLost, storeErrorDetail, "AttemptFinished", "StepFinished", "RunFinished")
+	for event, causes := range obs.causes {
+		for _, cause := range causes {
+			var lost *SessionLostError
+			if errors.As(cause, &lost) && lost.RunID == "" {
+				t.Errorf("%s cause is a lost Session with no RunID", event)
+			}
+		}
+	}
 }
 
 func TestObserversSeeNoneOfTheCallersCauseTextWhenTheRunIsCancelled(t *testing.T) {
