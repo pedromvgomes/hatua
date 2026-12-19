@@ -164,8 +164,19 @@ type With map[string]any
 // `until: 2030-01-31T09:00:00Z` is a time.Time here and a string there, and a
 // field judged by its text is judged two ways. A date-only `2030-01-31` keeps
 // its text too, so it is refused as the builder refuses it.
+//
+// The retagged nodes are restored once the With has decoded. An alias reaches
+// its anchor's node in the document tree the outer decoder is still walking, so
+// a tag left in place makes a later alias to the same anchor, in a Variable's
+// Value say, decode as text or as a time.Time by which key comes first.
 func (w *With) UnmarshalYAML(node *yaml.Node) error {
-	timestampsAsText(node, map[*yaml.Node]bool{})
+	retagged := map[*yaml.Node]string{}
+	timestampsAsText(node, map[*yaml.Node]bool{}, retagged)
+	defer func() {
+		for n, tag := range retagged {
+			n.Tag = tag
+		}
+	}()
 	var values map[string]any
 	if err := node.Decode(&values); err != nil {
 		return err
@@ -175,19 +186,21 @@ func (w *With) UnmarshalYAML(node *yaml.Node) error {
 }
 
 // timestampsAsText retags each untagged plain scalar resolved to !!timestamp
-// as !!str. An alias is followed because it decodes to its anchor's value, and
-// seen stops a walk that would otherwise revisit a shared anchor once per alias.
-func timestampsAsText(node *yaml.Node, seen map[*yaml.Node]bool) {
+// as !!str, recording each node's original Tag in retagged. An alias is
+// followed because it decodes to its anchor's value, and seen stops a walk that
+// would otherwise revisit a shared anchor once per alias.
+func timestampsAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
 	node = deref(node)
 	if node == nil || seen[node] {
 		return
 	}
 	seen[node] = true
 	if node.Kind == yaml.ScalarNode && node.Style&yaml.TaggedStyle == 0 && node.ShortTag() == "!!timestamp" {
+		retagged[node] = node.Tag
 		node.Tag = "!!str"
 	}
 	for _, child := range node.Content {
-		timestampsAsText(child, seen)
+		timestampsAsText(child, seen, retagged)
 	}
 }
 

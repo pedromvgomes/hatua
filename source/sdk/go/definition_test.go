@@ -86,3 +86,45 @@ steps:
 		t.Fatalf("expected an absent backoff to stay absent, got\n%s", written)
 	}
 }
+
+// A timestamp a Step's `with` reads as text stays a timestamp for every other
+// alias to the same anchor, whichever top-level key yaml.v3 decodes first.
+func TestAnAnchoredTimestampDecodesTheSameWhicheverKeyComesFirst(t *testing.T) {
+	const head = `
+id: wf
+name: W
+version: 1
+status: draft
+blocks:
+  - id: holder
+    vars:
+      - { key: at, t: datetime, value: &moment 2030-01-31T09:00:00Z }
+    steps:
+      - { id: noop, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+`
+	const vars = `
+vars:
+  - { key: at, t: datetime, value: *moment }
+`
+	const steps = `
+steps:
+  - { id: pause, use: core.wait, with: { until: *moment } }
+`
+	var values []any
+	for name, source := range map[string]string{
+		"steps before vars": head + steps + vars,
+		"vars before steps": head + vars + steps,
+	} {
+		doc, err := LoadDefinition([]byte(source))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if until, ok := doc.Steps[0].With["until"].(string); !ok || until != "2030-01-31T09:00:00Z" {
+			t.Fatalf("%s: expected the wait's until as its text, got %#v", name, doc.Steps[0].With["until"])
+		}
+		values = append(values, doc.Vars[0].Value)
+	}
+	if !reflect.DeepEqual(values[0], values[1]) {
+		t.Fatalf("expected the variable's value to be the same in both orders, got %#v and %#v", values[0], values[1])
+	}
+}
