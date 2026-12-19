@@ -474,6 +474,12 @@ describe('the shape of each run', () => {
       expect(statuses(byShape.succeeded)).toEqual(['succeeded'])
     })
 
+    it('reads a document under a %YAML 1.1 directive with the core schema', async () => {
+      const yaml = `%YAML 1.1\n---\n${yamlOf(['  - id: a', '    use: core.end']).replace('"Ends"', 'On')}`
+      const byShape = await runsOfYaml(yaml)
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded'])
+    })
+
     it('refuses to list runs for a document whose Steps cannot be walked', async () => {
       const yaml = yamlOf(['  - id: f', '    use: core.fork', '    branches: nope'])
       const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
@@ -561,6 +567,25 @@ describe('the shape of each run', () => {
         'succeeded',
         'succeeded',
       ])
+    })
+
+    it('gives a succeeded for_each over a body that always fails no passes', async () => {
+      const yaml = [
+        'id: wf_morning',
+        'name: "Empty"',
+        'version: 1',
+        'status: draft',
+        'steps:',
+        '  - id: l',
+        `    use: ${LOOP}`,
+        '    steps:',
+        '      - id: x',
+        '        use: core.fail',
+      ].join('\n')
+      const byShape = await runsOfYaml(yaml)
+      const loop = passes(byShape.succeeded, 'l')
+      expect(loop?.status).toBe('succeeded')
+      expect(loop?.iterations).toEqual([])
     })
 
     it('leaves a loop after the failing Step skipped', async () => {

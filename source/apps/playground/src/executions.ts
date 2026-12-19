@@ -164,9 +164,13 @@ function recordFor(
     // Only the outermost loop gets three passes; a nested one gets one, so the
     // records grow linearly with nesting depth rather than as 3^depth. A body
     // that always ends the run is passed through once: a second pass never starts.
-    const bodyEnds = alwaysEnds(step.steps ?? [], RUN_TERMINATORS)
-    const passes = bodyEnds ? 1 : depth === 0 ? 3 : 1
+    // A `core.for_each` that succeeded with a body that always fails ran over an
+    // empty list, because a pass would have failed the run; it has no passes.
     const children = step.steps ?? []
+    const bodyEnds = alwaysEnds(children, RUN_TERMINATORS)
+    const emptyList =
+      status === 'succeeded' && step.use === 'core.for_each' && alwaysEnds(children, FAILS_RUN)
+    const passes = emptyList ? 0 : bodyEnds ? 1 : depth === 0 ? 3 : 1
     const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
     const reachable = end < 0 ? children.length : end + 1
     record.iterations = Array.from({ length: passes }, (_, index) => {
@@ -222,7 +226,12 @@ const waitingIndex = (definition: WorkflowDefinition): number =>
 /** The verbs that end a run as failed rather than succeeded. */
 const FAILS_RUN = new Set(['core.fail', 'core.stop'])
 
-/** Whether the run's reachable end is an uncaught `core.fail` or `core.stop`. */
+/**
+ * Whether the run's reachable end is an uncaught `core.fail` or `core.stop`. The
+ * check reads a fork's unconditional branches without their order, so a sequential
+ * fork whose earlier branch ends the run successfully still counts a later branch
+ * that fails, and the fixture then offers no succeeded run for that workflow.
+ */
 const failsRun = (definition: WorkflowDefinition): boolean => {
   const last = reachableSteps(definition).at(-1)
   return last !== undefined && alwaysEnds([last], FAILS_RUN)
@@ -242,7 +251,7 @@ const plansFor = (definition: WorkflowDefinition): Plan[] =>
 /** Reads a stored document as a definition; a document that is not one cannot be walked. */
 const definitionOf = (yaml: string): WorkflowDefinition => {
   try {
-    return workflowDefinition.parse(parse(yaml))
+    return workflowDefinition.parse(parse(yaml, { schema: 'core' }))
   } catch {
     throw new Error('This workflow cannot be read right now, so its runs cannot be shown.')
   }
