@@ -1547,3 +1547,86 @@ func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResou
 		t.Errorf("inner Handler saw %q, want the inherited scopes: %q", handlerSees, want)
 	}
 }
+
+// privateTyped is an error whose ErrorType is a string of its owner's own.
+type privateTyped struct{ typ string }
+
+func (e privateTyped) Error() string     { return "private" }
+func (e privateTyped) ErrorType() string { return e.typ }
+
+// failureObserver keeps every Failure the events carry.
+type failureObserver struct {
+	NopObserver
+	mu       sync.Mutex
+	failures []*Failure
+}
+
+func (o *failureObserver) keep(f *Failure) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.failures = append(o.failures, f)
+}
+
+func (o *failureObserver) AttemptFinished(_ context.Context, end AttemptEnd) { o.keep(end.Failure) }
+func (o *failureObserver) StepFinished(_ context.Context, end StepEnd)       { o.keep(end.Failure) }
+func (o *failureObserver) RunFinished(_ context.Context, end RunEnd)         { o.keep(end.Failure) }
+
+// requireErrorType fails unless every Failure the observer was told is of
+// ErrorTypeError and no log record carries secret.
+func requireErrorType(t *testing.T, obs *failureObserver, rec *logtest.Recorder, secret string) {
+	t.Helper()
+	if len(obs.failures) == 0 {
+		t.Fatal("no event carried a Failure")
+	}
+	for _, f := range obs.failures {
+		if f != nil && f.ErrorType != ErrorTypeError {
+			t.Errorf("event failure %+v, want ErrorType %q", f, ErrorTypeError)
+		}
+	}
+	for _, r := range rec.Records() {
+		for key, value := range r.Attrs {
+			if strings.Contains(fmt.Sprint(value), secret) {
+				t.Errorf("log record %q carries %q in %s", r.Message, secret, key)
+			}
+		}
+	}
+}
+
+func TestACancelCauseThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.T) {
+	const secret = "tenant-42-private-type"
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(hctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel(privateTyped{secret})
+		<-hctx.Done()
+		return nil, hctx.Err()
+	}
+	rec := logtest.New()
+	obs := &failureObserver{}
+	engine, _ := storeEngine(t, handlers, nil, WithObserver(obs), WithLogger(logging.Wrap(rec, logging.HandlerOptions{})))
+
+	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	requireErrorType(t, obs, rec, secret)
+}
+
+func TestAStoreErrorThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.T) {
+	const secret = "backend-private-type"
+	store, _ := newSpyStore()
+	store.refuse = func(n int) error {
+		if n == 3 {
+			return privateTyped{secret}
+		}
+		return nil
+	}
+	rec := logtest.New()
+	obs := &failureObserver{}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(obs), WithLogger(logging.Wrap(rec, logging.HandlerOptions{})))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	requireErrorType(t, obs, rec, secret)
+}
