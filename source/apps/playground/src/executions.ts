@@ -1,3 +1,4 @@
+import { RUN_TERMINATORS } from '@hatua/model'
 import type { Cursor, ExecutionSource, ExecutionSummary, WorkflowStore } from '@hatua/react'
 import type { Step, WorkflowDefinition, WorkflowExecution } from '@hatua/schema'
 import { parse } from 'yaml'
@@ -97,6 +98,7 @@ function recordFor(
   shape: Shape,
   failingId: string | null,
   reached: boolean,
+  depth = 0,
 ): WorkflowExecution['steps'][number] {
   const failed = reached && step.id === failingId
   const status = !reached
@@ -149,26 +151,36 @@ function recordFor(
     }
   }
 
-  if (isLoop(step)) {
+  if (isLoop(step) && status !== 'skipped') {
     /*
      * A loop's children get one record per pass, which is the whole reason
      * `iterations` exists: a flat `stepId -> status` list cannot say "succeeded
      * three times and failed once". Three passes, with the last one carrying the
      * failure on a failed run, so the card shows the count beside the worst.
+     * Each pass is driven by the loop's own status: a loop that succeeded in a
+     * failed run has no failed pass.
      */
-    const passes = 3
+    // Only the outermost loop gets three passes; a nested one gets one, so the
+    // records grow linearly with nesting depth rather than as 3^depth.
+    const passes = depth === 0 ? 3 : 1
     record.iterations = Array.from({ length: passes }, (_, index) => {
       const lastPass = index === passes - 1
-      const passFailed = shape === 'failed' && lastPass
+      const passFailed = status === 'failed' && lastPass
       // Only the last pass is the active one: a pass before it has finished, so
       // its children are `succeeded` whatever the run is doing now.
-      const passShape: Shape = lastPass ? shape : 'succeeded'
+      const passShape = (lastPass ? status : 'succeeded') as Shape
       return {
         index,
         status: passFailed ? 'failed' : passShape,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
         steps: (step.steps ?? []).map((child) =>
-          recordFor(child, passFailed ? 'failed' : passShape, passFailed ? child.id : null, true),
+          recordFor(
+            child,
+            passFailed ? 'failed' : passShape,
+            passFailed ? child.id : null,
+            true,
+            depth + 1,
+          ),
         ),
       }
     })
@@ -180,9 +192,17 @@ function recordFor(
 /** The Steps on the root Board, flat — the level an execution reports at. */
 const rootSteps = (definition: WorkflowDefinition): Step[] => definition.steps ?? []
 
-/** The root Step a parked run waits at, or -1 when the workflow has none. */
-const waitingIndex = (definition: WorkflowDefinition): number =>
-  rootSteps(definition).findIndex(isWaiting)
+/**
+ * The root Step a parked run waits at, or -1 when the workflow has none before
+ * the run ends. A fork whose every branch ends is not handled: only a root
+ * terminator is seen.
+ */
+const waitingIndex = (definition: WorkflowDefinition): number => {
+  const steps = rootSteps(definition)
+  const end = steps.findIndex((step) => RUN_TERMINATORS.has(step.use))
+  const reachable = end < 0 ? steps : steps.slice(0, end)
+  return reachable.findIndex(isWaiting)
+}
 
 /** The runs this workflow can show: a parked run needs a Step to be parked at. */
 const plansFor = (definition: WorkflowDefinition): Plan[] =>
@@ -284,15 +304,26 @@ export function createLocalExecutionSource(
       await wait()
       const version = await versionToDrawAgainst(workflowId)
       const plans = plansFor(parse(await workflows.loadVersion(workflowId, version)))
+      /*
+       * A cursor carries the version its list was drawn against. The plans depend
+       * on the definition, so an index from another version can skip rows; it is
+       * refused before `lastVersion` moves, so rows already on screen keep
+       * resolving against the version they were listed from.
+       */
+      const [cursorVersion, cursorFrom] = cursor ? cursor.split(':') : [String(version), '0']
+      const from = Number(cursorFrom)
+      if (
+        Number(cursorVersion) !== version ||
+        !Number.isInteger(from) ||
+        from < 0 ||
+        from >= plans.length
+      ) {
+        throw new Error('That page of runs is no longer there. Try again.')
+      }
       // Held so the row and the record cannot disagree about which version a run
       // ran against — the reader would see a map of one and a caption of the
       // other.
       lastVersion.set(workflowId, version)
-
-      const from = cursor ? Number(cursor) : 0
-      if (!Number.isInteger(from) || from < 0 || from >= plans.length) {
-        throw new Error('That page of runs is no longer there. Try again.')
-      }
       const slice = plans.slice(from, from + PER_PAGE)
       const next = from + PER_PAGE
 
@@ -303,7 +334,7 @@ export function createLocalExecutionSource(
           startedAt: startedAt(plan),
           ...(plan.durationMs === undefined ? {} : { durationMs: plan.durationMs }),
         })),
-        ...(next < plans.length ? { next: String(next) } : {}),
+        ...(next < plans.length ? { next: `${version}:${next}` } : {}),
         total: plans.length,
       }
     },
