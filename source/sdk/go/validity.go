@@ -395,7 +395,8 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	})
 
 	for _, trigger := range doc.Triggers {
-		if _, ok := ParseUse(trigger.Use); !ok {
+		use, ok := ParseUse(trigger.Use)
+		if !ok {
 			out = append(out, raise(
 				CodeComponentMalformed,
 				Diagnostic{TriggerID: trigger.ID},
@@ -403,7 +404,6 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 			))
 			continue
 		}
-		use, _ := ParseUse(trigger.Use)
 		implemented := use.Root != "core" || trigger.Use == ManualVerb || trigger.Use == ScheduleVerb
 		if held, ok := byUse[trigger.Use]; ok && held.Kind == KindTrigger && implemented {
 			continue

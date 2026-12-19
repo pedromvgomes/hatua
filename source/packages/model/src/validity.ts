@@ -278,12 +278,12 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
   }
 
   for (const trigger of doc.triggers ?? []) {
-    if (!parseUse(trigger.use)) {
+    const parsed = parseUse(trigger.use)
+    if (!parsed) {
       out.push(raise('COMPONENT_MALFORMED', { triggerId: trigger.id }, { use: trigger.use }))
       continue
     }
-    const unimplementedCore =
-      parseUse(trigger.use)?.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
+    const unimplementedCore = parsed.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
     if (manifests.get(trigger.use)?.kind === 'trigger' && !unimplementedCore) continue
     out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
   }
