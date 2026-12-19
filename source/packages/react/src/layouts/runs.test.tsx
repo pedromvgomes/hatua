@@ -265,6 +265,42 @@ describe('the list of runs', () => {
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull())
     expect(screen.getAllByRole('button')).toHaveLength(2)
   })
+
+  it('offers starting over, not another page, once a later page has failed', async () => {
+    const calls: (string | undefined)[] = []
+    let failing = true
+    mount(<RunList />, {
+      executions: {
+        async listExecutions(_workflowId, cursor) {
+          calls.push(cursor)
+          if (cursor === 'p2') {
+            if (failing) throw new Error('That page is unavailable.')
+            return { items: [SUMMARIES[1] as ExecutionSummary] }
+          }
+          return { items: [SUMMARIES[0] as ExecutionSummary], next: 'p2' }
+        },
+        async loadExecution() {
+          return EXECUTION
+        },
+      },
+    })
+    fireEvent.click(await screen.findByRole('button', { name: 'Show more' }))
+
+    await screen.findByText('That page is unavailable.')
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    // The first page stays on screen beside the message.
+    expect(screen.getAllByRole('button')).toHaveLength(2)
+
+    failing = false
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+
+    // Starting over: the list is fetched from its first page again, and the
+    // refused cursor is not resent until the user asks for the next page.
+    await screen.findByRole('button', { name: 'Show more' })
+    expect(calls).toEqual([undefined, 'p2', undefined])
+    expect(screen.queryByText('That page is unavailable.')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
 })
 
 describe('the pane about the run', () => {

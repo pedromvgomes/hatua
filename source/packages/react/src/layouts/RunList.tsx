@@ -93,6 +93,7 @@ export function RunList({ className, onOpen, ...rest }: RunListProps) {
         state={state}
         onOpen={onOpen}
         loadMore={() => store?.loadMore()}
+        reload={() => store?.reload()}
       />
     </section>
   )
@@ -103,11 +104,13 @@ function Body({
   state,
   onOpen,
   loadMore,
+  reload,
 }: {
   wired: boolean
   state: ExecutionsSnapshot
   onOpen?: (runId: string) => void
   loadMore: () => void
+  reload: () => void
 }) {
   if (!wired) {
     // Misconfiguration copy: this can only ever reach the integrator, because a
@@ -176,14 +179,23 @@ function Body({
       </ul>
       {list.more || list.error ? (
         <div className={styles.foot}>
+          {/* A later page failing keeps every page before it. What is offered
+              is starting over rather than asking again: a cursor the Host
+              refuses is refused every time, so "Show more" beside the message
+              would be a control that cannot work, while reloading recovers
+              from that and from a Host that simply blinked. */}
           {list.error ? (
-            <p className={cx(styles.said, styles.wrong)}>{list.error.message}</p>
-          ) : null}
-          {list.more ? (
+            <>
+              <p className={cx(styles.said, styles.wrong)}>{list.error.message}</p>
+              <Button size="sm" onClick={reload}>
+                Try again
+              </Button>
+            </>
+          ) : (
             <Button size="sm" disabled={list.fetching} onClick={loadMore}>
               {list.fetching ? 'Loading…' : 'Show more'}
             </Button>
-          ) : null}
+          )}
         </div>
       ) : null}
     </>
