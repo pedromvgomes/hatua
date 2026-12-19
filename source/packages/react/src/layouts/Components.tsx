@@ -3,6 +3,7 @@ import {
   callSitesOf,
   contractSummary,
   type Diagnostic,
+  displayVerb,
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
@@ -499,7 +500,7 @@ function Card({
   // document as the Step's own name, and "Unnamed component" is a sentence
   // about a broken manifest rather than something to call a Step.
   const declared = textOf(manifest.name)
-  const name = declared ?? use ?? 'Unnamed component'
+  const name = declared ?? (use ? displayVerb(use) : 'Unnamed component')
 
   return (
     <CatalogueCard
@@ -660,7 +661,7 @@ function CatalogueCard({
         event.dataTransfer.setData('text/plain', drag.use)
         // The same chip a Step dragged across the canvas carries, so the two
         // gestures look alike and neither covers the gap it is aimed at.
-        setDragChip(event.dataTransfer, event.currentTarget, name || drag.use)
+        setDragChip(event.dataTransfer, event.currentTarget, name || displayVerb(drag.use))
       }}
     >
       {body}
@@ -739,9 +740,9 @@ interface Group {
 const UNGROUPED = 'Other'
 
 const matches = (manifest: Manifest, needle: string) =>
-  [manifest.name, manifest.blurb, manifest.group, manifest.use].some((field) =>
+  [manifest.name, manifest.blurb, manifest.group].some((field) =>
     textOf(field)?.toLowerCase().includes(needle),
-  )
+  ) || displayVerb(textOf(manifest.use) ?? '').toLowerCase().includes(needle)
 
 /**
  * Groups are kept in the order the Host declared them rather than sorted. The

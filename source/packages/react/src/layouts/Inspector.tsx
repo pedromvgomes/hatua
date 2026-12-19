@@ -5,6 +5,7 @@ import {
   blockOf,
   boardOf,
   type Diagnostic,
+  displayVerb,
   FORK_VERB,
   nameOf,
   RETURN_VERB,
@@ -404,7 +405,7 @@ export function Inspector({
                   // mail" is not on the screen anywhere.
                   label="Name"
                   value={step.name ?? ''}
-                  placeholder={manifest?.name ?? step.use}
+                  placeholder={manifest?.name ?? displayVerb(step.use)}
                   disabled={readOnly}
                   onCommit={(next) => store?.apply(setStepName(ref, next))}
                 />
@@ -412,7 +413,7 @@ export function Inspector({
                     writes: `{{ steps.s2.… }}` addresses this Step by the id
                     shown here. */}
                 <p className={styles.meta}>
-                  {step.use} · {step.id}
+                  {displayVerb(step.use)} · {step.id}
                 </p>
               </div>
 

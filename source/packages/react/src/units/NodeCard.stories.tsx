@@ -117,7 +117,7 @@ export const Invalid: Story = {
       {
         code: 'COMPONENT_UNKNOWN',
         blocks: 'publish',
-        message: 'Nothing declares this component.',
+        message: 'This version of component.email.fetch is not available.',
       },
     ],
   },

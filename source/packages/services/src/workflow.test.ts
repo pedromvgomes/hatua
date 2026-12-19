@@ -157,6 +157,12 @@ describe('removeTrigger', () => {
     expect((definitionOf(text).triggers ?? []).map((t) => t.id)).toEqual(['t1'])
   })
 
+  it('labels adding a Trigger by its verb without the version', () => {
+    expect(addTrigger({ use: 'component.schedule.cron@1' }).label).toBe(
+      'Add component.schedule.cron',
+    )
+  })
+
   it('takes the comment above it, rather than leaving it to label the next one', () => {
     const text = apply(SOURCE, removeTrigger('t1')).toString()
     expect((definitionOf(text).triggers ?? []).map((t) => t.id)).toEqual(['t2'])

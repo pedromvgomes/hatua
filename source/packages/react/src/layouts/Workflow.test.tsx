@@ -37,7 +37,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
     with:
       at: "0 6 * * 1-5"
@@ -53,13 +53,13 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     fields: [
       { k: 'at', label: 'Runs at', kind: 'mono', req: true, hint: 'A cron expression.' },
@@ -82,7 +82,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'trigger',
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     fields: [
       { k: 'folder', label: 'Folder', kind: 'text' },
@@ -92,7 +92,7 @@ const CATALOGUE: Manifest[] = [
     ],
     outputs: [],
   },
-  { kind: 'component', use: 'component.email.fetch', name: 'Fetch mail', fields: [], outputs: [] },
+  { kind: 'component', use: 'component.email.fetch@1', name: 'Fetch mail', fields: [], outputs: [] },
 ]
 
 const token = 'tok_test' as EditToken
@@ -180,8 +180,8 @@ const AVAILABLE = [
 
 /** A workflow whose Trigger has a `conn` field to fill in. */
 const WITH_MAILBOX = SOURCE.replace(
-  '  - id: t1\n    use: component.schedule.cron\n    name: "Every morning"\n    with:\n      at: "0 6 * * 1-5"\n',
-  '  - id: t1\n    use: component.email.received\n    name: "Every morning"\n',
+  '  - id: t1\n    use: component.schedule.cron@1\n    name: "Every morning"\n    with:\n      at: "0 6 * * 1-5"\n',
+  '  - id: t1\n    use: component.email.received@1\n    name: "Every morning"\n',
 )
 
 /**
@@ -424,11 +424,11 @@ describe('triggers', () => {
       'When mail arrives',
     ])
 
-    fireEvent.change(picker, { target: { value: 'component.email.received' } })
+    fireEvent.change(picker, { target: { value: 'component.email.received@1' } })
     fireEvent.click(screen.getByRole('button', { name: 'Add trigger' }))
 
     await waitFor(() => expect(source.writes).toHaveLength(1), AUTOSAVED)
-    expect(source.writes[0]).toContain('use: component.email.received')
+    expect(source.writes[0]).toContain('use: component.email.received@1')
     expect(source.writes[0]).toContain('id: t2')
   })
 
@@ -455,7 +455,21 @@ describe('triggers', () => {
     // The checker's words, not a second sentence of this region's. Both ports
     // are wired here, so `unknownComponents` reports it and the card renders
     // what it said.
-    expect(await screen.findByText(/Nothing declares "component.schedule.cron"/)).toBeDefined()
+    expect(await screen.findByText(/This version of component\.schedule\.cron is not available\./)).toBeDefined()
+    expect(screen.queryByText(/Nothing declares this trigger type/)).toBeNull()
+  })
+
+  it('shows a Trigger verb without its version', async () => {
+    mount(host())
+    expect(await screen.findByDisplayValue('Every morning')).toBeDefined()
+    expect(screen.getByText('component.schedule.cron · t1')).toBeDefined()
+    expect(screen.queryByText(/@1/)).toBeNull()
+  })
+
+  it('leaves the checker to say why a malformed Trigger verb has no settings', async () => {
+    mount(host(SOURCE.replace('component.schedule.cron@1', 'component.schedule.cron')))
+    expect(await screen.findByDisplayValue('Every morning')).toBeDefined()
+    expect(await screen.findByText(/is not a valid component reference/)).toBeDefined()
     expect(screen.queryByText(/Nothing declares this trigger type/)).toBeNull()
   })
 
@@ -580,7 +594,7 @@ describe('a field the form shows and does not edit', () => {
     const mapped: Manifest[] = [
       {
         kind: 'trigger',
-        use: 'component.email.received',
+        use: 'component.email.received@1',
         name: 'When mail arrives',
         fields: [{ k: 'headers', label: 'Headers', kind: 'map' }],
         outputs: [],
@@ -630,7 +644,7 @@ describe('the shared field form', () => {
     const conditional: Manifest[] = [
       {
         kind: 'trigger',
-        use: 'component.email.received',
+        use: 'component.email.received@1',
         name: 'When mail arrives',
         fields: [
           {
@@ -940,7 +954,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -1211,7 +1225,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.email.received
+    use: component.email.received@1
     name: "Every morning"
 
 vars:
@@ -1298,7 +1312,7 @@ blocks:
    * sense a declaration's `k` is.
    */
   it('folds a Trigger to its name and its id, never its name twice', async () => {
-    const named = `id: wf_morning\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: t1\n    use: component.email.received\n    name: "When mail arrives"\nsteps: []\n`
+    const named = `id: wf_morning\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: t1\n    use: component.email.received@1\n    name: "When mail arrives"\nsteps: []\n`
     onBoard(null, host(named))
 
     const fold = await screen.findByRole('button', { name: 'Collapse When mail arrives' })

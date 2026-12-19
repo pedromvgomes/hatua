@@ -25,10 +25,10 @@ import { TextToggle } from './TextToggle'
 
 const rect: Rect = { x: 40, y: 12, width: LAYOUT.nodeWidth, height: LAYOUT.nodeHeight }
 
-const leaf: Step = { id: 's1', use: 'component.email.fetch', name: 'Fetch mail', with: {} }
+const leaf: Step = { id: 's1', use: 'component.email.fetch@1', name: 'Fetch mail', with: {} }
 const FETCH: Manifest = {
   kind: 'component',
-  use: 'component.email.fetch',
+  use: 'component.email.fetch@1',
   name: 'Fetch mail',
   fields: [{ k: 'query', label: 'Query', kind: 'text' }],
   outputs: [],
@@ -36,7 +36,7 @@ const FETCH: Manifest = {
 
 const container: Step = {
   id: 's2',
-  use: 'core.try',
+  use: 'core.try@1',
   name: 'Publish',
   with: {},
   steps: [leaf],
@@ -73,13 +73,14 @@ describe('NodeCard', () => {
   })
 
   it('falls back to the id, which is what a Step always has', () => {
-    render(<NodeCard step={{ id: 'lonely', use: 'core.end' }} rect={rect} />)
+    render(<NodeCard step={{ id: 'lonely', use: 'core.end@1' }} rect={rect} />)
     expect(screen.getByText('lonely')).toBeDefined()
   })
 
   it('shows the verb under the name, on every card', () => {
     render(<NodeCard step={leaf} rect={rect} />)
     expect(screen.getByText('component.email.fetch')).toBeDefined()
+    expect(screen.queryByText(/@1/)).toBeNull()
   })
 
   /*
@@ -113,11 +114,11 @@ describe('NodeCard', () => {
     // which is why it is the short card even though it nests two Branches.
     const fork: Step = {
       id: 'f',
-      use: 'core.fork',
+      use: 'core.fork@1',
       branches: [{ label: 'A', steps: [] }],
     }
     render(
-      <NodeCard step={fork} rect={rect} manifest={{ ...FETCH, use: 'core.fork', fields: [] }} />,
+      <NodeCard step={fork} rect={rect} manifest={{ ...FETCH, use: 'core.fork@1', fields: [] }} />,
     )
     expect(screen.queryByText('condition')).toBeNull()
   })
@@ -133,7 +134,7 @@ describe('NodeCard', () => {
   it('shows a chosen Connection as a chip, and is measured tall enough for it', () => {
     const sending: Manifest = {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       fields: [
         { k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email' },
@@ -141,7 +142,7 @@ describe('NodeCard', () => {
       ],
       outputs: [],
     }
-    const step: Step = { id: 's9', use: 'component.email.send', with: { connection: 'mailbox' } }
+    const step: Step = { id: 's9', use: 'component.email.send@1', with: { connection: 'mailbox' } }
 
     render(
       <NodeCard
@@ -165,7 +166,7 @@ describe('NodeCard', () => {
   it('draws a row exactly when the layout reserved one', () => {
     const sending: Manifest = {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       fields: [
         { k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email' },
@@ -177,19 +178,19 @@ describe('NodeCard', () => {
     const cases: { name: string; step: Step; manifest?: Manifest; chips: string[] }[] = [
       {
         name: 'nothing filled',
-        step: { id: 'a', use: 'component.email.send' },
+        step: { id: 'a', use: 'component.email.send@1' },
         manifest: sending,
         chips: [],
       },
       {
         name: 'a connection only',
-        step: { id: 'b', use: 'component.email.send', with: { connection: 'mailbox' } },
+        step: { id: 'b', use: 'component.email.send@1', with: { connection: 'mailbox' } },
         manifest: sending,
         chips: ['mailbox'],
       },
       {
         name: 'a slot only',
-        step: { id: 'c', use: 'component.email.send', with: { to: 'x@example.com' } },
+        step: { id: 'c', use: 'component.email.send@1', with: { to: 'x@example.com' } },
         manifest: sending,
         chips: ['x@example.com'],
       },
@@ -197,7 +198,7 @@ describe('NodeCard', () => {
         name: 'both',
         step: {
           id: 'd',
-          use: 'component.email.send',
+          use: 'component.email.send@1',
           with: { connection: 'mailbox', to: 'x@example.com' },
         },
         manifest: sending,
@@ -205,7 +206,7 @@ describe('NodeCard', () => {
       },
       {
         name: 'no manifest',
-        step: { id: 'e', use: 'component.email.send', with: { connection: 'mailbox' } },
+        step: { id: 'e', use: 'component.email.send@1', with: { connection: 'mailbox' } },
         chips: ['mailbox'],
       },
     ]

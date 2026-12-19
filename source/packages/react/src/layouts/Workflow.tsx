@@ -1,4 +1,4 @@
-import { type BoardId, blockOf, boardScope, type Diagnostic, type ScopeEntry } from '@hatua/model'
+import { type BoardId, blockOf, boardScope, type Diagnostic, displayVerb, type ScopeEntry } from '@hatua/model'
 import {
   type Block,
   type Connection,
@@ -953,7 +953,7 @@ function TriggerCard({
           label={`Name of ${trigger.name || trigger.id}`}
           value={trigger.name ?? ''}
           disabled={readOnly}
-          placeholder={manifest?.name ?? trigger.use}
+          placeholder={manifest?.name ?? displayVerb(trigger.use)}
           onCommit={(next) => onName(trigger.id, next)}
         />
       }
@@ -983,7 +983,7 @@ function TriggerCard({
       {/* The verb and the id, mono, because both are what a Template writes:
           `{{ triggers.t1.… }}` addresses this row by the id shown here. */}
       <p className={styles.meta}>
-        {trigger.use} · {trigger.id}
+        {displayVerb(trigger.use)} · {trigger.id}
       </p>
 
       {manifest ? (
@@ -1001,7 +1001,9 @@ function TriggerCard({
         // Only when the checker has not already said it. Without a catalogue
         // wired there is no checker at all, and the card would otherwise be a
         // name box with no account of why it has nothing else on it.
-        !aboutTheTrigger.some((problem) => problem.code === 'COMPONENT_UNKNOWN') && (
+        !aboutTheTrigger.some(
+          (problem) => problem.code === 'COMPONENT_UNKNOWN' || problem.code === 'COMPONENT_MALFORMED',
+        ) && (
           <p className={styles.empty}>Nothing declares this trigger type, so it has no settings.</p>
         )
       )}

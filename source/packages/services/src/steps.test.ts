@@ -334,7 +334,7 @@ describe('what a command refuses', () => {
 
 describe('labels', () => {
   it('names the Component when the Step has no name of its own', () => {
-    expect(addStep({ use: 'component.email.send' }, { index: 0 }).label).toBe(
+    expect(addStep({ use: 'component.email.send@1' }, { index: 0 }).label).toBe(
       'Add component.email.send',
     )
     expect(addStep({ use: 'component.email.send', name: 'Reply' }, { index: 0 }).label).toBe(

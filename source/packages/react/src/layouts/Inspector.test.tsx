@@ -57,7 +57,7 @@ connections:
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -67,23 +67,23 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       # which folder
       folder: "INBOX"
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ var.digest_to }}"
       subject: 'Nightly'
   - id: s3
-    use: core.for_each
+    use: core.for_each@1
     with:
       list: "{{ steps.s1.messages }}"
     steps:
       - id: s4
-        use: component.email.send
+        use: component.email.send@1
 `
 
 /** A workflow with a Block, a call into it, and a Step on its Board. */
@@ -109,9 +109,9 @@ blocks:
       - { k: url, label: "Where it went", t: text }
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
       - id: b2
-        use: core.return
+        use: core.return@1
         with:
           url: "{{ steps.b1.link }}"
 `
@@ -119,14 +119,14 @@ blocks:
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     fields: [{ k: 'at', label: 'Runs at', kind: 'mono' }],
     outputs: [],
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     fields: [
       { k: 'folder', label: 'Folder', kind: 'text' },
@@ -136,7 +136,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send mail',
     fields: [
       { k: 'to', label: 'To', kind: 'text' },
@@ -147,7 +147,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.for_each',
+    use: 'core.for_each@1',
     name: 'For each',
     fields: [{ k: 'list', label: 'List', kind: 'ref' }],
     outputs: [],
@@ -292,6 +292,13 @@ describe('the form it draws', () => {
     expect(screen.getByDisplayValue('Fetch the mail')).toBeDefined()
   })
 
+  it('names an unnamed Step by its verb without the version', async () => {
+    mount(host(), on('s2'), null)
+    expect(await screen.findByText('component.email.send · s2')).toBeDefined()
+    expect(screen.getByLabelText('Name').getAttribute('placeholder')).toBe('component.email.send')
+    expect(screen.queryByText(/@1/)).toBeNull()
+  })
+
   /*
    * The checker already says it, so this region does not say it twice. What it
    * must not do is draw a name box and nothing else with no account of why —
@@ -299,7 +306,7 @@ describe('the form it draws', () => {
    */
   it('draws no form for a verb nothing declares, and lets the checker say why', async () => {
     mount(host(), on('s1'), [CATALOGUE[2] as Manifest])
-    expect(await screen.findByText(/Nothing declares "component.email.fetch"/)).toBeDefined()
+    expect(await screen.findByText(/This version of component\.email\.fetch is not available\./)).toBeDefined()
     expect(screen.queryByLabelText('Folder')).toBeNull()
     expect(screen.queryByText(/Nothing declares this step type/)).toBeNull()
   })
@@ -515,7 +522,7 @@ describe('what it says about a Step it cannot draw a form for', () => {
     const REQUIRED: Manifest[] = [
       {
         kind: 'component',
-        use: 'component.email.send',
+        use: 'component.email.send@1',
         name: 'Send mail',
         fields: [{ k: 'to', label: 'To', kind: 'text', req: true }],
         outputs: [],
@@ -548,12 +555,12 @@ version: 1
 status: draft
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ steps.s1 }}"
       subject: "{{ steps.s1 }}"
@@ -588,7 +595,7 @@ steps:
   it('keeps what names no field above the form', async () => {
     // COMPONENT_UNKNOWN is about the Step, not about any field of it.
     mount(host(MISMATCHED), on('s2'), [CATALOGUE[0] as Manifest])
-    const said = await screen.findByText(/Nothing declares "component.email.send"/)
+    const said = await screen.findByText(/This version of component\.email\.send is not available\./)
     expect(said.closest('[data-field]')).toBeNull()
   })
 })
@@ -615,7 +622,7 @@ status: draft
 
 steps:
   - id: f1
-    use: core.fork
+    use: core.fork@1
     name: "Tell everyone"
     branches:
       - label: "Ops"
@@ -623,7 +630,7 @@ steps:
       - label: "Support"
         steps: []
   - id: f2
-    use: core.fork
+    use: core.fork@1
     name: "One after another"
     concurrent: false
     branches:
@@ -759,14 +766,14 @@ connections:
 
 steps:
   - id: s1
-    use: component.agent.act
+    use: component.agent.act@1
     name: "Sort by urgency"
 `
 
   const AGENT: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.agent.act',
+      use: 'component.agent.act@1',
       name: 'Run agent',
       fields: [{ k: 'connection', label: 'Model', kind: 'conn', conn_type: 'llm', req: true }],
       outputs: [],

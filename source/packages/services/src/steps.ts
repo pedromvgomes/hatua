@@ -1,5 +1,5 @@
 import type { WorkflowDocument } from '@hatua/document'
-import { type BoardId, bornRegionsOf, type InsertPoint, type StepRef } from '@hatua/model'
+import { type BoardId, bornRegionsOf, displayVerb, type InsertPoint, type StepRef } from '@hatua/model'
 
 /**
  * Re-exported because a Host writes against @hatua/services and never installs
@@ -160,7 +160,7 @@ const samePath = (a: Path, b: Path) => a.length === b.length && a.every((part, i
  */
 export function addStep(step: NewStep, at: InsertPoint): EditCommand {
   return {
-    label: `Add ${step.name ?? step.use}`,
+    label: `Add ${step.name ?? displayVerb(step.use)}`,
     apply(document) {
       const listPath = listPathOf(document, at)
       const id = step.id ?? nextStepId(document, at.board)

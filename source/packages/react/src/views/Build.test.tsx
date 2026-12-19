@@ -354,7 +354,7 @@ describe('Build wires the Components tab to the canvas', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
     // `deep` is the only Step using that verb, so the row identifies the Step
     // on the Block's Board.
-    fireEvent.click(await screen.findByRole('button', { name: /Nothing declares "b"/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /"b" is not a valid component reference/ }))
 
     await waitFor(() => expect(map().getByText('Deep')).toBeDefined())
     expect(screen.queryByText('Pick a component to drop into the flow.')).toBeNull()
