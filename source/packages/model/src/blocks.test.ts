@@ -7,6 +7,7 @@ import {
   contractSummary,
   cyclicBlocks,
   displayVerb,
+  latestVersions,
   parseUse,
   returnSlots,
   troubledBlocks,
@@ -881,5 +882,24 @@ describe('displayVerb', () => {
     expect(displayVerb('component.email.send@3')).toBe('component.email.send')
     expect(displayVerb('block.fetch_all')).toBe('block.fetch_all')
     expect(displayVerb('core.try')).toBe('core.try')
+  })
+})
+
+describe('latestVersions', () => {
+  it('keeps the highest version of each verb, in order of first appearance, and passes non-uses through', () => {
+    const uses = [
+      'component.email.send@1',
+      'core.wait@1',
+      'component.email.send@10',
+      'component.email.send@2',
+      'bare',
+      'block.x',
+    ].map((use) => ({ use }))
+    expect(latestVersions(uses).map((entry) => entry.use)).toEqual([
+      'component.email.send@10',
+      'core.wait@1',
+      'bare',
+      'block.x',
+    ])
   })
 })

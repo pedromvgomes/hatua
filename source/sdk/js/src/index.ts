@@ -47,6 +47,7 @@ export {
   cyclicBlocks,
   displayVerb,
   findStep,
+  latestVersions,
   parseUse,
   REPEAT_VERB,
   repeatSlot,

@@ -438,6 +438,19 @@ describe('triggers', () => {
     expect(source.writes[0]).toContain('id: t2')
   })
 
+  it('offers a Trigger type once, at its highest version', async () => {
+    const received = CATALOGUE.find((m) => m.use === 'component.email.received@1') as Manifest
+    mount(host(), [
+      received,
+      { ...received, use: 'component.email.received@2', name: 'When mail arrives (v2)' },
+    ])
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
+      'component.email.received@2',
+    ])
+  })
+
   it('removes one, and every Reference to it goes stale rather than being repaired', async () => {
     const source = host()
     mount(source)

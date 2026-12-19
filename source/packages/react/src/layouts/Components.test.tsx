@@ -176,6 +176,24 @@ describe('Components', () => {
     expect(image?.y).toBeLessThan(0)
   })
 
+  it('offers a Component once, at its highest version', async () => {
+    const send = CATALOGUE[0] as Manifest
+    const onSelect = vi.fn()
+    mount(<Components onSelect={onSelect} />, {
+      loadManifests: async () => [
+        send,
+        { ...send, use: 'component.email.send@2', name: 'Send email v2' },
+      ],
+    })
+
+    expect(await screen.findByText('Send email v2')).toBeDefined()
+    expect(screen.getAllByRole('button', { name: /Send email/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /Send email v2/ }))
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ use: 'component.email.send@2' }),
+    )
+  })
+
   it('reads a catalogue of Triggers alone as no components, not as a fault', async () => {
     // The Host declared plenty; none of it belongs on this tab. Same answer as
     // an empty catalogue, because it is the same question.

@@ -45,7 +45,8 @@ export interface Use {
 }
 
 const BLOCK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
-const VERSIONED_USE = /^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$/
+const VERSIONED_USE =
+  /^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$/
 
 /**
  * A verb read against the grammar, or null when it is not a use.
@@ -67,6 +68,30 @@ export function parseUse(use: string): Use | null {
 export const displayVerb = (use: string): string => {
   const at = use.lastIndexOf('@')
   return at >= 0 ? use.slice(0, at) : use
+}
+
+/**
+ * The entries a catalogue offers for picking: one per versioned `root.name`, the
+ * one with the highest version, in order of first appearance. An entry whose `use`
+ * is not a versioned verb has no version to compare and is kept as it is.
+ */
+export function latestVersions<T extends { use: string }>(entries: readonly T[]): T[] {
+  const slots: (T | string)[] = []
+  const best = new Map<string, { entry: T; version: number }>()
+  for (const entry of entries) {
+    const use = typeof entry.use === 'string' ? parseUse(entry.use) : null
+    if (!use || use.root === 'block') {
+      slots.push(entry)
+      continue
+    }
+    const key = `${use.root}.${use.name}`
+    const held = best.get(key)
+    if (!held) slots.push(key)
+    if (!held || use.version > held.version) best.set(key, { entry, version: use.version })
+  }
+  return slots.map((slot) =>
+    typeof slot === 'string' ? (best.get(slot) as { entry: T }).entry : slot,
+  )
 }
 
 /** One Block by id. */

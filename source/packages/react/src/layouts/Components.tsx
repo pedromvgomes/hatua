@@ -4,6 +4,7 @@ import {
   contractSummary,
   type Diagnostic,
   displayVerb,
+  latestVersions,
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
@@ -214,7 +215,8 @@ export function Components({
 
   const manifests = state.status === 'ready' ? state.manifests : NONE
   const components = useMemo(
-    () => manifests.filter((entry): entry is Manifest => kindOf(entry) === 'component'),
+    () =>
+      latestVersions(manifests.filter((entry): entry is Manifest => kindOf(entry) === 'component')),
     [manifests],
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])

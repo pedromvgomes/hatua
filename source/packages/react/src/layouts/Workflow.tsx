@@ -4,6 +4,7 @@ import {
   boardScope,
   type Diagnostic,
   displayVerb,
+  latestVersions,
   type ScopeEntry,
 } from '@hatua/model'
 import {
@@ -805,7 +806,7 @@ function Triggers({
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
 }) {
   const byUse = new Map(manifests.map((manifest) => [manifest.use, manifest]))
-  const addable = manifests.filter((manifest) => manifest.kind === 'trigger')
+  const addable = latestVersions(manifests.filter((manifest) => manifest.kind === 'trigger'))
 
   return (
     <Section heading="Triggers">

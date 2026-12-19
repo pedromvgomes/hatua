@@ -275,9 +275,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       continue
     }
     if (manifests.has(trigger.use)) continue
-    out.push(
-      raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }),
-    )
+    out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
   }
 
   return out
