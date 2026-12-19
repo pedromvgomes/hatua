@@ -334,8 +334,16 @@ scenarios:
         - id: split
           use: core.fork
           branches:
-            - { label: A, when: "{{ true }}", steps: [{ id: pause, use: core.wait, with: { for: 1000 } }] }
-            - { label: B, when: "{{ true }}", steps: [{ id: approval, use: core.signal, with: { name: go } }] }
+            - {
+                label: A,
+                when: "{{ true }}",
+                steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+              }
+            - {
+                label: B,
+                when: "{{ true }}",
+                steps: [{ id: approval, use: core.signal, with: { name: go } }],
+              }
             - { label: C, steps: [{ id: other, use: component.note }] }
     expect:
       - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: pause }
@@ -358,7 +366,11 @@ scenarios:
                   use: core.fork
                   concurrent: false
                   branches:
-                    - { label: C, when: "{{ true }}", steps: [{ id: pause, use: core.wait, with: { for: 1000 } }] }
+                    - {
+                        label: C,
+                        when: "{{ true }}",
+                        steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+                      }
                     - { label: D, steps: [{ id: other, use: component.note }] }
             - label: B
               when: "{{ true }}"
@@ -414,7 +426,11 @@ scenarios:
           use: core.fork
           concurrent: false
           branches:
-            - { label: A, when: "{{ true }}", steps: [{ id: pause_a, use: core.wait, with: { for: 1000 } }] }
+            - {
+                label: A,
+                when: "{{ true }}",
+                steps: [{ id: pause_a, use: core.wait, with: { for: 1000 } }],
+              }
             - { label: B, when: "{{ true }}", steps: [{ id: call, use: block.pause }] }
         - id: again
           use: core.repeat
