@@ -87,6 +87,84 @@ const isWaiting = (step: Step) => step.use === 'core.wait' || step.use === 'core
 const isLoop = (step: Step) => step.use === 'core.for_each' || step.use === 'core.repeat'
 
 /**
+ * The Templates in `with:` with their References already replaced, which is the
+ * one thing the definition itself cannot show.
+ */
+const resolvedInput = (step: Step): Record<string, unknown> =>
+  Object.fromEntries(
+    Object.entries((step.with ?? {}) as Record<string, unknown>).map(([key, value]) => [
+      key,
+      typeof value === 'string' && value.includes('{{')
+        ? `(resolved) ${value.replace(/\{\{|\}\}/g, '').trim()}`
+        : value,
+    ]),
+  )
+
+/**
+ * One child's record within a pass. A child after the one that ends the run never
+ * happens: pending while the pass is live, skipped once it has finished. A body
+ * stops at its first unhandled failure, so a failed pass fails on one child: the
+ * last reachable, with every child before it succeeded.
+ */
+function childRecord(
+  child: Step,
+  position: number,
+  reachable: number,
+  passShape: Shape,
+  passFailed: boolean,
+  depth: number,
+): WorkflowExecution['steps'][number] {
+  if (position >= reachable) {
+    return passShape === 'running' || passShape === 'waiting'
+      ? ({ id: child.id, status: 'pending' } as WorkflowExecution['steps'][number])
+      : recordFor(child, passShape, null, false, depth + 1)
+  }
+  if (!passFailed) return recordFor(child, passShape, null, true, depth + 1)
+  return position === reachable - 1
+    ? recordFor(child, 'failed', child.id, true, depth + 1)
+    : recordFor(child, 'succeeded', null, true, depth + 1)
+}
+
+/**
+ * A loop's children get one record per pass, which is the whole reason
+ * `iterations` exists: a flat `stepId -> status` list cannot say "succeeded
+ * three times and failed once". Three passes, with the last one carrying the
+ * failure on a failed run, so the card shows the count beside the worst. Each
+ * pass is driven by the loop's own status: a loop that succeeded in a failed run
+ * has no failed pass.
+ *
+ * Only the outermost loop gets three passes; a nested one gets one, so the
+ * records grow linearly with nesting depth rather than as 3^depth. A body that
+ * always ends the run is passed through once: a second pass never starts. A
+ * `core.for_each` that succeeded with a body that always fails ran over an empty
+ * list, because a pass would have failed the run; it has no passes.
+ */
+function iterationsFor(step: Step, status: string, depth: number) {
+  const children = step.steps ?? []
+  const bodyEnds = alwaysEnds(children, RUN_TERMINATORS)
+  const emptyList =
+    status === 'succeeded' && step.use === 'core.for_each' && alwaysEnds(children, FAILS_RUN)
+  const passes = emptyList ? 0 : bodyEnds ? 1 : depth === 0 ? 3 : 1
+  const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
+  const reachable = end < 0 ? children.length : end + 1
+  return Array.from({ length: passes }, (_, index) => {
+    const lastPass = index === passes - 1
+    const passFailed = status === 'failed' && lastPass
+    // Only the last pass is the active one: a pass before it has finished, so its
+    // children are `succeeded` whatever the run is doing now.
+    const passShape = (lastPass ? status : 'succeeded') as Shape
+    return {
+      index,
+      status: passFailed ? 'failed' : passShape,
+      duration_ms: jitter(`${step.id}${index}`, 60, 900),
+      steps: children.map((child, position) =>
+        childRecord(child, position, reachable, passShape, passFailed, depth),
+      ),
+    }
+  })
+}
+
+/**
  * One Step's record, and its children's when it loops.
  *
  * The failing run fails on the LAST Step that has a record, and everything after
@@ -117,18 +195,7 @@ function recordFor(
   }
 
   if (status !== 'skipped') {
-    record.resolved_input = {
-      // The Templates in `with:` with their References already replaced, which
-      // is the one thing the definition itself cannot show.
-      ...Object.fromEntries(
-        Object.entries((step.with ?? {}) as Record<string, unknown>).map(([key, value]) => [
-          key,
-          typeof value === 'string' && value.includes('{{')
-            ? `(resolved) ${value.replace(/\{\{|\}\}/g, '').trim()}`
-            : value,
-        ]),
-      ),
-    }
+    record.resolved_input = resolvedInput(step)
   }
 
   if (status === 'succeeded') {
@@ -153,54 +220,7 @@ function recordFor(
   }
 
   if (isLoop(step) && status !== 'skipped') {
-    /*
-     * A loop's children get one record per pass, which is the whole reason
-     * `iterations` exists: a flat `stepId -> status` list cannot say "succeeded
-     * three times and failed once". Three passes, with the last one carrying the
-     * failure on a failed run, so the card shows the count beside the worst.
-     * Each pass is driven by the loop's own status: a loop that succeeded in a
-     * failed run has no failed pass.
-     */
-    // Only the outermost loop gets three passes; a nested one gets one, so the
-    // records grow linearly with nesting depth rather than as 3^depth. A body
-    // that always ends the run is passed through once: a second pass never starts.
-    // A `core.for_each` that succeeded with a body that always fails ran over an
-    // empty list, because a pass would have failed the run; it has no passes.
-    const children = step.steps ?? []
-    const bodyEnds = alwaysEnds(children, RUN_TERMINATORS)
-    const emptyList =
-      status === 'succeeded' && step.use === 'core.for_each' && alwaysEnds(children, FAILS_RUN)
-    const passes = emptyList ? 0 : bodyEnds ? 1 : depth === 0 ? 3 : 1
-    const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
-    const reachable = end < 0 ? children.length : end + 1
-    record.iterations = Array.from({ length: passes }, (_, index) => {
-      const lastPass = index === passes - 1
-      const passFailed = status === 'failed' && lastPass
-      // Only the last pass is the active one: a pass before it has finished, so
-      // its children are `succeeded` whatever the run is doing now.
-      const passShape = (lastPass ? status : 'succeeded') as Shape
-      return {
-        index,
-        status: passFailed ? 'failed' : passShape,
-        duration_ms: jitter(`${step.id}${index}`, 60, 900),
-        steps: children.map((child, position) => {
-          // A child after the one that ends the run never happens: pending while
-          // the pass is live, skipped once it has finished.
-          if (position >= reachable) {
-            return passShape === 'running' || passShape === 'waiting'
-              ? ({ id: child.id, status: 'pending' } as WorkflowExecution['steps'][number])
-              : recordFor(child, passShape, null, false, depth + 1)
-          }
-          // A body stops at its first unhandled failure, so the pass fails on one
-          // child: the last reachable, with every child before it succeeded.
-          return passFailed
-            ? position === reachable - 1
-              ? recordFor(child, 'failed', child.id, true, depth + 1)
-              : recordFor(child, 'succeeded', null, true, depth + 1)
-            : recordFor(child, passShape, null, true, depth + 1)
-        }),
-      }
-    })
+    record.iterations = iterationsFor(step, status, depth)
   }
 
   return record as WorkflowExecution['steps'][number]
