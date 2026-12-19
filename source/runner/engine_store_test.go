@@ -1402,6 +1402,33 @@ func TestALogHandlerPanicOnRunStartedReleasesTheRunsSession(t *testing.T) {
 	}
 }
 
+func TestARecorderPanicOnTheFirstSnapshotReleasesTheRunsSession(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store, _ := newTestStore()
+	var panics atomic.Bool
+	panics.Store(true)
+	engine, clock := storeEngine(t, standardHandlers(&recorder{}), store, WithRecorder(func(hatua.Execution) {
+		if panics.Load() {
+			panic("the recorder broke")
+		}
+	}))
+
+	run := func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+	if got := recovered(run); got != "the recorder broke" {
+		t.Fatalf("Run panicked with %v, want the recorder's panic", got)
+	}
+	clock.mu.Lock()
+	last := clock.tickers[len(clock.tickers)-1]
+	clock.mu.Unlock()
+	checkKeepaliveStopped(t, last)
+
+	panics.Store(false)
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if errors.Is(err, ErrSessionHeld) || err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume after the panic = %s, %v; want succeeded with the Session released", result.Status, err)
+	}
+}
+
 // boundStore is a MemoryStore whose Sessions record the context each Commit,
 // Renew and Close is made on, and stall the Commit numbered stall until its
 // context is done.

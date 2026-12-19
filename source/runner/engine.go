@@ -716,30 +716,39 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	if e.observed() {
 		info.StartedAt = e.clock()
 	}
-	// release only stops the keepalive until RunStarted has returned, and from
-	// then on also closes the Session on RunStarted's context. The cleanup
-	// below is deferred before RunStarted is called, and the close is wired
-	// the moment RunStarted returns, before anything else that can panic (the
-	// Host's log handler) runs, so a panic anywhere after the keepalive
-	// starts cannot leave the Session held or the keepalive renewing.
+	// The cleanup is deferred before anything that calls Host code (the
+	// recorder newRecord reaches, RunStarted, the log handler), so a panic from
+	// any of them, recovered by the Host, still stops the keepalive and
+	// releases the Session. Without it the keepalive renews the Session for as
+	// long as the process lives and every later Resume is refused as held.
+	// release stops the keepalive, then closes the Session on closeCtx, which
+	// carries RunStarted's values once it has returned.
+	closeCtx := ctx
 	release := func() {}
 	if persist.session != nil {
-		release = sync.OnceFunc(keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
+		stop := keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) })
+		release = sync.OnceFunc(func() {
+			stop()
+			closeSession(closeCtx, persist.session, e.sessionTTL)
+		})
 	}
-	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	// end is what RunFinished is told; ended reports the run reached its end
 	// rather than a panic unwinding it.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
 	var began time.Time
 	var own []context.Context
+	var rec *record
 	defer func() {
 		release()
 		if !ended {
-			rec.end(StatusFailed, nil, errPanicked)
+			if rec != nil {
+				rec.end(StatusFailed, nil, errPanicked)
+			}
 			end.Failure = panicFailure()
 		}
-		if e.observed() {
+		// own holds one context per Observer only once RunStarted has returned.
+		if e.observed() && len(own) == len(e.observers) {
 			if !ended {
 				end.FinishedAt = e.clock()
 			}
@@ -748,10 +757,9 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		}
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
+	rec = newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	ctx, own = e.runStarted(ctx, info)
-	if persist.session != nil {
-		release = releaseSession(ctx, persist.session, e.sessionTTL, release)
-	}
+	closeCtx = ctx
 	e.logRunStarted(ctx, resumed)
 	began = time.Now()
 
@@ -837,20 +845,6 @@ func (e *Engine) openSession(ctx context.Context, p *persister) error {
 		return fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
 	}
 	return nil
-}
-
-// releaseSession is the release of session, which stop's keepalive renews: it
-// stops the keepalive, then closes session as closeSession does. It acts on
-// its first call only, so a run defers it as soon as its Session is open and
-// also calls it once its final commit is made. Without the deferred call, a
-// Handler's panic that the Host recovers leaves the keepalive renewing the
-// Session for as long as the process lives, and every later Resume of the run
-// is refused as held.
-func releaseSession(ctx context.Context, session Session, ttl time.Duration, stop func()) func() {
-	return sync.OnceFunc(func() {
-		stop()
-		closeSession(ctx, session, ttl)
-	})
 }
 
 // closeSession closes session on a detached context bounded by ttl. Closing
