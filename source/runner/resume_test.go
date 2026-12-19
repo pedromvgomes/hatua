@@ -1913,3 +1913,21 @@ func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	result, err := engine.Resume(context.Background(), def, "run_1")
 	wantUnknownTriggerVersion(t, result, err, rec)
 }
+
+func TestResumeRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
+	for _, r := range versionRefusals {
+		t.Run(r.name, func(t *testing.T) {
+			rec := &recorder{}
+			store, _ := newSpyStore()
+			engine, def := r.versionEngine(t, rec, WithStore(store))
+			storeRunState(t, store, RunState{
+				RunID: "run_1", WorkflowID: "wf_versions", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+			})
+			result, err := engine.Resume(context.Background(), def, "run_1")
+			r.check(t, err)
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, handlers = %v; want the zero Result and none called", result, rec.verbs())
+			}
+		})
+	}
+}
