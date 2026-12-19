@@ -27,7 +27,7 @@ properties:
     minLength: 1
 
   status:
-    enum: [running, succeeded, failed]
+    enum: [running, waiting, succeeded, failed]
 
   workflow:
     type: object
@@ -88,7 +88,7 @@ $defs:
         minLength: 1
         description: Matches a `Step.id` in the referenced definition version.
       status:
-        enum: [pending, running, succeeded, failed, skipped]
+        enum: [pending, running, waiting, succeeded, failed, skipped]
       duration_ms: { type: number, minimum: 0 }
       resolved_input:
         description: The step's inputs with every Reference replaced by the value it received.
@@ -116,7 +116,7 @@ $defs:
     properties:
       index: { type: integer, minimum: 0 }
       status:
-        enum: [pending, running, succeeded, failed, skipped]
+        enum: [pending, running, waiting, succeeded, failed, skipped]
       duration_ms: { type: number, minimum: 0 }
       steps:
         type: array

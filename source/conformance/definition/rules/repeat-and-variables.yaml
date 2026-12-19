@@ -99,6 +99,21 @@ scenarios:
     expect:
       - { code: REPEAT_HAS_NO_CONDITION, blocks: publish, stepId: again }
 
+  - name: a condition of U+FEFF is no condition
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: again
+          use: core.repeat@1
+          until: "\uFEFF"
+          steps:
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
+    expect:
+      - { code: REPEAT_HAS_NO_CONDITION, blocks: publish, stepId: again }
+
   - name: an empty repeat is both an empty body and a missing condition
     definition:
       id: wf

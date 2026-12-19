@@ -265,6 +265,16 @@ describe('NodeCard', () => {
     )
     expect(screen.getByRole('status').textContent).toBe('Fetch mail: 1 problem. Fill in "to".')
   })
+
+  it('labels a Step that has not started as Queued', () => {
+    render(<NodeCard step={leaf} rect={rect} run={{ status: 'pending', passes: 1 }} />)
+    expect(screen.getByText('Queued')).toBeDefined()
+  })
+
+  it('labels a Step parked on something external as Waiting', () => {
+    render(<NodeCard step={leaf} rect={rect} run={{ status: 'waiting', passes: 1 }} />)
+    expect(screen.getByText('Waiting')).toBeDefined()
+  })
 })
 
 describe('RegionBand', () => {

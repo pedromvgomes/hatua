@@ -7,6 +7,7 @@ type RunStatus string
 
 const (
 	RunRunning   RunStatus = "running"
+	RunWaiting   RunStatus = "waiting"
 	RunSucceeded RunStatus = "succeeded"
 	RunFailed    RunStatus = "failed"
 )
@@ -17,6 +18,7 @@ type StepStatus string
 const (
 	StepPending   StepStatus = "pending"
 	StepRunning   StepStatus = "running"
+	StepWaiting   StepStatus = "waiting"
 	StepSucceeded StepStatus = "succeeded"
 	StepFailed    StepStatus = "failed"
 	StepSkipped   StepStatus = "skipped"

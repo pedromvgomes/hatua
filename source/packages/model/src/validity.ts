@@ -3,6 +3,7 @@ import {
   diagnostic,
   type FunctionDeclarations,
   type FunctionSpec,
+  isInstantText,
   type ParamSpec,
   type ScopeEntry,
   type Slot,
@@ -48,7 +49,9 @@ import {
   MANUAL_VERB,
   repeatSlot,
   SET_VAR_VERB,
+  SIGNAL_VERB,
   slotsForStep,
+  WAIT_VERB,
   whenSlot,
 } from './slots'
 import {
@@ -127,6 +130,14 @@ const unfilled = (value: unknown): boolean => {
   if (Array.isArray(value)) return value.length === 0
   return false
 }
+
+/**
+ * Scalar absence for the waiting verbs' resume fields: absent, null, or a
+ * whitespace-only string. Any other value, an empty list included, is supplied
+ * and has to be a valid instant or duration.
+ */
+const resumeAbsent = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
 
 /**
  * Required fields with nothing in them, per Step.
@@ -349,6 +360,32 @@ export function malformedContainers(
       out.push(raise('CONCURRENT_ON_NON_FORK', subject))
     }
 
+    // Exactly one of `for` and `until` says when the run resumes, and no
+    // manifest can state "one of". Both are manifest fields, so an empty string
+    // and an absent key read the same.
+    const waitWith = step.with as Record<string, unknown> | undefined
+    if (
+      step.use === WAIT_VERB &&
+      resumeAbsent(own(waitWith, 'for')) === resumeAbsent(own(waitWith, 'until'))
+    ) {
+      out.push(raise('WAIT_DURATION_AMBIGUOUS', subject))
+    }
+
+    const resumeFields =
+      step.use === WAIT_VERB ? WAIT_FIELDS : step.use === SIGNAL_VERB ? SIGNAL_FIELDS : []
+    for (const [key, expected] of resumeFields) {
+      const value = own(waitWith, key)
+      if (!resumeAbsent(value) && !RESUME_VALUE_VALID[expected](value)) {
+        out.push(
+          raise(
+            'WAIT_VALUE_INVALID',
+            { ...subject, fieldKey: key },
+            { expected: RESUME_VALUE_EXPECTED[expected] },
+          ),
+        )
+      }
+    }
+
     // One code for both loop verbs: the mistake is the same and so is the fix,
     // and the message names neither.
     if (
@@ -481,7 +518,7 @@ function alwaysReturns(steps: readonly Step[]): boolean {
 }
 
 /** Whether a step list always reaches one of `terminators`, by the rules `alwaysReturns` states. */
-function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): boolean {
+export function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): boolean {
   return steps.some((step) => {
     if (terminators.has(step.use)) return true
 
@@ -529,43 +566,89 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
 const END_VERB = 'core.end@1'
 
 /**
- * A `core.return` or `core.end` anywhere in a branch of a concurrent fork,
- * nested forks included. Both carry a value out, and which branch's would win
- * depends on timing. `core.fail` and `core.stop` stay legal: the first failure
- * cancels the siblings and fails the fork.
+ * What a waiting verb's resume field holds: a duration in milliseconds, or the
+ * instant to resume at. Listed in the order WAIT_VALUE_INVALID reports them.
+ */
+type ResumeValue = 'duration' | 'instant'
+const WAIT_FIELDS: readonly (readonly [string, ResumeValue])[] = [
+  ['for', 'duration'],
+  ['until', 'instant'],
+]
+const SIGNAL_FIELDS: readonly (readonly [string, ResumeValue])[] = [['timeout', 'duration']]
+
+/**
+ * Whether a filled resume field can name a moment. Any string under a `number`
+ * field is a Template, and its Slot check owns it; a `text` field's value is
+ * judged only when it holds no `{{ }}`, because an expression is typed by its
+ * Slot and checked when it runs.
+ */
+const RESUME_VALUE_VALID: Readonly<Record<ResumeValue, (value: unknown) => boolean>> = {
+  duration: (value) =>
+    typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value) && value > 0),
+  instant: (value) => typeof value === 'string' && (value.includes('{{') || isInstantText(value)),
+}
+
+const RESUME_VALUE_EXPECTED: Readonly<Record<ResumeValue, string>> = {
+  duration: 'a number of milliseconds above zero',
+  instant: 'a date and time with an offset, such as 2030-01-31T09:00:00Z',
+}
+
+/**
+ * Anywhere in a branch of a concurrent fork, nested forks included, a
+ * `core.return` or `core.end` (RETURN_IN_CONCURRENT_BRANCH) and a `core.wait`
+ * or `core.signal` (WAIT_IN_CONCURRENT_BRANCH). The first two carry a value
+ * out, and which branch's would win depends on timing; a parked branch would
+ * need a resume state of its own beside the others. `core.fail` and
+ * `core.stop` stay legal: the first failure cancels the siblings and fails the
+ * fork.
  *
  * A `core.return` in a Block a branch calls returns from that Block, not from
- * the fork's Board, so it is not reported. A `core.end` in that Block, or in
- * any Block it calls in turn, ends the whole run, so it races exactly as one
- * written in the branch does: it is reported once, on the call, because the
- * same Block may be called legally from outside a concurrent branch
- * (ADR-0039).
+ * the fork's Board, so it is not reported. A `core.end` or a wait in that
+ * Block, or in any Block it calls in turn, ends or parks the whole run, so it
+ * races exactly as one written in the branch does: it is reported once, on the
+ * call, because the same Block may be called legally from outside a concurrent
+ * branch (ADR-0039, ADR-0042).
  */
 export function returnsInConcurrentBranches(doc: WorkflowDefinition): Diagnostic[] {
   const out: Diagnostic[] = []
-  // Whether a `core.end` is reachable from a Block, through every region and
-  // every Block it calls. `seen` holds the Blocks this search has entered, so
-  // a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
-  const blockEnds = (id: string, seen: Set<string>): boolean => {
+  // Whether a step matching is reachable from a Block, through every region
+  // and every Block it calls. `seen` holds the Blocks this search has entered,
+  // so a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
+  const blockReaches = (
+    id: string,
+    matching: (use: string) => boolean,
+    seen: Set<string>,
+  ): boolean => {
     const block = blockOf(doc, id)
     if (block === undefined || seen.has(id)) return false
     seen.add(id)
     for (const step of walkSteps(block.steps)) {
       const called = blockIdOf(step.use)
-      if (step.use === END_VERB || (called !== null && blockEnds(called, seen))) return true
+      if (matching(step.use) || (called !== null && blockReaches(called, matching, seen))) {
+        return true
+      }
     }
     return false
   }
+  const ends = (use: string) => use === END_VERB
+  const waits = (use: string) => use === WAIT_VERB || use === SIGNAL_VERB
   const walk = (board: BoardId, steps: readonly Step[], concurrent: boolean) => {
     for (const step of steps) {
       const called = blockIdOf(step.use)
+      const subject = { stepId: step.id, ...boardOn(board) }
       if (
         concurrent &&
         (step.use === RETURN_VERB ||
-          step.use === END_VERB ||
-          (called !== null && blockEnds(called, new Set())))
+          ends(step.use) ||
+          (called !== null && blockReaches(called, ends, new Set())))
       ) {
-        out.push(raise('RETURN_IN_CONCURRENT_BRANCH', { stepId: step.id, ...boardOn(board) }))
+        out.push(raise('RETURN_IN_CONCURRENT_BRANCH', subject))
+      }
+      if (
+        concurrent &&
+        (waits(step.use) || (called !== null && blockReaches(called, waits, new Set())))
+      ) {
+        out.push(raise('WAIT_IN_CONCURRENT_BRANCH', subject))
       }
       // Once inside a concurrent branch, everything below is: a nested
       // `concurrent: false` fork still runs beside its enclosing siblings.

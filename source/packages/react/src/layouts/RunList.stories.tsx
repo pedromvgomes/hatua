@@ -12,6 +12,7 @@ import { RunList } from './RunList'
 
 const HISTORY: ExecutionSummary[] = [
   { runId: 'run_8f2', status: 'failed', startedAt: '2026-08-18T07:00:00.000Z', durationMs: 1470 },
+  { runId: 'run_8a0', status: 'waiting', startedAt: '2026-08-18T06:30:00.000Z' },
   { runId: 'run_7c9', status: 'running', startedAt: '2026-08-18T06:00:00.000Z' },
   { runId: 'run_6b4', status: 'succeeded', startedAt: '2026-08-17T07:00:00.000Z', durationMs: 920 },
   {

@@ -29,6 +29,10 @@ of them belongs in a schema:
 - a `core.return` or `core.end` inside a branch of a concurrent fork (`RETURN_IN_CONCURRENT_BRANCH`)
 - a `use` outside the grammar — `core.<verb>@N`, `component.<dotted path>@N` or `block.<slug>`,
   with N a positive integer and no version on a `block.` (`COMPONENT_MALFORMED`)
+- a `core.wait` or `core.signal` inside a branch of a concurrent fork (`WAIT_IN_CONCURRENT_BRANCH`)
+- a `core.wait` with both or neither of `for` and `until` (`WAIT_DURATION_AMBIGUOUS`)
+- a literal `until` that is not an RFC 3339 date-time, or a literal `for` or `timeout` that is not a
+  number above zero (`WAIT_VALUE_INVALID`)
 - an empty loop
 - a `conn` field pointing at a connection whose type does not match its `conn_type`
 - a connection with a null `ref` (blocks publish, not editing)
@@ -48,9 +52,9 @@ source so neither can drift from the other:
 
 - `definition-diagnostics.yaml` — the document's diagnostic codes and what each blocks, emitted to
   `packages/model/src/generated/diagnostics.ts` and `sdk/go/diagnostics.gen.go`.
-- `core-manifests.yaml` — the Component Manifests for the verbs under `core.`: the ten step verbs
+- `core-manifests.yaml` — the Component Manifests for the verbs under `core.`: the twelve step verbs
   (`core.fork`, `core.repeat`, `core.for_each`, `core.try`, `core.end`, `core.fail`,
-  `core.stop`, `core.map`, `core.set_var`, `core.return`) and the two triggers (`core.manual`, `core.schedule`). No Host
+  `core.stop`, `core.map`, `core.set_var`, `core.return`, `core.wait`, `core.signal`) and the two triggers (`core.manual`, `core.schedule`). No Host
   may declare a `core.` verb (ADR-0014), so Hatua ships these itself. The file is validated
   against `component-manifest.schema.yaml` at generation time and emitted as `coreManifests` in
   `packages/schema/src/generated/core.ts` and as `coreManifests` in `sdk/go/core.gen.go`.

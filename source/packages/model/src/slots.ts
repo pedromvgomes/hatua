@@ -242,10 +242,16 @@ export const MANUAL_VERB = 'core.manual@1'
 /** The Trigger verb that fires on a cron expression. */
 export const SCHEDULE_VERB = 'core.schedule@1'
 
+/** The Step verb that parks the run until a time passes. */
+export const WAIT_VERB = 'core.wait@1'
+
+/** The Step verb that parks the run until a named signal arrives. */
+export const SIGNAL_VERB = 'core.signal@1'
+
 /** The core Trigger verbs the runner implements; any other core Trigger is an unknown Component. */
 export const CORE_TRIGGER_VERBS: ReadonlySet<string> = new Set([MANUAL_VERB, SCHEDULE_VERB])
 
-/** The core Step verbs the runner implements; any other core Step is an unknown Component. */
+/** The core Step verbs a definition may use; any other core Step is an unknown Component. */
 export const CORE_STEP_VERBS: ReadonlySet<string> = new Set([
   FORK_VERB,
   REPEAT_VERB,
@@ -255,6 +261,8 @@ export const CORE_STEP_VERBS: ReadonlySet<string> = new Set([
   SET_VAR_VERB,
   MAPPING_VERB,
   RETURN_VERB,
+  WAIT_VERB,
+  SIGNAL_VERB,
 ])
 
 /** The `core.manual` field whose value decides the Trigger's outputs. */

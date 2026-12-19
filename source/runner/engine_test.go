@@ -2192,6 +2192,22 @@ func TestEngineTryRunsItsHandlerWithTheFailureOnceAttemptsRunOut(t *testing.T) {
 	}
 }
 
+func TestEngineTryRunsItsBodyOnceWhenAttemptsIsBlankByTheValidatorsWhitespaceSet(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup())
+
+	_, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition(`{ attempts: "\uFEFF" }`, lookupBody)), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if got := lookups(rec); got != 1 {
+		t.Fatalf("crm.lookup called %d times, want 1", got)
+	}
+	if want := []string{"cust-Ada", "after 1"}; !slices.Equal(sentTo(rec), want) {
+		t.Fatalf("sent to %v, want %v", sentTo(rec), want)
+	}
+}
+
 func TestEngineTryRunsItsBodyOnceWhenAttemptsIsLeftEmpty(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))

@@ -386,3 +386,43 @@ scenarios:
         - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: mailbox } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: mailbox }
+
+  # ---- a field nobody has filled in -----------------------------------------
+
+  - name: >-
+      an optional connection field left empty is unset, not a connection named
+      nothing
+    connections: [{ ref: cx_mail, type: email }]
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      connections: []
+      steps:
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: "" } }
+    expect: []
+
+  - name: and so is one holding only whitespace
+    connections: [{ ref: cx_mail, type: email }]
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      connections: []
+      steps:
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: "  \t " } }
+    expect: []
+
+  - name: and one holding only a byte order mark, which ECMAScript trims
+    connections: [{ ref: cx_mail, type: email }]
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      connections: []
+      steps:
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: "\uFEFF" } }
+    expect: []

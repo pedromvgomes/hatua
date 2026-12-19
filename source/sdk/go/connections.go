@@ -1,7 +1,5 @@
 package hatua
 
-import "strings"
-
 // Connection rules. Two families, and they fail at different moments on purpose.
 //
 // The mirror of packages/model/src/connections.ts, and the only rules in either
@@ -38,7 +36,7 @@ type ConnectionTypes struct {
 // says nothing about, which is exactly the divergence the corpus exists to
 // catch.
 func established(ref *string) bool {
-	return ref != nil && strings.TrimSpace(*ref) != ""
+	return ref != nil && !Blank(*ref)
 }
 
 // UnresolvedConnections reports a connection with no ref, which was never
@@ -93,7 +91,9 @@ func MismatchedConnections(
 				continue
 			}
 			id, ok := values[field.K].(string)
-			if !ok {
+			// A field nobody has filled in is unset, not a connection named
+			// nothing; `req:` reports it in words the user can act on.
+			if !ok || Blank(id) {
 				continue
 			}
 

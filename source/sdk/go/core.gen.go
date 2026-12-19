@@ -120,6 +120,32 @@ var coreManifests = []Manifest{
 		Outputs: []Output{},
 	},
 	{
+		Kind:  KindComponent,
+		Use:   "core.wait@1",
+		Name:  "Wait",
+		Group: "Built-in",
+		Blurb: "Pause the workflow for a while, or until a set time.",
+		Fields: []Field{
+			{Kind: "number", K: "for", Label: "Wait for", Hint: "How many milliseconds to pause. Fill in this or \"Wait until\", not both.", Placeholder: "60000"},
+			{Kind: "text", K: "until", Label: "Wait until", Hint: "The date and time to resume at, such as 2030-01-31T09:00:00Z. Fill in this or \"Wait for\", not both.", Placeholder: "2030-01-31T09:00:00Z"},
+		},
+		Outputs: []Output{},
+	},
+	{
+		Kind:  KindComponent,
+		Use:   "core.signal@1",
+		Name:  "Wait for a signal",
+		Group: "Built-in",
+		Blurb: "Pause the workflow until something outside sends it a signal.",
+		Fields: []Field{
+			{Kind: "text", K: "name", Label: "Signal name", Req: true, Hint: "The name the signal arrives under."},
+			{Kind: "number", K: "timeout", Label: "Give up after", Hint: "How many milliseconds to wait before the step fails. Wait without limit, if left empty.", Placeholder: "3600000"},
+		},
+		Outputs: []Output{
+			{K: "payload", Label: "Signal data", T: "object"},
+		},
+	},
+	{
 		Kind:  KindTrigger,
 		Use:   "core.manual@1",
 		Name:  "Run manually",

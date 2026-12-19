@@ -9,11 +9,14 @@ package hatua
 // as succeeded, FailVerb as failed with an error a core.try catches, and
 // StopVerb as failed with an error nothing catches. ManualVerb and ScheduleVerb
 // are Trigger verbs: a run started by hand, and a run started on a cron
-// schedule.
+// schedule. WaitVerb parks the run until a time passes and SignalVerb until a
+// named signal arrives.
 const (
 	EndVerb      = "core.end@1"
 	FailVerb     = "core.fail@1"
 	StopVerb     = "core.stop@1"
+	WaitVerb     = "core.wait@1"
+	SignalVerb   = "core.signal@1"
 	ManualVerb   = "core.manual@1"
 	ScheduleVerb = "core.schedule@1"
 )
@@ -95,10 +98,10 @@ func indexByUse(manifests []Manifest) map[string]Manifest {
 	return byUse
 }
 
-// coreStepVerbs are the core Step verbs the runner implements; any other core
+// coreStepVerbs are the core Step verbs a definition may use; any other core
 // Step is an unknown Component, even when a manifest declares it.
 var coreStepVerbs = map[string]bool{
 	ForkVerb: true, RepeatVerb: true, ForEachVerb: true, TryVerb: true,
 	EndVerb: true, FailVerb: true, StopVerb: true, SetVarVerb: true,
-	MappingVerb: true, ReturnVerb: true,
+	MappingVerb: true, ReturnVerb: true, WaitVerb: true, SignalVerb: true,
 }

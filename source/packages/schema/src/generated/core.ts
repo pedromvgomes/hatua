@@ -199,6 +199,60 @@ export const coreManifests: readonly Manifest[] = [
     outputs: [],
   },
   {
+    kind: 'component',
+    use: 'core.wait@1',
+    name: 'Wait',
+    group: 'Built-in',
+    blurb: 'Pause the workflow for a while, or until a set time.',
+    fields: [
+      {
+        k: 'for',
+        label: 'Wait for',
+        kind: 'number',
+        ph: '60000',
+        hint: 'How many milliseconds to pause. Fill in this or "Wait until", not both.',
+      },
+      {
+        k: 'until',
+        label: 'Wait until',
+        kind: 'text',
+        ph: '2030-01-31T09:00:00Z',
+        hint: 'The date and time to resume at, such as 2030-01-31T09:00:00Z. Fill in this or "Wait for", not both.',
+      },
+    ],
+    outputs: [],
+  },
+  {
+    kind: 'component',
+    use: 'core.signal@1',
+    name: 'Wait for a signal',
+    group: 'Built-in',
+    blurb: 'Pause the workflow until something outside sends it a signal.',
+    fields: [
+      {
+        k: 'name',
+        label: 'Signal name',
+        kind: 'text',
+        req: true,
+        hint: 'The name the signal arrives under.',
+      },
+      {
+        k: 'timeout',
+        label: 'Give up after',
+        kind: 'number',
+        ph: '3600000',
+        hint: 'How many milliseconds to wait before the step fails. Wait without limit, if left empty.',
+      },
+    ],
+    outputs: [
+      {
+        k: 'payload',
+        label: 'Signal data',
+        t: 'object',
+      },
+    ],
+  },
+  {
     kind: 'trigger',
     use: 'core.manual@1',
     name: 'Run manually',

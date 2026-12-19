@@ -2,6 +2,7 @@ package hatua
 
 import (
 	"fmt"
+	"math"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -199,6 +200,21 @@ func scalarText(value any) string {
 	}
 }
 
+// Blank: a string of nothing but whitespace, by the ECMAScript String.prototype.trim
+// set so the builder and this validator agree on every string. strings.TrimSpace
+// differs at U+0085 (trimmed there, not by ECMAScript) and U+FEFF (the reverse).
+func Blank(s string) bool {
+	return strings.TrimFunc(s, func(r rune) bool {
+		switch {
+		case r >= 0x09 && r <= 0x0D, r == ' ', r == 0xA0, r == 0x1680,
+			r >= 0x2000 && r <= 0x200A, r == 0x2028, r == 0x2029,
+			r == 0x202F, r == 0x205F, r == 0x3000, r == 0xFEFF:
+			return true
+		}
+		return false
+	}) == ""
+}
+
 // unfilled: empty means empty — absent, nil, or a string of nothing but
 // whitespace. `false` and `0` are values.
 func unfilled(value any) bool {
@@ -206,9 +222,23 @@ func unfilled(value any) bool {
 	case nil:
 		return true
 	case string:
-		return strings.TrimSpace(held) == ""
+		return Blank(held)
 	case []any:
 		return len(held) == 0
+	default:
+		return false
+	}
+}
+
+// resumeAbsent: scalar absence for the waiting verbs' resume fields — nil or a
+// string of nothing but whitespace. Any other value, an empty list included, is
+// supplied and has to be a valid instant or duration.
+func resumeAbsent(value any) bool {
+	switch held := value.(type) {
+	case nil:
+		return true
+	case string:
+		return Blank(held)
 	default:
 		return false
 	}
@@ -447,6 +477,48 @@ func unknownName(names map[string]string, use string) string {
 	return DisplayVerb(use)
 }
 
+// resumeField is a waiting verb's field that says when the run resumes: a
+// duration in milliseconds, or the instant to resume at.
+type resumeField struct {
+	key      string
+	expected string
+	valid    func(any) bool
+}
+
+// Any string under a `number` field is a Template, and its Slot check owns it.
+func validDuration(value any) bool {
+	switch held := expressions.Normalize(value).(type) {
+	case string:
+		return true
+	case float64:
+		return held > 0 && !math.IsInf(held, 1)
+	default:
+		return false
+	}
+}
+
+// A `text` field's value is judged only when it holds no `{{ }}`, because an
+// expression is typed by its Slot and checked when it runs.
+func validInstant(value any) bool {
+	text, ok := value.(string)
+	return ok && (strings.Contains(text, "{{") || expressions.ValidInstantText(text))
+}
+
+const (
+	durationExpected = "a number of milliseconds above zero"
+	instantExpected  = "a date and time with an offset, such as 2030-01-31T09:00:00Z"
+)
+
+// resumeFields lists each waiting verb's resume fields in the order
+// CodeWaitValueInvalid reports them.
+var resumeFields = map[string][]resumeField{
+	WaitVerb: {
+		{key: "for", expected: durationExpected, valid: validDuration},
+		{key: "until", expected: instantExpected, valid: validInstant},
+	},
+	SignalVerb: {{key: "timeout", expected: durationExpected, valid: validDuration}},
+}
+
 // MalformedContainers holds the verbs Hatua interprets structurally to what
 // they mean. Read from the tree rather than from a manifest, because a manifest
 // cannot express them: a fork's branches and a loop's body are positions in the
@@ -475,6 +547,24 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 			out = append(out, raise(CodeConcurrentOnNonFork, subject, nil))
 		}
 
+		// Exactly one of `for` and `until` says when the run resumes, and no
+		// manifest can state "one of". Both are manifest fields, so an empty
+		// string and an absent key read the same.
+		if step.Use == WaitVerb && resumeAbsent(step.With["for"]) == resumeAbsent(step.With["until"]) {
+			out = append(out, raise(CodeWaitDurationAmbiguous, subject, nil))
+		}
+
+		for _, field := range resumeFields[step.Use] {
+			value := step.With[field.key]
+			if !resumeAbsent(value) && !field.valid(value) {
+				subject.FieldKey = field.key
+				out = append(out, raise(CodeWaitValueInvalid, subject, map[string]string{
+					"expected": field.expected,
+				}))
+				subject.FieldKey = ""
+			}
+		}
+
 		// One code for both loop verbs: the mistake is the same and so is the
 		// fix, and the message names neither.
 		if (step.Use == ForEachVerb || step.Use == RepeatVerb) && len(step.Steps) == 0 {
@@ -484,7 +574,7 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		// Read from the tree rather than from With, because that is where it
 		// lives: FieldKindTypes has no mappable boolean, so a condition under
 		// With would type-check as text — see RepeatSlot.
-		if step.Use == RepeatVerb && strings.TrimSpace(step.Until) == "" {
+		if step.Use == RepeatVerb && Blank(step.Until) {
 			out = append(out, raise(CodeRepeatHasNoCondition, subject, nil))
 		}
 
@@ -544,51 +634,57 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 	return out
 }
 
-// ReturnsInConcurrentBranches reports a core.return or core.end anywhere in a
-// branch of a concurrent fork, nested forks included. Both carry a value out,
-// and which branch's would win depends on timing. core.fail and core.stop stay
-// legal: the first failure cancels the siblings and fails the fork.
+// ReturnsInConcurrentBranches reports, anywhere in a branch of a concurrent
+// fork, nested forks included, a core.return or core.end
+// (CodeReturnInConcurrentBranch) and a core.wait or core.signal
+// (CodeWaitInConcurrentBranch). The first two carry a value out, and which
+// branch's would win depends on timing; a parked branch would need a resume
+// state of its own beside the others. core.fail and core.stop stay legal: the
+// first failure cancels the siblings and fails the fork.
 //
 // A core.return in a block a branch calls returns from that block, not from
-// the fork's Board, so it is not reported. A core.end in that block, or in any
-// block it calls in turn, ends the whole run, so it races exactly as one
-// written in the branch does: it is reported once, on the call, because the
-// same block may be called legally from outside a concurrent branch
-// (ADR-0039).
+// the fork's Board, so it is not reported. A core.end or a wait in that block,
+// or in any block it calls in turn, ends or parks the whole run, so it races
+// exactly as one written in the branch does: it is reported once, on the call,
+// because the same block may be called legally from outside a concurrent
+// branch (ADR-0039, ADR-0042).
 func ReturnsInConcurrentBranches(doc Definition) []Diagnostic {
 	out := []Diagnostic{}
-	// blockEnds says whether a core.end is reachable from a block, through
-	// every region and every block it calls. seen holds the blocks this search
-	// has entered, so a cycle terminates; an unknown id is CodeBlockUnknown's
-	// to report.
-	var blockEnds func(id string, seen map[string]bool) bool
-	blockEnds = func(id string, seen map[string]bool) bool {
+	// blockReaches says whether a step matching is reachable from a block,
+	// through every region and every block it calls. seen holds the blocks this
+	// search has entered, so a cycle terminates; an unknown id is
+	// CodeBlockUnknown's to report.
+	var blockReaches func(id string, matching func(string) bool, seen map[string]bool) bool
+	blockReaches = func(id string, matching func(string) bool, seen map[string]bool) bool {
 		block := BlockOf(doc, id)
 		if block == nil || seen[id] {
 			return false
 		}
 		seen[id] = true
-		ends := false
+		reached := false
 		WalkSteps(block.Steps, func(step Step) {
-			if ends {
+			if reached {
 				return
 			}
 			called, isCall := BlockIDOf(step.Use)
-			ends = step.Use == EndVerb || (isCall && blockEnds(called, seen))
+			reached = matching(step.Use) || (isCall && blockReaches(called, matching, seen))
 		})
-		return ends
+		return reached
 	}
+	ends := func(use string) bool { return use == EndVerb }
+	waits := func(use string) bool { return use == WaitVerb || use == SignalVerb }
 	var walk func(board BoardID, steps []Step, concurrent bool)
 	walk = func(board BoardID, steps []Step, concurrent bool) {
 		for _, step := range steps {
 			called, isCall := BlockIDOf(step.Use)
-			if concurrent && (step.Use == ReturnVerb || step.Use == EndVerb ||
-				(isCall && blockEnds(called, map[string]bool{}))) {
-				out = append(out, raise(
-					CodeReturnInConcurrentBranch,
-					Diagnostic{StepID: step.ID, BlockID: board},
-					nil,
-				))
+			subject := Diagnostic{StepID: step.ID, BlockID: board}
+			if concurrent && (step.Use == ReturnVerb || ends(step.Use) ||
+				(isCall && blockReaches(called, ends, map[string]bool{}))) {
+				out = append(out, raise(CodeReturnInConcurrentBranch, subject, nil))
+			}
+			if concurrent && (waits(step.Use) ||
+				(isCall && blockReaches(called, waits, map[string]bool{}))) {
+				out = append(out, raise(CodeWaitInConcurrentBranch, subject, nil))
 			}
 			// Once inside a concurrent branch, everything below is: a nested
 			// `concurrent: false` fork still runs beside its enclosing siblings.
@@ -861,7 +957,7 @@ func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix str
 	for _, item := range items {
 		fields, _ := item.(map[string]any)
 		key, _ := fields["k"].(string)
-		if strings.TrimSpace(key) == "" {
+		if Blank(key) {
 			out = append(out, raise(CodeTriggerInputKeyMissing, subject, nil))
 			continue
 		}
@@ -970,7 +1066,7 @@ func ExpressionRules(
 			// condition is RepeatHasNoCondition's — both already say so.
 			// Checking it too reports "blank is not a boolean" beside "this has
 			// no condition", which is one gap described twice.
-			if strings.TrimSpace(slot.Template) == "" {
+			if Blank(slot.Template) {
 				return
 			}
 			if !built {

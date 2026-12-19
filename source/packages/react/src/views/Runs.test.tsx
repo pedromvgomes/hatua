@@ -261,6 +261,7 @@ describe('what the map says about the run', () => {
     const card = (await screen.findByText('Something retired')).closest('li')
     expect(card?.textContent).not.toContain('Ran')
     expect(card?.textContent).not.toContain('Waiting')
+    expect(card?.textContent).not.toContain('Queued')
   })
 
   it('reports no diagnostics, because history is not fixable', async () => {
