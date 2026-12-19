@@ -689,3 +689,118 @@ func TestObserversAreToldOfACheckpointAHandlerSaves(t *testing.T) {
 	}
 	requireBalanced(t, log)
 }
+
+type detachedKey struct{}
+
+// detachingObserver returns, from each Started method, a context of its own
+// that is not derived from the one it is given: a cancelCtx of its own,
+// carrying the trail of Started calls so far under detachedKey.
+type detachingObserver struct {
+	NopObserver
+	own context.Context
+}
+
+func detaching(t *testing.T) *detachingObserver {
+	own, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	return &detachingObserver{own: own}
+}
+
+func (o *detachingObserver) detach(ctx context.Context, name string) context.Context {
+	trail, _ := ctx.Value(detachedKey{}).([]string)
+	return context.WithValue(o.own, detachedKey{}, append(slices.Clone(trail), name))
+}
+
+func (o *detachingObserver) RunStarted(ctx context.Context, _ RunInfo) context.Context {
+	return o.detach(ctx, "run")
+}
+
+func (o *detachingObserver) StepStarted(ctx context.Context, info StepInfo) context.Context {
+	return o.detach(ctx, "step "+info.Path)
+}
+
+func (o *detachingObserver) AttemptStarted(ctx context.Context, info AttemptInfo) context.Context {
+	return o.detach(ctx, "attempt "+info.Path)
+}
+
+func TestTheContextAStartedMethodReturnsKeepsTheRunsCancelCause(t *testing.T) {
+	own, cancelOwn := context.WithCancel(context.Background())
+	defer cancelOwn()
+	e := engineWith(t, WithObserver(&recordingObserver{name: "a", calls: new([]string), started: func(context.Context) context.Context {
+		return context.WithValue(own, ctxKey("trail"), []string{"own"})
+	}}))
+	base, cancel := context.WithCancelCause(context.Background())
+	ctx := e.runStarted(base, RunInfo{})
+	child, cancelChild := context.WithCancel(ctx)
+	defer cancelChild()
+
+	if trail := trailOf(ctx); !slices.Equal(trail, []string{"own"}) {
+		t.Fatalf("trail = %v, want the Observer's value", trail)
+	}
+	cause := errors.New("stopped")
+	cancel(cause)
+	for name, c := range map[string]context.Context{"returned": ctx, "derived": child} {
+		if err := await(c.Done(), "the "+name+" context to be cancelled"); err != nil {
+			t.Fatal(err)
+		}
+		if got := context.Cause(c); got != cause {
+			t.Errorf("Cause of the %s context = %v, want the run's", name, got)
+		}
+	}
+	if own.Err() != nil {
+		t.Error("cancelling the run cancelled the Observer's own context")
+	}
+}
+
+func TestCancellingARunReachesAHandlerUnderADetachedObserversContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var trail []string
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(hctx context.Context, _ map[string]any) (map[string]any, error) {
+		trail, _ = hctx.Value(detachedKey{}).([]string)
+		cancel()
+		if err := await(hctx.Done(), "the Handler's context to be cancelled"); err != nil {
+			return nil, err
+		}
+		return nil, hctx.Err()
+	}
+	engine, _ := storeEngine(t, handlers, nil, WithObserver(detaching(t)))
+
+	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	if want := []string{"run", "step lookup", "attempt lookup"}; !slices.Equal(trail, want) {
+		t.Errorf("Handler saw trail %v, want %v", trail, want)
+	}
+}
+
+func TestALostSessionCancelsAHandlerUnderADetachedObserversContext(t *testing.T) {
+	store, storeClock := newSpyStore()
+	handlers := standardHandlers(&recorder{})
+	var clock *tickerClock
+	var cause error
+	var trail []string
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		trail, _ = ctx.Value(detachedKey{}).([]string)
+		storeClock.Advance(testTTL + 1)
+		clock.ticker(t).tick()
+		if err := await(ctx.Done(), "the Handler's context to be cancelled"); err != nil {
+			return nil, err
+		}
+		cause = context.Cause(ctx)
+		return nil, ctx.Err()
+	}
+	engine, c := storeEngine(t, handlers, store, WithObserver(detaching(t)))
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	if !errors.Is(cause, ErrSessionLost) {
+		t.Errorf("Handler's cancel cause = %v, want the lost Session", cause)
+	}
+	if want := []string{"run", "step guard", "step guard.slow", "attempt guard.slow"}; !slices.Equal(trail, want) {
+		t.Errorf("Handler saw trail %v, want %v", trail, want)
+	}
+}

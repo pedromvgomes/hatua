@@ -112,19 +112,29 @@ type CheckpointInfo struct {
 // change the run's outcome: its methods return nothing but a context, and a
 // panic in one is recovered.
 //
-// Each Started method returns the context its work runs under, which is how
-// an Observer nests what it opens (a span) around the work and around what
-// the work calls. A Started method that returns nil leaves the work on the
-// context it was given. The matching Finished method is handed the context
-// that Started method returned, so an Observer finds what it opened there.
+// Each Started method returns a context whose values its work runs under,
+// which is how an Observer nests what it opens (a span) around the work and
+// around what the work calls. Only the returned context's values are adopted:
+// its cancellation, deadline and cancel cause are not, and the work stays
+// cancelled when the caller cancels the run or the run's Session is lost. A
+// Started method returns its argument, or a context derived from it that adds
+// values; one that returns nil leaves the work on the context it was given.
+// The matching Finished method is handed a context carrying the values that
+// Started method returned, so an Observer finds what it opened there.
 //
 // A Step the run replays from its journal on resume fires no event. An
 // Observer embeds NopObserver and overrides the events it wants.
 type Observer interface {
+	// RunStarted returns the context whose values the run executes under;
+	// the run keeps ctx's cancellation and deadline.
 	RunStarted(ctx context.Context, info RunInfo) context.Context
 	RunFinished(ctx context.Context, end RunEnd)
+	// StepStarted returns the context whose values the Step executes under;
+	// the Step keeps ctx's cancellation and deadline.
 	StepStarted(ctx context.Context, info StepInfo) context.Context
 	StepFinished(ctx context.Context, end StepEnd)
+	// AttemptStarted returns the context whose values the attempt executes
+	// under; the attempt keeps ctx's cancellation and deadline.
 	AttemptStarted(ctx context.Context, info AttemptInfo) context.Context
 	AttemptFinished(ctx context.Context, end AttemptEnd)
 	Checkpointed(ctx context.Context, info CheckpointInfo)
@@ -209,18 +219,67 @@ func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 }
 
 // started calls call on each Observer with the context the one before it
-// returned. An Observer that panics or returns nil leaves the context as it
-// was.
+// returned, and adopts only the values of what each returns: the result is
+// done, has a deadline and has a cancel cause exactly when ctx does. An
+// Observer that panics or returns nil leaves the context as it was.
 func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) context.Context {
+	base := ctx
 	for _, o := range e.observers {
 		in := ctx
 		e.guard(ctx, event, o, func() {
 			if next := call(o, in); next != nil {
-				ctx = next
+				ctx = observedContext{Context: base, values: next}
 			}
 		})
 	}
 	return ctx
+}
+
+// observedContext is cancelled, timed and caused by its embedded context and
+// carries the values of values, falling back to the embedded context's. An
+// Observer's context that is not derived from the one it was given, or that
+// cancels on its own, otherwise detaches the work from the run's cancellation.
+type observedContext struct {
+	context.Context
+	values context.Context
+}
+
+// Value resolves the context package's own key for the nearest cancelCtx on
+// the embedded context. context.Cause reads the cause through it and
+// context.WithCancel attaches a child through it, so resolving it on values
+// reports a cause the run was not cancelled with, or none.
+func (c observedContext) Value(key any) any {
+	if key == cancelCtxKey {
+		return c.Context.Value(key)
+	}
+	if v := c.values.Value(key); v != nil {
+		return v
+	}
+	return c.Context.Value(key)
+}
+
+// cancelCtxKey is the unexported key context.Cause looks a cancelCtx up by,
+// captured by asking Cause for the cause of a context that records the key it
+// is asked for.
+var cancelCtxKey = func() any {
+	var p keyProbe
+	_ = context.Cause(&p)
+	return p.key
+}()
+
+// keyProbe is a cancelled context that records the first key it is asked for.
+type keyProbe struct {
+	context.Context
+	key any
+}
+
+func (p *keyProbe) Err() error { return context.Canceled }
+
+func (p *keyProbe) Value(key any) any {
+	if p.key == nil {
+		p.key = key
+	}
+	return nil
 }
 
 // notify calls call on each Observer.
