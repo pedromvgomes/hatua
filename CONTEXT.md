@@ -83,7 +83,8 @@ _Avoid_: lock, token, permit, handle
 **Component Manifest**:
 The declaration of a step or trigger type available to a **Workflow Definition** — its identity and
 its typed input and output contract. The SDKs ship the manifests for every `core.` verb; a **Host**
-declares the rest, under `component.`. Hatua never invents a **Host**'s.
+declares the rest, under `component.`. Hatua never invents a **Host**'s. One entry declares one
+**Component Version**, so a Component a run may still use has an entry per version.
 _Avoid_: node type, block, plugin, component spec
 
 **Canvas Mode**:
@@ -157,8 +158,24 @@ _Avoid_: highlight, focus, active steps, marked
 A step *type*, addressed by a verb whose root says who declares it — `core.fork` is Hatua's,
 `component.email.send` is a **Host**'s, `block.archive_entry` is this document's. A **Step** is an
 instance of one. Adding a Host component is adding a **Component Manifest** entry; no screen-level
-code follows.
+code follows. A `core.` or `component.` verb is always written with its **Component Version** —
+`core.fork@1` — and a person building a workflow never sees the suffix outside **Text Mode**.
 _Avoid_: block, plugin, node type, activity
+
+**Component Version**:
+The `@N` a `core.` or `component.` verb is written with, a positive integer that names one frozen
+behaviour and **Contract** of that **Component**. A change a run could observe is a new version
+declared beside the old one, never an edit to it, so a **Workflow Execution** that stops and resumes
+runs what it started with. A **Block** has none: the definition's own version pins it. A **Draft**
+is always held at the highest version the **Component Manifest** set declares, however an older one
+reached it; a **Published Version** keeps the versions it was published with (ADR-0041).
+_Avoid_: revision, release, semver, component release
+
+**Function Lock**:
+The `functions:` table of a **Workflow Definition**, pinning every **Function** it calls to a
+version — what a **Component Version** is to a **Step**, kept beside the calls rather than in them so
+an **Expression** stays as typed. The designer maintains it; it is never edited on the canvas.
+_Avoid_: lockfile, function versions, imports
 
 **Template**:
 The whole value of a mappable field — literal text with **Expression** holes in `{{ … }}`. What the
@@ -190,7 +207,8 @@ A named operation an **Expression** may call, always as `namespace.name(…)` �
 manifest; the format is identical and the only difference is who wrote the file. Hatua never
 implements a **Host**'s function: it reads the signature so the builder can offer and check it, and
 the **Host**'s runner supplies the code. The `(` is what distinguishes a call from a path, which is
-why a namespace needs no reserved word and a step may still be called `crm`.
+why a namespace needs no reserved word and a step may still be called `crm`. A call is written
+without a version; the definition's **Function Lock** says which version runs.
 _Avoid_: helper, macro, formula, built-in
 
 **Slot**:
