@@ -638,6 +638,12 @@ type RunInput struct {
 // Every Handler's context carries the idempotency key and attempt number of
 // the Step it runs, as IdempotencyKey and Attempt read them, the Step's
 // Checkpoint when the run has a Store, and the Resources WithResources gave.
+//
+// With WithObserver, the Engine's Observers are told of the run once Steps
+// have started, never of a run refused before them, and of each Step it runs,
+// each attempt of a Host Step and each Checkpoint a Handler saves (see
+// Observer). Each Started event has its Finished event however the work ends:
+// succeeded, failed, cancelled, on a lost Session or unwound by a panic.
 func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
@@ -676,24 +682,58 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := newPersister(e, def, in, now, scope, cancel)
-	var release func()
 	if e.store != nil {
-		stopKeepalive, err := e.openSession(ctx, persist)
-		if err != nil {
+		if err := e.openSession(ctx, persist); err != nil {
 			return Result{}, err
 		}
-		release = releaseSession(ctx, persist.session, e.sessionTTL, stopKeepalive)
-		defer release()
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, release)
+	return e.walk(ctx, def, in, handlers, scope, persist, false)
+}
+
+// observed reports whether the Engine has an Observer. Without one no event
+// is built, so a run reads its clock exactly as its record does.
+func (e *Engine) observed() bool {
+	return len(e.observers) > 0
 }
 
 // walk runs def's root Board against scope, persisting through persist, and
-// ends the run: its final commit, then the Session let go with release when
-// persist holds one, and the Result built. in names the run in its record. Run
-// and Resume both end here, so a resumed run finishes exactly as a fresh one
-// does.
-func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, release func()) (Result, error) {
+// ends the run: its final commit, then the Session let go when persist holds
+// one, and the Result built. in names the run in its record, and resumed
+// whether it carries on a stored Run State. Run and Resume both end here, so a
+// resumed run finishes exactly as a fresh one does.
+//
+// The run is told to the Engine's Observers from here, the one place a Result
+// exists: RunStarted first, and the run then executes under the context it
+// returned, which the Session's keepalive, every commit and the Session's
+// close derive from. RunFinished follows once the Session is released and the
+// record has ended. A Handler's panic, which walk lets through, still releases
+// the Session and is told as a failed run.
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool) (Result, error) {
+	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
+	if e.observed() {
+		info.StartedAt = e.clock()
+	}
+	ctx = e.runStarted(ctx, info)
+	release := func() {}
+	if persist.session != nil {
+		release = releaseSession(ctx, persist.session, e.sessionTTL, keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
+	}
+	// end is what RunFinished is told; ended reports the run reached its end
+	// rather than a panic unwinding it.
+	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
+	ended := false
+	defer func() {
+		release()
+		if !e.observed() {
+			return
+		}
+		if !ended {
+			end.FinishedAt, end.Failure = e.clock(), panicFailure()
+		}
+		end.Duration = end.FinishedAt.Sub(info.StartedAt)
+		e.runFinished(ctx, end)
+	}()
+
 	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)
@@ -754,25 +794,31 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	}
 	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
+	if e.observed() {
+		end.Status, end.FinishedAt = result.Execution.Status, rec.finished
+		if result.Status != StatusSucceeded {
+			end.Failure = observedFailure(failure, persist)
+		}
+	}
+	ended = true
 	return result, err
 }
 
-// openSession starts the Execution Session of p's run on the Engine's Store,
-// creates the run's Run State at Version 0, and starts the keepalive renewing
-// the Session, which loses the run through p when a renewal fails. It returns
-// the keepalive's stop. A Session started for a Run State it could not create
-// is closed again.
-func (e *Engine) openSession(ctx context.Context, p *persister) (stop func(), err error) {
+// openSession starts the Execution Session of p's run on the Engine's Store
+// and creates the run's Run State at Version 0. A Session started for a Run
+// State it could not create is closed again. The keepalive renewing the
+// Session is started by walk.
+func (e *Engine) openSession(ctx context.Context, p *persister) error {
 	session, err := e.store.StartSession(ctx, p.runID, e.sessionTTL)
 	if err != nil {
-		return nil, fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
+		return fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
 	}
 	p.session = session
 	if err := p.write(ctx); err != nil {
 		closeSession(ctx, session, e.sessionTTL)
-		return nil, fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
+		return fmt.Errorf("runner: run %q: create run state: %w", p.runID, err)
 	}
-	return keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = p.lose(err) }), nil
+	return nil
 }
 
 // releaseSession is the release of session, which stop's keepalive renews: it

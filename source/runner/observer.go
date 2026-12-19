@@ -66,15 +66,22 @@ type StepEnd struct {
 }
 
 // AttemptInfo is what an Observer is told when an attempt of a Step starts.
-// Attempt counts from 1 across the Step's retries.
+// Attempt counts from 1 across the Step's retries and resumes.
+//
+// An attempt its Policy retried after a failure carries that failure as
+// PreviousFailure and the wait the Policy applied before it as Delay. The
+// first attempt a Step makes in a walk carries neither, the first after a
+// resume included: the failure before it belongs to the walk that stopped.
 type AttemptInfo struct {
-	RunID     string
-	Path      string
-	StepID    string
-	Board     hatua.BoardID
-	Use       string
-	Attempt   int
-	StartedAt time.Time
+	RunID           string
+	Path            string
+	StepID          string
+	Board           hatua.BoardID
+	Use             string
+	Attempt         int
+	PreviousFailure *Failure
+	Delay           time.Duration
+	StartedAt       time.Time
 }
 
 // AttemptEnd is what an Observer is told when an attempt ends. Failure is

@@ -147,8 +147,13 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // A Step whose success the Run State holds at path does not run: it is
 // replayed instead, unless alwaysRuns holds for it. A `core.set_var` so held
 // on the walk of a concurrent fork's Branch writes its variable again instead
-// (see reapply).
-func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
+// (see reapply). Neither tells the Engine's Observers anything.
+//
+// A Step that runs does so under its own execution context, and under the
+// context StepStarted returned from it. StepFinished follows on every way out,
+// a panic unwinding through the Step included, once the record has marked the
+// Step ended.
+func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (next flow, err error) {
 	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		if step.Use == hatua.SetVarVerb && b.walk != nil && b.walk.concurrent {
 			return flowNext, b.reapply(scope, step)
@@ -159,12 +164,58 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	ctx, end := execctx.Entry(ctx)
 	defer end()
 	stepKey.Set(ctx, step.ID)
+	ctx, finish := b.startStep(ctx, step, path)
+	returned := false
+	defer func() { finish(err, !returned) }()
 	b.record.start(b.walk, step)
 	b.persist.start(path)
-	next, err := b.execute(ctx, scope, step, path)
+	next, err = b.execute(ctx, scope, step, path)
 	b.persist.ended(step, path, err)
 	b.record.finish(b.walk, step, err)
+	returned = true
 	return next, err
+}
+
+// startStep tells the Engine's Observers that step starts at path, and
+// returns the context it runs under and the function telling them it ended:
+// with err, or unwound by a panic when panicking. Nothing is told, and the
+// clock is not read, when the Engine has no Observer.
+func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, panicking bool)) {
+	if !b.engine.observed() {
+		return ctx, func(error, bool) {}
+	}
+	info := StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
+	ctx = b.engine.stepStarted(ctx, info)
+	return ctx, func(err error, panicking bool) {
+		end := StepEnd{StepInfo: info, Status: hatua.StepSucceeded, FinishedAt: b.engine.clock()}
+		end.Duration = end.FinishedAt.Sub(info.StartedAt)
+		end.Failure = observedFailure(err, b.persist)
+		if panicking {
+			end.Failure = panicFailure()
+		}
+		if end.Failure != nil {
+			end.Status = hatua.StepFailed
+		}
+		b.engine.stepFinished(ctx, end)
+	}
+}
+
+// observedFailure is the Failure an Observer is told for err, derived as
+// outcome derives the error the record holds for it, so a lost Session and a
+// cancellation carry the record's fixed text; nil when err is nil.
+func observedFailure(err error, p *persister) *Failure {
+	_, recorded := outcome(err, p.ownsLoss(err), p.runOwner())
+	if recorded == nil {
+		return nil
+	}
+	return &Failure{Code: recorded.Code, Message: recorded.Message, ErrorType: errorType(err, p.runOwner())}
+}
+
+// panicFailure is the Failure an Observer is told for a run, a Step or an
+// attempt a panic unwound. The panic's value is not told: its text can carry
+// the data events withhold.
+func panicFailure() *Failure {
+	return &Failure{Code: ErrorTypeError, Message: "the run panicked", ErrorType: ErrorTypeError}
 }
 
 // outcomeField is the `map` field of `core.end`, `core.fail` and `core.stop`
@@ -517,6 +568,9 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		backoff = milliseconds(int64(policy.BackoffMs))
 		timeout = milliseconds(int64(policy.TimeoutMs))
 	}
+	// retried is the error of the attempt before this one in this walk, nil
+	// on the first.
+	var retried error
 	for budget := 1; ; budget++ {
 		// The copy is taken before the attempt is committed and the
 		// cancellation check, so nothing slow sits between that check and
@@ -537,7 +591,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			return interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
 		attemptProp.Set(ctx, attempt)
-		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
+		out, err := b.attempt(ctx, step, path, attempt, in, timeout, retried, backoff)
 		if err == nil {
 			scope.RecordOutput(step.ID, out)
 			return b.complete(ctx, step, path, out)
@@ -546,10 +600,41 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 		if budget >= attempts || !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err) || errors.As(err, &marked) {
 			return err
 		}
+		retried = err
 		if err := wait(ctx, step, backoff); err != nil {
 			return err
 		}
 	}
+}
+
+// attempt is invoke, telling the Engine's Observers that the attempt started
+// and that it ended, a panic unwinding out of the Handler included. It is
+// called only once the attempt has begun, so an attempt the run abandons
+// before its Handler is called tells them nothing. retried is the failure of
+// the attempt before it in this walk, nil for the first, after which the
+// Policy waited delay.
+func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration, retried error, delay time.Duration) (out map[string]any, err error) {
+	if !b.engine.observed() {
+		return b.invoke(ctx, step, path, attempt, fields, timeout)
+	}
+	info := AttemptInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, Attempt: attempt, StartedAt: b.engine.clock()}
+	if retried != nil {
+		info.PreviousFailure, info.Delay = observedFailure(retried, b.persist), delay
+	}
+	ctx = b.engine.attemptStarted(ctx, info)
+	returned := false
+	defer func() {
+		end := AttemptEnd{AttemptInfo: info, FinishedAt: b.engine.clock()}
+		end.Duration = end.FinishedAt.Sub(info.StartedAt)
+		end.Failure = observedFailure(err, b.persist)
+		if !returned {
+			end.Failure = panicFailure()
+		}
+		b.engine.attemptFinished(ctx, end)
+	}()
+	out, err = b.invoke(ctx, step, path, attempt, fields, timeout)
+	returned = true
+	return out, err
 }
 
 // invoke calls step's Handler once, as attempt number attempt, bounded by
@@ -564,6 +649,9 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 // A Handler that fails after the run's context is done stops the run as
 // cancelled rather than failed, carrying both the context's cause and the
 // Step's error; a Session lost while the Handler ran is that cause.
+//
+// Each Checkpoint the Handler saves is told to the Engine's Observers, on the
+// context the Handler saved it on.
 func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration) (map[string]any, error) {
 	bounded := ctx
 	if timeout > 0 {
@@ -571,7 +659,13 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 		bounded, cancel = context.WithTimeout(ctx, timeout)
 		defer cancel()
 	}
-	out, err := b.handlers[step.Use](b.persist.handlerContext(bounded, path, attempt), fields)
+	var saved func(context.Context)
+	if b.engine.observed() {
+		saved = func(ctx context.Context) {
+			b.engine.checkpointed(ctx, CheckpointInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, SavedAt: b.engine.clock()})
+		}
+	}
+	out, err := b.handlers[step.Use](b.persist.handlerContext(bounded, path, attempt, saved), fields)
 	if err == nil {
 		return out, nil
 	}

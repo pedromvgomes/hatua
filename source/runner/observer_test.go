@@ -2,9 +2,15 @@ package runner
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"go.vipengele.org/commons/logging"
 	"go.vipengele.org/commons/logging/logtest"
@@ -139,4 +145,537 @@ func TestNopObserverReturnsTheContextItIsGiven(t *testing.T) {
 	if o.RunStarted(ctx, RunInfo{}) != ctx || o.StepStarted(ctx, StepInfo{}) != ctx || o.AttemptStarted(ctx, AttemptInfo{}) != ctx {
 		t.Fatal("a NopObserver's Started method changed the context")
 	}
+}
+
+// spanKey is the context key eventLog's Started methods put a token under,
+// which the matching Finished method expects to find again.
+type spanKey struct{}
+
+// eventLog is an Observer that logs every event as a line, checking that each
+// Finished method is handed the context its Started method returned and that
+// a Step's context carries the Step's execution context.
+type eventLog struct {
+	NopObserver
+	mu          sync.Mutex
+	lines       []string
+	runs        []RunInfo
+	runEnds     []RunEnd
+	attempts    []AttemptInfo
+	checkpoints []CheckpointInfo
+	// attemptStarted, when set, is called from AttemptStarted before it
+	// returns.
+	attemptStarted func(AttemptInfo)
+	// stepFinished, when set, is called from StepFinished.
+	stepFinished func(StepEnd)
+	// runCtx, when set, is the context RunStarted returns, given its own.
+	runCtx func(context.Context) context.Context
+}
+
+func (l *eventLog) add(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.lines = append(l.lines, line)
+}
+
+func (l *eventLog) all() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Clone(l.lines)
+}
+
+// expect adds a mismatch line unless ctx carries token.
+func (l *eventLog) expect(ctx context.Context, token string) {
+	if got, _ := ctx.Value(spanKey{}).(string); got != token {
+		l.add("mismatch: finished " + token + " on " + got)
+	}
+}
+
+func code(f *Failure) string {
+	if f == nil {
+		return ""
+	}
+	return " " + f.Code
+}
+
+func (l *eventLog) RunStarted(ctx context.Context, info RunInfo) context.Context {
+	l.mu.Lock()
+	l.runs = append(l.runs, info)
+	l.mu.Unlock()
+	l.add("run+")
+	if l.runCtx != nil {
+		ctx = l.runCtx(ctx)
+	}
+	return context.WithValue(ctx, spanKey{}, "run")
+}
+
+func (l *eventLog) RunFinished(ctx context.Context, end RunEnd) {
+	l.expect(ctx, "run")
+	l.mu.Lock()
+	l.runEnds = append(l.runEnds, end)
+	l.mu.Unlock()
+	l.add("run- " + string(end.Status) + code(end.Failure))
+}
+
+func (l *eventLog) StepStarted(ctx context.Context, info StepInfo) context.Context {
+	if step, _ := stepKey.Get(ctx); step != info.StepID {
+		l.add("mismatch: step " + info.StepID + " runs under the node of " + step)
+	}
+	l.add("step+ " + info.Path)
+	return context.WithValue(ctx, spanKey{}, "step "+info.Path)
+}
+
+func (l *eventLog) StepFinished(ctx context.Context, end StepEnd) {
+	l.expect(ctx, "step "+end.Path)
+	l.add("step- " + end.Path + " " + string(end.Status) + code(end.Failure))
+	if l.stepFinished != nil {
+		l.stepFinished(end)
+	}
+}
+
+func (l *eventLog) AttemptStarted(ctx context.Context, info AttemptInfo) context.Context {
+	l.mu.Lock()
+	l.attempts = append(l.attempts, info)
+	l.mu.Unlock()
+	l.add(fmt.Sprintf("attempt+ %s %d", info.Path, info.Attempt))
+	if l.attemptStarted != nil {
+		l.attemptStarted(info)
+	}
+	return context.WithValue(ctx, spanKey{}, fmt.Sprintf("attempt %s %d", info.Path, info.Attempt))
+}
+
+func (l *eventLog) AttemptFinished(ctx context.Context, end AttemptEnd) {
+	l.expect(ctx, fmt.Sprintf("attempt %s %d", end.Path, end.Attempt))
+	l.add(fmt.Sprintf("attempt- %s %d%s", end.Path, end.Attempt, code(end.Failure)))
+}
+
+func (l *eventLog) Checkpointed(ctx context.Context, info CheckpointInfo) {
+	l.expect(ctx, fmt.Sprintf("attempt %s %d", info.Path, Attempt(ctx)))
+	l.mu.Lock()
+	l.checkpoints = append(l.checkpoints, info)
+	l.mu.Unlock()
+	l.add("checkpoint " + info.Path)
+}
+
+// requireLines fails the test unless log holds want, in order.
+func requireLines(t *testing.T, log *eventLog, want []string) {
+	t.Helper()
+	if got := log.all(); !slices.Equal(got, want) {
+		t.Fatalf("events =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+}
+
+// requireBalanced fails the test unless every Started line has exactly one
+// Finished line, and no Finished method saw another context.
+func requireBalanced(t *testing.T, log *eventLog) {
+	t.Helper()
+	open := map[string]int{}
+	for _, line := range log.all() {
+		if strings.HasPrefix(line, "mismatch") {
+			t.Errorf("%s", line)
+			continue
+		}
+		kind, rest, _ := strings.Cut(line, " ")
+		if kind == "checkpoint" {
+			continue
+		}
+		name := strings.TrimRight(kind, "+-")
+		key := name
+		if name != "run" {
+			fields := strings.Fields(rest)
+			key += " " + fields[0]
+			if name == "attempt" {
+				key += " " + fields[1]
+			}
+		}
+		if strings.HasSuffix(kind, "+") {
+			open[key]++
+		} else if open[key]--; open[key] < 0 {
+			t.Errorf("%q finished without starting", key)
+		}
+	}
+	for key, n := range open {
+		if n != 0 {
+			t.Errorf("%q started %d more times than it finished", key, n)
+		}
+	}
+}
+
+// observedEngine is storeEngine with log registered as its Observer.
+func observedEngine(t *testing.T, handlers map[string]Handler, store Store, log *eventLog) (*Engine, *tickerClock) {
+	t.Helper()
+	return storeEngine(t, handlers, store, WithObserver(log))
+}
+
+func TestObserversAreToldEachAttemptOfARetriedStepWithTheFailureBeforeIt(t *testing.T) {
+	h := &policyHandler{answer: func(_ context.Context, attempt int) (map[string]any, error) {
+		if attempt < 3 {
+			return nil, errors.New("busy")
+		}
+		return map[string]any{"customer": "c"}, nil
+	}}
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = h.handle
+	log := &eventLog{}
+	engine, _ := observedEngine(t, handlers, nil, log)
+
+	if _, err := engine.Run(context.Background(), policyDefinition(t, "{ attempts: 3, backoff_ms: 2 }"), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ lookup",
+		"attempt+ lookup 1", "attempt- lookup 1 error",
+		"attempt+ lookup 2", "attempt- lookup 2 error",
+		"attempt+ lookup 3", "attempt- lookup 3",
+		"step- lookup succeeded",
+		"step+ done", "step- done succeeded",
+		"run- succeeded",
+	})
+	if first := log.attempts[0]; first.PreviousFailure != nil || first.Delay != 0 {
+		t.Errorf("first attempt = %+v, want no previous failure and no delay", first)
+	}
+	for _, a := range log.attempts[1:] {
+		if a.PreviousFailure == nil || a.PreviousFailure.Code != ErrorTypeError || a.Delay != 2*time.Millisecond {
+			t.Errorf("attempt %d = %+v, want the previous failure and a 2ms delay", a.Attempt, a)
+		}
+	}
+	run := log.runs[0]
+	if run.RunID != "run_1" || run.Workflow != "wf_policy" || run.WorkflowVersion != 1 || run.Trigger != "start" || run.Resumed {
+		t.Errorf("RunInfo = %+v, want run_1 of wf_policy v1, fired by start, fresh", run)
+	}
+}
+
+func TestObserversAreToldTheStepsInsideABlock(t *testing.T) {
+	log := &eventLog{}
+	engine, _ := observedEngine(t, standardHandlers(&recorder{}), nil, log)
+	def := loadDefinition(t, blockDefinition(`
+  - id: greet
+    name: Greet
+    params:
+      - { k: who, label: Who, t: text }
+    outputs: []
+    steps:
+      - id: send
+        use: mail.send
+        with: { to: "{{params.who}}" }`, `
+  - id: hello
+    use: block.greet
+    with: { who: "{{triggers.start.name}}" }`))
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ hello",
+		"step+ hello.greet/send",
+		"attempt+ hello.greet/send 1", "attempt- hello.greet/send 1",
+		"step- hello.greet/send succeeded",
+		"step- hello succeeded",
+		"run- succeeded",
+	})
+}
+
+func TestAResumedRunTellsObserversNothingOfTheStepsItReplays(t *testing.T) {
+	var fail atomic.Bool
+	fail.Store(true)
+	handlers := standardHandlers(&recorder{})
+	send := handlers["mail.send"]
+	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if fail.Load() {
+			return nil, errors.New("mail is down")
+		}
+		return send(ctx, f)
+	}
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ := observedEngine(t, handlers, store, log)
+	def := loadDefinition(t, flowDefinition)
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+		t.Fatal("Run with a failing send succeeded")
+	}
+	requireBalanced(t, log)
+	log.lines = nil
+	fail.Store(false)
+
+	if _, err := engine.Resume(context.Background(), def, "run_1"); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ notify",
+		"attempt+ notify 2", "attempt- notify 2",
+		"step- notify succeeded",
+		"step+ done", "step- done succeeded",
+		"run- succeeded",
+	})
+	if !log.runs[1].Resumed || log.runs[0].Resumed {
+		t.Errorf("Resumed = %t then %t, want false then true", log.runs[0].Resumed, log.runs[1].Resumed)
+	}
+	if resumed := log.attempts[len(log.attempts)-1]; resumed.PreviousFailure != nil || resumed.Delay != 0 {
+		t.Errorf("first attempt after the resume = %+v, want no previous failure and no delay", resumed)
+	}
+}
+
+func TestACancelledRunFinishesEverythingItStarted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		<-ctx.Done()
+		return nil, errors.New("secret input: Ada")
+	}
+	log := &eventLog{}
+	engine, _ := observedEngine(t, handlers, nil, log)
+
+	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ lookup",
+		"attempt+ lookup 1", "attempt- lookup 1 cancelled",
+		"step- lookup failed cancelled",
+		"run- failed cancelled",
+	})
+	if f := log.runEnds[0].Failure; strings.Contains(f.Message, "Ada") {
+		t.Errorf("run failure %+v carries the Handler's error text", f)
+	}
+}
+
+func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing.T) {
+	store, storeClock := newSpyStore()
+	handlers := standardHandlers(&recorder{})
+	var clock *tickerClock
+	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		storeClock.Advance(testTTL + 1)
+		clock.ticker(t).tick()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	log := &eventLog{}
+	engine, c := observedEngine(t, handlers, store, log)
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	requireLines(t, log, []string{
+		"run+",
+		"step+ guard",
+		"step+ guard.slow",
+		"attempt+ guard.slow 1", "attempt- guard.slow 1 session_lost",
+		"step- guard.slow failed session_lost",
+		"step- guard failed session_lost",
+		"run- failed session_lost",
+	})
+	if f := log.runEnds[0].Failure; f.Message != sessionLostMessage {
+		t.Errorf("run failure message = %q, want the record's %q", f.Message, sessionLostMessage)
+	}
+}
+
+func TestAHandlerPanicFinishesEverythingItStarted(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+		panic("the handler broke")
+	}
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ := observedEngine(t, handlers, store, log)
+
+	if got := recovered(func() { _, _ = engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
+		t.Fatalf("Run panicked with %v, want the Handler's panic", got)
+	}
+	requireBalanced(t, log)
+	if f := log.runEnds[0].Failure; f == nil || strings.Contains(f.Message, "broke") {
+		t.Errorf("run failure = %+v, want one that does not quote the panic", f)
+	}
+}
+
+func TestABlockedObserverOnOneBranchLeavesItsSiblingRunning(t *testing.T) {
+	bDone := make(chan struct{})
+	var once sync.Once
+	log := &eventLog{
+		attemptStarted: func(info AttemptInfo) {
+			if info.StepID == "a" {
+				if err := await(bDone, "branch b's Step to finish"); err != nil {
+					panic(err)
+				}
+			}
+		},
+		stepFinished: func(end StepEnd) {
+			if end.StepID == "b" {
+				once.Do(func() { close(bDone) })
+			}
+		},
+	}
+	store, _ := newTestStore()
+	engine, _ := observedEngine(t, sendHandlers(func(context.Context, string) error { return nil }), store, log)
+	def := loadDefinition(t, twoVarDefinition(`
+  - id: split
+    use: core.fork
+    branches:
+      - label: A
+        steps: [{ id: a, use: mail.send, with: { to: a } }]
+      - label: B
+        steps: [{ id: b, use: mail.send, with: { to: b } }]`))
+
+	// An Observer's panic is recovered, so a timed-out wait shows as a missing
+	// step- b before step- a, not as a crash.
+	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	requireBalanced(t, log)
+	lines := log.all()
+	if b, a := slices.Index(lines, "step- split.b succeeded"), slices.Index(lines, "attempt- split.a 1"); b < 0 || a < 0 || b > a {
+		t.Fatalf("events = %v, want b's Step to finish while a's AttemptStarted was blocked", lines)
+	}
+}
+
+func TestARunRefusedBeforeItsWalkTellsObserversNothing(t *testing.T) {
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ := observedEngine(t, standardHandlers(&recorder{}), store, log)
+	def := loadDefinition(t, flowDefinition)
+
+	unknown := startInput()
+	unknown.Trigger = "nope"
+	if _, err := engine.Run(context.Background(), def, unknown); !errors.Is(err, ErrUnknownTrigger) {
+		t.Fatalf("Run with an unknown trigger = %v", err)
+	}
+	held := startSession(t, store, "run_1")
+	if _, err := engine.Run(context.Background(), def, startInput()); !errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Run on a held Session = %v", err)
+	}
+	_ = held.Close(context.Background())
+	if _, err := engine.Resume(context.Background(), def, "run_2"); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Resume of a run never started = %v", err)
+	}
+	requireLines(t, log, nil)
+}
+
+type runValueKey struct{}
+
+// valueStore is a MemoryStore whose Sessions note, for each Commit after the
+// one creating the Run State, each Renew and each Close, whether its context
+// carries runValueKey.
+type valueStore struct {
+	*MemoryStore
+	renewed chan struct{}
+	mu      sync.Mutex
+	missing []string
+	seen    []string
+}
+
+func (s *valueStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &valueSession{Session: session, store: s}, nil
+}
+
+func (s *valueStore) note(ctx context.Context, method string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.seen = append(s.seen, method)
+	if ctx.Value(runValueKey{}) != "run" {
+		s.missing = append(s.missing, method)
+	}
+}
+
+type valueSession struct {
+	Session
+	store *valueStore
+}
+
+func (s *valueSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+	if expected != NoRunStateVersion {
+		s.store.note(ctx, "Commit")
+	}
+	return s.Session.Commit(ctx, expected, state, entries)
+}
+
+func (s *valueSession) Renew(ctx context.Context) error {
+	s.store.note(ctx, "Renew")
+	err := s.Session.Renew(ctx)
+	s.store.renewed <- struct{}{}
+	return err
+}
+
+func (s *valueSession) Close(ctx context.Context) error {
+	s.store.note(ctx, "Close")
+	return s.Session.Close(ctx)
+}
+
+func TestTheStoresContextsDeriveFromTheContextRunStartedReturned(t *testing.T) {
+	inner, _ := newTestStore()
+	store := &valueStore{MemoryStore: inner, renewed: make(chan struct{}, 1)}
+	handlers := standardHandlers(&recorder{})
+	lookup := handlers["crm.lookup"]
+	var clock *tickerClock
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		clock.ticker(t).tick()
+		if err := await(asClosed(store.renewed), "the keepalive's Renew"); err != nil {
+			return nil, err
+		}
+		return lookup(ctx, f)
+	}
+	log := &eventLog{runCtx: func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, runValueKey{}, "run")
+	}}
+	engine, c := observedEngine(t, handlers, store, log)
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	for _, method := range []string{"Commit", "Renew", "Close"} {
+		if !slices.Contains(store.seen, method) {
+			t.Errorf("the run made no %s", method)
+		}
+	}
+	if len(store.missing) > 0 {
+		t.Errorf("Session calls %v were made on a context RunStarted did not return", store.missing)
+	}
+}
+
+// asClosed is a channel closed once ch receives.
+func asClosed(ch <-chan struct{}) <-chan struct{} {
+	done := make(chan struct{})
+	go func() {
+		<-ch
+		close(done)
+	}()
+	return done
+}
+
+func TestObserversAreToldOfACheckpointAHandlerSaves(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	lookup := handlers["crm.lookup"]
+	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if err := SaveCheckpoint(ctx, map[string]string{"secret": "Ada"}); err != nil {
+			return nil, err
+		}
+		return lookup(ctx, f)
+	}
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ := observedEngine(t, handlers, store, log)
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	lines := log.all()
+	if at := slices.Index(lines, "checkpoint lookup"); at < 0 || lines[at-1] != "attempt+ lookup 1" || lines[at+1] != "attempt- lookup 1" {
+		t.Fatalf("events = %v, want the checkpoint inside lookup's attempt", lines)
+	}
+	if got := log.checkpoints[0]; got.RunID != "run_1" || got.StepID != "lookup" || got.Use != "crm.lookup" {
+		t.Errorf("CheckpointInfo = %+v, want lookup of run_1", got)
+	}
+	requireBalanced(t, log)
 }
