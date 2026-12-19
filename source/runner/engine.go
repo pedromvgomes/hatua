@@ -834,26 +834,25 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	}
 
 	handlers := map[string]Handler{}
-	var missing []string
+	missing := map[string]bool{}
 	for _, board := range boards {
 		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
 			if _, call := hatua.BlockIDOf(step.Use); call {
 				return
 			}
-			if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || slices.Contains(missing, step.Use) {
+			if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || missing[step.Use] {
 				return
 			}
 			h, err := e.registry.Lookup(step.Use)
 			if err != nil {
-				missing = append(missing, step.Use)
+				missing[step.Use] = true
 				return
 			}
 			handlers[step.Use] = h
 		})
 	}
 	if len(missing) > 0 {
-		slices.Sort(missing)
-		return nil, &MissingHandlersError{Verbs: missing}
+		return nil, &MissingHandlersError{Verbs: slices.Sorted(maps.Keys(missing))}
 	}
 	return handlers, nil
 }
