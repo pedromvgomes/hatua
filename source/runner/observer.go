@@ -255,7 +255,7 @@ func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
 func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 	own := make([]context.Context, len(e.observers))
 	for i := range own {
-		own[i] = observerContext{ctx}
+		own[i] = observerContext{parent: ctx}
 	}
 	e.notify(own, "Checkpointed", func(o Observer, c context.Context) { o.Checkpointed(c, info) })
 }
@@ -271,13 +271,13 @@ func (e *Engine) started(ctx context.Context, event string, call func(Observer, 
 	own := make([]context.Context, len(e.observers))
 	for i, o := range e.observers {
 		token := new(byte)
-		marked := context.WithValue(observerContext{ctx}, derivedKey{}, token)
+		marked := observerContext{parent: ctx, token: token}
 		e.guard(ctx, event, o, func() {
 			if next := call(o, marked); next != nil {
 				ctx = observedContext{Context: base, values: next, prior: ctx, detached: next.Value(derivedKey{}) != token}
 			}
 		})
-		own[i] = observerContext{ctx}
+		own[i] = observerContext{parent: ctx}
 	}
 	return ctx, own
 }
@@ -315,8 +315,12 @@ func (c observedContext) Value(key any) any {
 	return c.prior.Value(key)
 }
 
-// observerContext is the context an Observer is handed: its embedded context
-// with the cancel cause replaced by reportedCause.
+// observerContext is the context an Observer is handed: its parent with the
+// cancel cause replaced by reportedCause. The parent is neither embedded nor
+// exported, so nothing reached by reflection or a type assertion yields the
+// unfiltered parent and its raw cause. token, when set, is the value derivedKey
+// resolves to; holding it here rather than in a context.WithValue wrapper
+// keeps AfterFunc on the context an Observer is given.
 //
 // context.Cause reads a cause through the cancelCtx the context package's own
 // key resolves to, and context.WithCancel attaches a child to that cancelCtx,
@@ -326,26 +330,36 @@ func (c observedContext) Value(key any) any {
 // done; once it is done the key resolves to a cancelCtx cancelled with
 // reportedCause.
 type observerContext struct {
-	context.Context
+	parent context.Context
+	token  *byte
 }
 
+func (c observerContext) Deadline() (time.Time, bool) { return c.parent.Deadline() }
+
+func (c observerContext) Done() <-chan struct{} { return c.parent.Done() }
+
+func (c observerContext) Err() error { return c.parent.Err() }
+
 func (c observerContext) Value(key any) any {
-	if key != cancelCtxKey {
-		return c.Context.Value(key)
+	if key == (derivedKey{}) && c.token != nil {
+		return c.token
 	}
-	if c.Context.Err() == nil {
+	if key != cancelCtxKey {
+		return c.parent.Value(key)
+	}
+	if c.parent.Err() == nil {
 		return nil
 	}
 	reported, cancel := context.WithCancelCause(context.Background())
-	cancel(reportedCause(c.Context))
+	cancel(reportedCause(c.parent))
 	return reported.Value(key)
 }
 
-// AfterFunc arranges for f to run once the embedded context is done, which is
+// AfterFunc arranges for f to run once the parent is done, which is
 // how context.WithCancel propagates a cancellation from a parent whose
 // cancelCtx it cannot reach.
 func (c observerContext) AfterFunc(f func()) func() bool {
-	return context.AfterFunc(c.Context, f)
+	return context.AfterFunc(c.parent, f)
 }
 
 // reportedCause is the cause an Observer is told ctx, which is done, was

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -1392,4 +1393,32 @@ func TestAPanickingLogHandlerCannotEscapeTheObserverGuard(t *testing.T) {
 	if got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
 	}
+}
+
+func TestObserverContextHasNoExportedOrEmbeddedField(t *testing.T) {
+	typ := reflect.TypeOf(observerContext{})
+	for i := 0; i < typ.NumField(); i++ {
+		if f := typ.Field(i); f.IsExported() || f.Anonymous {
+			t.Errorf("observerContext field %s is exported or embedded", f.Name)
+		}
+	}
+}
+
+func TestAContextGivenToAnObserverAttachesChildrenThroughAfterFunc(t *testing.T) {
+	var given context.Context
+	e := engineWith(t, WithObserver(recordingContext{got: &given}))
+	e.runStarted(context.Background(), RunInfo{})
+	if _, ok := given.(interface{ AfterFunc(func()) func() bool }); !ok {
+		t.Fatalf("%T has no AfterFunc", given)
+	}
+}
+
+type recordingContext struct {
+	NopObserver
+	got *context.Context
+}
+
+func (o recordingContext) RunStarted(ctx context.Context, _ RunInfo) context.Context {
+	*o.got = ctx
+	return ctx
 }
