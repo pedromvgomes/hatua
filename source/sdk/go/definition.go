@@ -1,10 +1,11 @@
 package hatua
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"regexp"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -710,7 +711,7 @@ func VersionsOf(byUse map[string]Manifest, use string, kind ManifestKind) []Mani
 			found = append(found, versioned{manifest, parsed.Version})
 		}
 	}
-	sort.Slice(found, func(i, j int) bool { return found[i].version > found[j].version })
+	slices.SortFunc(found, func(a, b versioned) int { return cmp.Compare(b.version, a.version) })
 	out := make([]Manifest, len(found))
 	for i, f := range found {
 		out[i] = f.manifest
