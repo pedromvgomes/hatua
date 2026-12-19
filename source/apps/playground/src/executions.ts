@@ -77,6 +77,11 @@ const jitter = (seed: string, low: number, high: number): number => {
 /** The verbs whose manifests declare metadata in this playground's catalogue. */
 const AGENT = 'component.agent.act@1'
 
+const MAILBOX_ERROR = { message: 'The mailbox refused the message.', code: 'UPSTREAM_REJECTED' }
+
+/** A failed run with no Step to blame stopped before the first one began. */
+const NO_STEPS_ERROR = { message: 'The run stopped before any step started.', code: 'NO_STEPS' }
+
 const isLoop = (step: Step) => step.use === 'core.for_each@1' || step.use === 'core.repeat@1'
 
 /**
@@ -129,10 +134,7 @@ function recordFor(
   }
 
   if (failed) {
-    record.error = {
-      message: 'The mailbox refused the message.',
-      code: 'UPSTREAM_REJECTED',
-    }
+    record.error = MAILBOX_ERROR
   }
 
   // Only where the catalogue declares metadata keys, because the pane renders
@@ -240,15 +242,18 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
   /*
    * A run still going has reached part-way and no further, which is what makes
    * `pending` a status worth having: the Steps after the one in flight have not
-   * been skipped, they have not happened yet.
+   * been skipped, they have not happened yet. Every Step before the frontier has
+   * finished, the one at it is in flight, and the clamp keeps a one-Step workflow
+   * running.
    */
-  const reachedUpTo =
-    plan.shape === 'running' ? Math.max(1, Math.floor(steps.length / 2)) : steps.length
+  const frontier = Math.min(Math.max(1, Math.floor(steps.length / 2)), steps.length - 1)
 
   const records: WorkflowExecution['steps'] = []
   for (const [index, step] of steps.entries()) {
-    if (plan.shape === 'running' && index > reachedUpTo) {
-      pendingInto(records, step)
+    if (plan.shape === 'running') {
+      if (index > frontier) pendingInto(records, step)
+      else if (index < frontier) recordsInto(records, step, 'succeeded', null, true)
+      else recordsInto(records, step, 'running', null, true)
       continue
     }
     const reached = failingId === null || index <= steps.findIndex((one) => one.id === failingId)
@@ -267,6 +272,9 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
     },
     started_at: started,
     ...(plan.durationMs === undefined ? {} : { duration_ms: plan.durationMs }),
+    ...(plan.shape === 'failed'
+      ? { error: failingId === null ? NO_STEPS_ERROR : MAILBOX_ERROR }
+      : {}),
     steps: records,
     log: [
       { at: started, message: 'Run started' },
@@ -278,7 +286,7 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
           channel: record.status === 'failed' ? 'error' : 'runner',
           message:
             record.status === 'failed'
-              ? 'The mailbox refused the message.'
+              ? MAILBOX_ERROR.message
               : `Step ${record.id} ${record.status}`,
         })),
       ...(plan.shape === 'running' ? [] : [{ at: started, message: `Run ${plan.shape}` }]),

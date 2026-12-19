@@ -175,14 +175,56 @@ describe('the fake run history', () => {
       expect(execution.steps.find((one) => one.id === 'tail')?.status).toBe('failed')
       const outer = execution.steps.find((one) => one.id === 'outer')
       expect(outer?.status).toBe('succeeded')
+      expect(outer?.iterations).toHaveLength(3)
+      for (const pass of outer?.iterations ?? []) {
+        expect(pass.status).toBe('succeeded')
+        expect(pass.steps?.map((one) => one.id)).toEqual(['inner'])
+        const inner = pass.steps?.[0]
+        expect(inner?.iterations?.length).toBeGreaterThan(0)
+        for (const innerPass of inner?.iterations ?? []) {
+          expect(innerPass.steps?.map((one) => one.id)).toEqual(['leaf'])
+        }
+        expect(new Set(statuses(pass.steps ?? []))).toEqual(new Set(['succeeded']))
+      }
       expect(statuses(outer ? [outer] : [])).not.toContain('failed')
     })
 
-    it('reports every descendant of a completed pass succeeded in a running run', async () => {
+    it('reports a loop before the frontier of a running run succeeded in every pass', async () => {
       const execution = await run(1)
 
       const outer = execution.steps.find((one) => one.id === 'outer')
-      expect(outer?.status).toBe('running')
+      expect(outer?.status).toBe('succeeded')
+      expect(outer?.iterations).toHaveLength(3)
+      for (const pass of outer?.iterations ?? []) {
+        expect(pass.status).toBe('succeeded')
+        expect(new Set(statuses(pass.steps ?? []))).toEqual(new Set(['succeeded']))
+      }
+    })
+
+    it('reports a loop at the frontier of a running run running, its completed passes succeeded', async () => {
+      const runs = createLocalExecutionSource(
+        createMemoryWorkflowStore(
+          stringify({
+            id: 'wf_morning',
+            steps: [
+              { id: 'head', use: 'component.agent.act@1' },
+              definition.steps[0],
+              definition.steps[1],
+            ],
+          }),
+        ),
+      )
+      const page = await runs.listExecutions('wf_morning')
+      const running = page.items.find((one) => one.status === 'running')
+      if (!running) throw new Error('The fixture served no running run.')
+      const execution = await runs.loadExecution(running.runId)
+
+      expect(execution.steps.map((one) => `${one.id}:${one.status}`)).toEqual([
+        'head:succeeded',
+        'outer:running',
+        'tail:pending',
+      ])
+      const outer = execution.steps.find((one) => one.id === 'outer')
       const completed = (outer?.iterations ?? []).slice(0, -1)
       expect(completed.length).toBeGreaterThan(0)
       for (const pass of completed) {
@@ -190,6 +232,23 @@ describe('the fake run history', () => {
         expect(new Set(statuses(pass.steps ?? []))).toEqual(new Set(['succeeded']))
       }
     })
+  })
+
+  it('gives a failed run with no Steps a run-level error', async () => {
+    const runs = createLocalExecutionSource(
+      createMemoryWorkflowStore(stringify({ id: 'wf_morning', steps: [] })),
+    )
+    const page = await runs.listExecutions('wf_morning')
+    const failedRun = page.items.find((one) => one.status === 'failed')
+    if (!failedRun) throw new Error('The fixture served no failed run.')
+
+    const execution = await runs.loadExecution(failedRun.runId)
+
+    expect(execution.status).toBe('failed')
+    expect(execution.error).toBeDefined()
+    const parsed = workflowExecution.safeParse(execution)
+    expect(parsed.error?.issues).toBeUndefined()
+    expect(parsed.success).toBe(true)
   })
 
   it("records the Steps of a Fork's first branch, loops among them with their passes", async () => {
