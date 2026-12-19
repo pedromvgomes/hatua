@@ -3,7 +3,6 @@ package hatua
 import (
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -384,14 +383,13 @@ func loopListType(
 // a block is ordinary building.
 func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	out := []Diagnostic{}
-	// Built on the first unknown verb: a document whose every use is held never
-	// reads a display name, so it never parses the manifests for one.
-	var names map[string]string
-	nameOf := func(use string) string {
-		if names == nil {
-			names = displayNames(byUse)
+	// The highest declared version's name, so the problem names the Component by
+	// what the user reads; the verb itself when no version is declared.
+	nameOf := func(use string, kind ManifestKind) string {
+		if versions := VersionsOf(byUse, use, kind); len(versions) > 0 && versions[0].Name != "" {
+			return versions[0].Name
 		}
-		return unknownName(names, use)
+		return DisplayVerb(use)
 	}
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
@@ -421,7 +419,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{StepID: step.ID, BlockID: ref.Board},
-			map[string]string{"name": nameOf(step.Use)},
+			map[string]string{"name": nameOf(step.Use, KindComponent)},
 		))
 	})
 
@@ -442,42 +440,11 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{TriggerID: trigger.ID},
-			map[string]string{"name": nameOf(trigger.Use)},
+			map[string]string{"name": nameOf(trigger.Use, KindTrigger)},
 		))
 	}
 
 	return out
-}
-
-// displayNames maps each unversioned verb to the name of its highest declared
-// version that has one, so a problem about a version nobody declares can name
-// the Component by what the user reads.
-func displayNames(byUse map[string]Manifest) map[string]string {
-	highest := map[string]int{}
-	for use, manifest := range byUse {
-		parsed, ok := ParseUse(use)
-		if !ok || parsed.Root == "block" || manifest.Name == "" {
-			continue
-		}
-		verb := DisplayVerb(use)
-		highest[verb] = max(highest[verb], parsed.Version)
-	}
-	// A versioned verb is canonical — no leading zeros — so the verb and its
-	// highest version spell the key that version is indexed under.
-	names := make(map[string]string, len(highest))
-	for verb, version := range highest {
-		names[verb] = byUse[verb+"@"+strconv.Itoa(version)].Name
-	}
-	return names
-}
-
-// unknownName is the display name another declared version gives the verb, or
-// the verb without its suffix when none is declared.
-func unknownName(names map[string]string, use string) string {
-	if name, ok := names[DisplayVerb(use)]; ok {
-		return name
-	}
-	return DisplayVerb(use)
 }
 
 // resumeField is a waiting verb's field that says when the run resumes: a

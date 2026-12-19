@@ -253,6 +253,17 @@ steps:
       mailbox: ops_mailbox
 `
 
+/** A Step at a version of a Component that the catalogue does not declare. */
+const UNDECLARED_VERSION = `id: wf_morning
+name: "Morning inbox triage"
+version: 4
+status: draft
+steps:
+  - id: s1
+    use: component.email.send@3
+    name: "Send the digest"
+`
+
 /** A handle the Host lists nothing for. */
 const REVOKED = `id: wf_morning
 name: "Morning inbox triage"
@@ -383,6 +394,24 @@ export const FieldsTheCheckerRefuses: Story = {
 export const UndeclaredVerb: Story = {
   args: { selected: { board: null, steps: ['s3'] } },
   parameters: wired(serving(SOURCE)),
+}
+
+/**
+ * A Step at a version nobody declares, beside versions the catalogue does. The
+ * message names the Component by the display name of a declared version.
+ */
+export const VersionNotAvailable: Story = {
+  args: { selected: { board: null, steps: ['s1'] } },
+  parameters: wired(serving(UNDECLARED_VERSION), [
+    ...CATALOGUE,
+    {
+      kind: 'component',
+      use: 'component.email.send@2',
+      name: 'Send email',
+      fields: [],
+      outputs: [],
+    },
+  ]),
 }
 
 /**
