@@ -313,6 +313,37 @@ describe('the form it draws', () => {
     expect(screen.queryByText(/Nothing declares this step type/)).toBeNull()
   })
 
+  it('shows the fields of the version the Step uses, and validates against them', async () => {
+    const VERSIONED = `id: wf_v
+name: "Versions"
+version: 1
+status: draft
+steps:
+  - id: s1
+    use: component.x@1
+`
+    mount(host(VERSIONED), on('s1'), [
+      {
+        kind: 'component',
+        use: 'component.x@1',
+        name: 'X',
+        fields: [{ k: 'old', label: 'Old field', kind: 'text', req: true }],
+        outputs: [],
+      },
+      {
+        kind: 'component',
+        use: 'component.x@2',
+        name: 'X',
+        fields: [{ k: 'fresh', label: 'Fresh field', kind: 'text', req: true }],
+        outputs: [],
+      },
+    ])
+    expect(await screen.findByLabelText('Old field')).toBeDefined()
+    expect(screen.queryByLabelText('Fresh field')).toBeNull()
+    expect(await screen.findByText('Old field is required.')).toBeDefined()
+    expect(screen.queryByText('Fresh field is required.')).toBeNull()
+  })
+
   /*
    * A Host that wired storage and no catalogue is a real case: every field on
    * HostPorts is optional. The Step is still resolved and still named — what is

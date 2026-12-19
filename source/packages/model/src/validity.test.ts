@@ -212,6 +212,41 @@ describe('missing required fields', () => {
   })
 })
 
+describe('a Step at one version of a Component', () => {
+  const versions = indexManifests([
+    manifest({
+      use: 'component.x@1',
+      fields: [{ k: 'old', label: 'Old', kind: 'text', req: true }],
+    }),
+    manifest({
+      use: 'component.x@2',
+      fields: [{ k: 'fresh', label: 'Fresh', kind: 'text', req: true }],
+    }),
+  ])
+
+  it('is checked against that version’s required fields only', () => {
+    const found = missingRequiredFields(
+      workflow([
+        { id: 's1', use: 'component.x@1' },
+        { id: 's2', use: 'component.x@2' },
+      ]),
+      versions,
+    )
+    expect(found.map((d) => [d.stepId, d.fieldKey])).toEqual([
+      ['s1', 'old'],
+      ['s2', 'fresh'],
+    ])
+  })
+
+  it('is not asked for a field only another version declares', () => {
+    const found = missingRequiredFields(
+      workflow([{ id: 's1', use: 'component.x@1', with: { old: 'filled' } }]),
+      versions,
+    )
+    expect(found).toEqual([])
+  })
+})
+
 describe('unknown components', () => {
   it('reports a verb no manifest declares, and blocks editing', () => {
     // Unreachable by building — the Library only offers what the catalogue
