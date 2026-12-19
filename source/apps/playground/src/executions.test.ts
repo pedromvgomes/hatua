@@ -263,11 +263,98 @@ describe('the fake run history', () => {
     expect(execution.status).toBe('failed')
     const failed = execution.steps.filter((one) => one.status === 'failed')
     const skipped = execution.steps.filter((one) => one.status === 'skipped')
-    expect(failed).toHaveLength(1)
+    // The failing Fork passes its failure to its last taken Step.
+    expect(failed.map((one) => one.id)).toEqual(['s2', 's3'])
+    expect(failed.find((one) => one.id === 's3')?.output).toBeUndefined()
     // Something ran before it and something was skipped after it, which is the
     // shape that makes a run worth drawing on a canvas at all.
     expect(execution.steps[0]?.status).toBe('succeeded')
     expect(skipped.length).toBeGreaterThan(0)
+  })
+
+  it('fails a Fork as the last child of a loop together with its branch Step in the last pass', async () => {
+    const definition = {
+      id: 'wf_morning',
+      steps: [
+        { id: 'head', use: 'component.agent.act@1' },
+        {
+          id: 'rep',
+          use: 'core.repeat@1',
+          steps: [
+            {
+              id: 'fork',
+              use: 'core.fork@1',
+              branches: [
+                { label: 'Always', steps: [{ id: 'leaf', use: 'component.agent.act@1' }] },
+              ],
+            },
+          ],
+        },
+      ],
+    }
+    const runs = createLocalExecutionSource(createMemoryWorkflowStore(stringify(definition)))
+    const page = await runs.listExecutions('wf_morning')
+    const failedRun = page.items.find((one) => one.status === 'failed')
+    if (!failedRun) throw new Error('The fixture served no failed run.')
+
+    const execution = await runs.loadExecution(failedRun.runId)
+
+    const passes = execution.steps.find((one) => one.id === 'rep')?.iterations ?? []
+    const last = passes[passes.length - 1]
+    expect(last?.steps?.map((one) => `${one.id}:${one.status}`)).toEqual([
+      'fork:failed',
+      'leaf:failed',
+    ])
+    for (const pass of passes.slice(0, -1)) {
+      expect(new Set(pass.steps?.map((one) => one.status))).toEqual(new Set(['succeeded']))
+    }
+  })
+
+  describe('a chain of nested Forks', () => {
+    // The YAML parser itself overflows the stack a little past 200 levels.
+    const N = 150
+    const chain = Array.from({ length: N }).reduceRight<unknown>(
+      (inner, _, index) => ({
+        id: `f${index}`,
+        use: 'core.fork@1',
+        branches: [{ label: 'Always', steps: [inner] }],
+      }),
+      { id: 'leaf', use: 'component.agent.act@1' },
+    )
+    const ids = [...Array.from({ length: N }, (_, index) => `f${index}`), 'leaf']
+    const load = async (status: string) => {
+      const definition = {
+        id: 'wf_morning',
+        steps:
+          status === 'running'
+            ? [
+                { id: 'h0', use: 'component.agent.act@1' },
+                { id: 'h1', use: 'component.agent.act@1' },
+                { id: 'h2', use: 'component.agent.act@1' },
+                chain,
+              ]
+            : [chain],
+      }
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(JSON.stringify(definition)))
+      const page = await runs.listExecutions('wf_morning')
+      const run = page.items.find((one) => one.status === status)
+      if (!run) throw new Error(`The fixture served no ${status} run.`)
+      return runs.loadExecution(run.runId)
+    }
+
+    it('records every level once, in document order', async () => {
+      const execution = await load('succeeded')
+
+      expect(execution.steps.map((one) => one.id)).toEqual(ids)
+    })
+
+    it('marks every level pending when the chain lies after the frontier', async () => {
+      const execution = await load('running')
+
+      expect(
+        execution.steps.filter((one) => one.status === 'pending').map((one) => one.id),
+      ).toEqual(ids)
+    })
   })
 
   it('reads the same run twice the same way', async () => {
