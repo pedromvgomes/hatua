@@ -1862,3 +1862,21 @@ vars:
 		t.Errorf("record of loop = %+v, want code %s", run.Error, ErrorCodeSessionLost)
 	}
 }
+
+func TestRunWithAStoreRefusesADefinitionTheSDKCannotReload(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Name = ""
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+		t.Fatal("Run accepted a definition Resume could not reload")
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
+	}
+}

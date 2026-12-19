@@ -510,13 +510,17 @@ type persister struct {
 // Version 0.
 //
 // On an Engine with a Store the Run State holds def as YAML source, which the
-// SDK reloads as def; it fails only when def cannot be written as YAML.
+// SDK reloads as def; it fails when def cannot be written as YAML or when the
+// written source does not load, which is a run Resume could never pick up.
 func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
 	var source []byte
 	if e.store != nil {
 		var err error
 		if source, err = yaml.Marshal(def); err != nil {
 			return nil, fmt.Errorf("runner: run %q: write the definition: %w", in.RunID, err)
+		}
+		if _, err := hatua.LoadDefinition(source); err != nil {
+			return nil, fmt.Errorf("runner: run %q: the definition does not reload: %w", in.RunID, err)
 		}
 	}
 	return &persister{

@@ -551,6 +551,8 @@ type RunInput struct {
 //     inputs, or gives one a value of another type, or the Trigger is a
 //     `core.schedule` and in.Payload has no `at` datetime: *PayloadError;
 //   - a root variable's Template value does not resolve: *VariableError;
+//   - with a Store, the definition does not load again from its YAML source
+//     (it has no name, say), so Resume could never reload it;
 //   - with a Store, the Store refuses to start an Execution Session on
 //     in.RunID — another Session holds it, ErrSessionHeld — or refuses to
 //     create its Run State — one already exists, ErrVersionConflict, which is
