@@ -956,3 +956,58 @@ func BenchmarkObservedContextValue(b *testing.B) {
 		ctx.Value(ctxKey("absent"))
 	}
 }
+
+// peekingObserver tries to read and overwrite the Checkpoint from inside
+// Checkpointed and records what it could reach.
+type peekingObserver struct {
+	NopObserver
+	mu       sync.Mutex
+	found    bool
+	saveErr  error
+	tracing  any
+	observed bool
+}
+
+func (o *peekingObserver) Checkpointed(ctx context.Context, _ CheckpointInfo) {
+	_, found, _ := LoadCheckpoint[map[string]string](ctx)
+	err := SaveCheckpoint(ctx, map[string]string{"secret": "tampered"})
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.observed, o.found, o.saveErr, o.tracing = true, found, err, ctx.Value(detachedKey{})
+}
+
+func TestACheckpointedObserverCannotLoadOrOverwriteTheCheckpoint(t *testing.T) {
+	var reread map[string]string
+	handlers := standardHandlers(&recorder{})
+	lookup := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		ctx = context.WithValue(ctx, detachedKey{}, "handler")
+		if err := SaveCheckpoint(ctx, map[string]string{"secret": "Ada"}); err != nil {
+			return nil, err
+		}
+		reread, _, _ = LoadCheckpoint[map[string]string](ctx)
+		return lookup(ctx, f)
+	}
+	store, _ := newTestStore()
+	peek := &peekingObserver{}
+	engine, _ := storeEngine(t, handlers, store, WithObserver(peek))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if !peek.observed {
+		t.Fatal("Checkpointed was not called")
+	}
+	if peek.found {
+		t.Error("an Observer loaded the Checkpoint")
+	}
+	if !errors.Is(peek.saveErr, ErrNoStore) {
+		t.Errorf("an Observer's SaveCheckpoint = %v, want ErrNoStore", peek.saveErr)
+	}
+	if reread["secret"] != "Ada" {
+		t.Errorf("stored Checkpoint = %v, want the Handler's value", reread)
+	}
+	if peek.tracing != "handler" {
+		t.Errorf("the Handler's context value reached the Observer as %v, want \"handler\"", peek.tracing)
+	}
+}

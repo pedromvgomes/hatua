@@ -679,7 +679,9 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 // Step's error; a Session lost while the Handler ran is that cause.
 //
 // Each Checkpoint the Handler saves is told to the Engine's Observers, on the
-// context the Handler saved it on.
+// context the Handler saved it on without the Checkpoint or the Resources:
+// an Observer that could load or overwrite the Checkpoint, or lease a
+// resource, would change the run it only watches.
 func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration) (map[string]any, error) {
 	bounded := ctx
 	if timeout > 0 {
@@ -690,6 +692,7 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 	var saved func(context.Context)
 	if b.engine.observed() {
 		saved = func(ctx context.Context) {
+			ctx = context.WithValue(context.WithValue(ctx, checkpointKey{}, nil), resourcesKey{}, nil)
 			b.engine.checkpointed(ctx, CheckpointInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, SavedAt: b.engine.clock()})
 		}
 	}
