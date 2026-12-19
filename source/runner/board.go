@@ -655,9 +655,11 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 // before AttemptStarted tells them nothing. AttemptStarted is synchronous, so
 // the run can be cancelled or its Session lost while it runs: the Handler is
 // then never called, and the attempt is told as finished with that
-// cancellation and is not counted. retried is the failure of the attempt
-// before it in this walk, nil for the first, after which the Policy waited
-// delay.
+// cancellation. A cancelled run does not count the attempt in its next commit;
+// a run whose Session was lost makes no next commit, so the count already
+// committed stands, as after a crash (see persister.abandonAttempt). retried
+// is the failure of the attempt before it in this walk, nil for the first,
+// after which the Policy waited delay.
 func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, attempt int, fields map[string]any, timeout time.Duration, retried error, delay time.Duration) (out map[string]any, err error) {
 	if !b.engine.observed() {
 		return b.invoke(ctx, step, path, attempt, fields, timeout)
