@@ -239,6 +239,12 @@ export function mapEntries(value: unknown): MapEntry[] {
 /** The Trigger verb whose outputs come from its own configuration. */
 export const MANUAL_VERB = 'core.manual@1'
 
+/** The Trigger verb that fires on a cron expression. */
+export const SCHEDULE_VERB = 'core.schedule@1'
+
+/** The core Trigger verbs the runner implements; any other core Trigger is an unknown Component. */
+export const CORE_TRIGGER_VERBS: ReadonlySet<string> = new Set([MANUAL_VERB, SCHEDULE_VERB])
+
 /** The `core.manual` field whose value decides the Trigger's outputs. */
 export const MANUAL_INPUTS_FIELD = 'inputs'
 

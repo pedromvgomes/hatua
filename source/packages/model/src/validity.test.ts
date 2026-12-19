@@ -577,6 +577,18 @@ describe('validateDefinition', () => {
     expect(validity.all).toEqual([])
   })
 
+  it('raises COMPONENT_UNKNOWN for a declared core Trigger version nothing implements', () => {
+    const catalogue = indexManifests([
+      manifest({ kind: 'trigger', use: 'core.manual@2', name: 'Manual' }),
+    ])
+    const doc = { ...workflow([]), triggers: [{ id: 't1', use: 'core.manual@2' }] }
+
+    const found = unknownComponents(doc, catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ triggerId: 't1' })
+  })
+
   /*
    * A Trigger is not a Step, and the two are drawn by different regions. Filed
    * together, a Trigger's diagnostic is either rendered by nobody — the Flow

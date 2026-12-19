@@ -524,6 +524,21 @@ func TestAMalformedUseIsReportedAndNotLookedUp(t *testing.T) {
 	}
 }
 
+func TestUnknownComponentsRejectsADeclaredCoreTriggerNothingImplements(t *testing.T) {
+	manifests := []Manifest{
+		{Kind: KindTrigger, Use: "core.manual@2", Name: "Manual"},
+		{Kind: KindTrigger, Use: ManualVerb, Name: "Manual"},
+	}
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Triggers: []Trigger{{ID: "old", Use: ManualVerb}, {ID: "new", Use: "core.manual@2"}},
+	}
+	found := UnknownComponents(doc, indexByUse(manifests))
+	if len(found) != 1 || found[0].Code != CodeComponentUnknown || found[0].TriggerID != "new" {
+		t.Fatalf("expected one COMPONENT_UNKNOWN on trigger new, got %+v", found)
+	}
+}
+
 func TestUnknownComponentNamesTheHighestDeclaredVersionsDisplayName(t *testing.T) {
 	manifests := []Manifest{
 		{Kind: KindComponent, Use: "component.email.send@2", Name: "Send email"},

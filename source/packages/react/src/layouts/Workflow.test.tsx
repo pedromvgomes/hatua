@@ -451,6 +451,29 @@ describe('triggers', () => {
     ])
   })
 
+  it('offers a core Trigger at the version the runner implements, not a higher declared one', async () => {
+    const manual = (use: string): Manifest => ({
+      kind: 'trigger',
+      use,
+      name: 'Manual',
+      fields: [],
+      outputs: [],
+    })
+    const source = host()
+    mount(source, [manual('core.manual@1'), manual('core.manual@2')])
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
+      'core.manual@1',
+    ])
+
+    fireEvent.change(picker, { target: { value: 'core.manual@1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add trigger' }))
+
+    await waitFor(() => expect(source.writes).toHaveLength(1), AUTOSAVED)
+    expect(source.writes[0]).toContain('use: core.manual@1')
+  })
+
   it('does not offer a Trigger type whose verb has no version', async () => {
     const received = CATALOGUE.find((m) => m.use === 'component.email.received@1') as Manifest
     mount(host(), [received, { ...received, use: 'component.email.received', name: 'Unversioned' }])

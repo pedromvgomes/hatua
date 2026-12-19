@@ -1911,5 +1911,5 @@ func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 		RunID: "run_1", WorkflowID: "wf_v2", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
 	})
 	result, err := engine.Resume(context.Background(), def, "run_1")
-	wantUnsupportedTrigger(t, result, err, rec)
+	wantUnknownTriggerVersion(t, result, err, rec)
 }

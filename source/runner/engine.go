@@ -65,10 +65,6 @@ var (
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
-	// ErrUnsupportedTrigger reports a `core` Trigger at a version the engine
-	// does not implement. It is returned wrapped in an *UnsupportedTriggerError
-	// that names the Trigger.
-	ErrUnsupportedTrigger = errors.New("trigger is not implemented by this engine")
 	// ErrUnknownTrigger reports a run started by a Trigger the Workflow
 	// Definition does not declare.
 	ErrUnknownTrigger = errors.New("runner: trigger is not declared by the workflow")
@@ -138,23 +134,6 @@ func (e *UnsupportedStepError) Error() string {
 
 // Unwrap exposes ErrUnsupportedStep.
 func (e *UnsupportedStepError) Unwrap() error { return ErrUnsupportedStep }
-
-// UnsupportedTriggerError names a Trigger whose `core` verb is at a version the
-// engine does not implement, such as `core.manual@2`. A Host manifest can
-// declare it and the validator accepts it, but the engine has no payload
-// contract to check a run started by it against.
-type UnsupportedTriggerError struct {
-	TriggerID string
-	Use       string
-}
-
-// Error names the Trigger and its verb.
-func (e *UnsupportedTriggerError) Error() string {
-	return fmt.Sprintf("runner: trigger %q (%s): %v", e.TriggerID, e.Use, ErrUnsupportedTrigger)
-}
-
-// Unwrap exposes ErrUnsupportedTrigger.
-func (e *UnsupportedTriggerError) Unwrap() error { return ErrUnsupportedTrigger }
 
 // ErrUnsafeID reports a Step, Block or Trigger id holding one of the
 // characters a Path joins its segments with — ".", "/" or "#" — under which
@@ -469,8 +448,6 @@ type RunInput struct {
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
 //   - a Trigger id, the id of a Block the root Board reaches, or the id of a
 //     Step on any of those Boards holds ".", "/" or "#": *UnsafeIDError;
-//   - a `core` Trigger of the definition is at a version the engine does not
-//     implement: *UnsupportedTriggerError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
 //   - a verb on the root Board, or on a Block it reaches, has no Handler:
@@ -836,8 +813,7 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 }
 
 // check refuses a definition the engine must not start: one the validator
-// rejects, one declaring a `core` Trigger version the engine does not
-// implement, one holding a Step the engine cannot execute, or one using a verb
+// rejects, one holding a Step the engine cannot execute, or one using a verb
 // with no Handler. The last two are checked on the root Board and on every
 // Block it reaches through calls, at any depth; a Block nothing reaches never
 // runs, so it is not checked.
@@ -853,12 +829,6 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	boards := reachableBoards(def)
 	if err := checkIDs(def, boards); err != nil {
 		return nil, err
-	}
-
-	for _, trigger := range def.Triggers {
-		if strings.HasPrefix(trigger.Use, corePrefix) && trigger.Use != hatua.ManualVerb && trigger.Use != hatua.ScheduleVerb {
-			return nil, &UnsupportedTriggerError{TriggerID: trigger.ID, Use: trigger.Use}
-		}
 	}
 
 	var unsupported *UnsupportedStepError

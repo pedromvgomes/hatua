@@ -38,6 +38,7 @@ import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
   asMapping,
+  CORE_TRIGGER_VERBS,
   declarableType,
   FOR_EACH_LIST_FIELD,
   FOR_EACH_VERB,
@@ -274,7 +275,9 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       out.push(raise('COMPONENT_MALFORMED', { triggerId: trigger.id }, { use: trigger.use }))
       continue
     }
-    if (manifests.has(trigger.use)) continue
+    const unimplementedCore =
+      parseUse(trigger.use)?.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
+    if (manifests.has(trigger.use) && !unimplementedCore) continue
     out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
   }
 

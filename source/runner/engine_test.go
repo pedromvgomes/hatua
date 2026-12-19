@@ -3914,14 +3914,17 @@ steps:
 	return engine, def
 }
 
-func wantUnsupportedTrigger(t *testing.T, result Result, err error, rec *recorder) {
+func wantUnknownTriggerVersion(t *testing.T, result Result, err error, rec *recorder) {
 	t.Helper()
-	var unsupported *UnsupportedTriggerError
-	if !errors.As(err, &unsupported) || !errors.Is(err, ErrUnsupportedTrigger) {
-		t.Fatalf("err = %v, want *UnsupportedTriggerError", err)
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidDefinitionError", err)
 	}
-	if unsupported.TriggerID != "start" || unsupported.Use != "core.manual@2" {
-		t.Fatalf("unsupported = %+v, want start / core.manual@2", unsupported)
+	found := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
+		return d.Code == hatua.CodeComponentUnknown && d.TriggerID == "start"
+	})
+	if !found {
+		t.Fatalf("diagnostics = %+v, want COMPONENT_UNKNOWN on trigger start", invalid.Diagnostics)
 	}
 	if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
 		t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
@@ -3932,5 +3935,5 @@ func TestEngineRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	rec := &recorder{}
 	engine, def := unsupportedTriggerEngine(t, rec)
 	result, err := engine.Run(context.Background(), def, startInput())
-	wantUnsupportedTrigger(t, result, err, rec)
+	wantUnknownTriggerVersion(t, result, err, rec)
 }

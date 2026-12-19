@@ -2,6 +2,7 @@ import {
   type BoardId,
   blockOf,
   boardScope,
+  CORE_TRIGGER_VERBS,
   type Diagnostic,
   displayVerb,
   latestVersions,
@@ -808,13 +809,16 @@ function Triggers({
 }) {
   const byUse = new Map(manifests.map((manifest) => [manifest.use, manifest]))
   // A Trigger whose verb is not a versioned core or component verb would be
-  // added as a Step-less malformed Trigger, so it is not offered.
+  // added as a Step-less malformed Trigger, so it is not offered. A core Trigger
+  // the runner does not implement is dropped before the highest version is
+  // picked, so it cannot hide the implemented one.
   const addable = latestVersions(
     manifests.filter(
       (manifest) =>
         manifest.kind === 'trigger' &&
         typeof manifest.use === 'string' &&
-        ['core', 'component'].includes(parseUse(manifest.use)?.root ?? ''),
+        (parseUse(manifest.use)?.root === 'component' ||
+          (parseUse(manifest.use)?.root === 'core' && CORE_TRIGGER_VERBS.has(manifest.use))),
     ),
   )
 
