@@ -1,4 +1,4 @@
-import { workflowExecution } from '@hatua/schema'
+import { type StepExecution, workflowExecution } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
 import { createLocalExecutionSource } from './executions'
@@ -22,6 +22,22 @@ import { createMemoryWorkflowStore, SEED } from './workflow-store'
 const stepIds = (yaml: string): string[] => {
   const definition = parse(yaml) as { steps?: { id: string }[] }
   return (definition.steps ?? []).map((step) => step.id)
+}
+
+const LOOP_VERBS = new Set(['core.for_each@1', 'core.repeat@1'])
+
+/** The ids of every Step in the document, at any depth, whose verb is a loop. */
+const loopStepIds = (yaml: string): string[] => {
+  const found: string[] = []
+  const walk = (node: unknown) => {
+    if (Array.isArray(node)) return node.forEach(walk)
+    if (node === null || typeof node !== 'object') return
+    const record = node as Record<string, unknown>
+    if (typeof record.id === 'string' && LOOP_VERBS.has(String(record.use))) found.push(record.id)
+    Object.values(record).forEach(walk)
+  }
+  walk(parse(yaml))
+  return found
 }
 
 const source = () => createLocalExecutionSource(createMemoryWorkflowStore())
@@ -74,8 +90,18 @@ describe('the fake run history', () => {
   it('gives only loops iterations', async () => {
     const execution = await opened()
 
-    const looped = execution.steps.filter((one) => one.iterations !== undefined)
-    expect(looped.map((one) => one.id)).toEqual(['s4'])
+    // Every record is visited, including those inside a pass, so a nested
+    // non-loop record that grows `iterations` is caught as well as a root one.
+    const withIterations: string[] = []
+    const visit = (records: readonly StepExecution[]) => {
+      for (const record of records) {
+        if (record.iterations !== undefined) withIterations.push(record.id)
+        for (const pass of record.iterations ?? []) visit(pass.steps ?? [])
+      }
+    }
+    visit(execution.steps)
+
+    expect(withIterations).toEqual(loopStepIds(SEED))
   })
 
   it('fails part-way rather than at the first Step, so the map has something to say', async () => {
