@@ -10,6 +10,8 @@ import (
 	"sync"
 	"time"
 
+	"go.vipengele.org/commons/execctx"
+
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
 )
@@ -154,6 +156,9 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 		b.replay(scope, step, output)
 		return flowNext, nil
 	}
+	ctx, end := execctx.Entry(ctx)
+	defer end()
+	stepKey.Set(ctx, step.ID)
 	b.record.start(b.walk, step)
 	b.persist.start(path)
 	next, err := b.execute(ctx, scope, step, path)
@@ -531,6 +536,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			at := fmt.Sprintf("while step %q began an attempt", step.ID)
 			return interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
 		}
+		attemptProp.Set(ctx, attempt)
 		out, err := b.invoke(ctx, step, path, attempt, in, timeout)
 		if err == nil {
 			scope.RecordOutput(step.ID, out)

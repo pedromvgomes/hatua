@@ -633,6 +633,8 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
 	}
+	ctx, end := enterRun(ctx, def, in.RunID)
+	defer end()
 	handlers, err := e.check(def)
 	if err != nil {
 		return Result{}, err
@@ -645,6 +647,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 		return Result{}, err
 	}
 
+	triggerKey.Set(ctx, in.Trigger)
 	scope := newScope(e.functions)
 	scope.SetTrigger(in.Trigger, in.Payload)
 	scope.SetRun(in.Run)
