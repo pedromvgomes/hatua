@@ -47,21 +47,21 @@ func TestRegister(t *testing.T) {
 	}{
 		{
 			name:        "registers a verb",
-			verb:        "http.request",
+			verb:        "component.http.request@1",
 			handler:     handlerNamed("first"),
 			wantHandler: "first",
 		},
 		{
 			name:        "registers beside other verbs",
-			setup:       []registration{{"log", handlerNamed("log")}},
-			verb:        "http.request",
+			setup:       []registration{{"component.log@1", handlerNamed("log")}},
+			verb:        "component.http.request@1",
 			handler:     handlerNamed("first"),
 			wantHandler: "first",
 		},
 		{
 			name:        "rejects a duplicate verb and keeps the first handler",
-			setup:       []registration{{"http.request", handlerNamed("first")}},
-			verb:        "http.request",
+			setup:       []registration{{"component.http.request@1", handlerNamed("first")}},
+			verb:        "component.http.request@1",
 			handler:     handlerNamed("second"),
 			wantErr:     ErrDuplicateVerb,
 			wantHandler: "first",
@@ -73,8 +73,32 @@ func TestRegister(t *testing.T) {
 			wantErr: ErrEmptyVerb,
 		},
 		{
+			name:    "rejects a bare verb",
+			verb:    "log",
+			handler: handlerNamed("first"),
+			wantErr: ErrInvalidVerb,
+		},
+		{
+			name:    "rejects an unversioned component verb",
+			verb:    "component.http.request",
+			handler: handlerNamed("first"),
+			wantErr: ErrInvalidVerb,
+		},
+		{
+			name:    "rejects a core verb",
+			verb:    "core.end@1",
+			handler: handlerNamed("first"),
+			wantErr: ErrInvalidVerb,
+		},
+		{
+			name:    "rejects a block reference",
+			verb:    "block.greet",
+			handler: handlerNamed("first"),
+			wantErr: ErrInvalidVerb,
+		},
+		{
 			name:    "rejects a nil handler",
-			verb:    "http.request",
+			verb:    "component.http.request@1",
 			handler: nil,
 			wantErr: ErrNilHandler,
 		},
@@ -134,27 +158,27 @@ func TestLookup(t *testing.T) {
 			name: "finds a registered verb",
 			registry: func() *Registry {
 				r := NewRegistry()
-				_ = r.Register("log", handlerNamed("log"))
-				_ = r.Register("http.request", handlerNamed("http"))
+				_ = r.Register("component.log@1", handlerNamed("log"))
+				_ = r.Register("component.http.request@1", handlerNamed("http"))
 				return r
 			},
-			verb:        "http.request",
+			verb:        "component.http.request@1",
 			wantHandler: "http",
 		},
 		{
 			name: "reports an unregistered verb",
 			registry: func() *Registry {
 				r := NewRegistry()
-				_ = r.Register("log", handlerNamed("log"))
+				_ = r.Register("component.log@1", handlerNamed("log"))
 				return r
 			},
-			verb:    "http.request",
+			verb:    "component.http.request@1",
 			wantErr: ErrUnregisteredVerb,
 		},
 		{
 			name:     "reports any verb on the zero Registry",
 			registry: func() *Registry { return &Registry{} },
-			verb:     "log",
+			verb:     "component.log@1",
 			wantErr:  ErrUnregisteredVerb,
 		},
 		{
@@ -194,16 +218,16 @@ func TestVerbs(t *testing.T) {
 		want     []string
 	}{
 		{name: "empty registry", register: nil, want: []string{}},
-		{name: "single verb", register: []string{"log"}, want: []string{"log"}},
+		{name: "single verb", register: []string{"component.log@1"}, want: []string{"component.log@1"}},
 		{
 			name:     "sorted regardless of registration order",
-			register: []string{"wait", "http.request", "log", "branch"},
-			want:     []string{"branch", "http.request", "log", "wait"},
+			register: []string{"component.wait@1", "component.http.request@1", "component.log@1", "component.branch@1"},
+			want:     []string{"component.branch@1", "component.http.request@1", "component.log@1", "component.wait@1"},
 		},
 		{
 			name:     "rejected registrations are absent",
-			register: []string{"log", "", "log"},
-			want:     []string{"log"},
+			register: []string{"component.log@1", "", "component.log@1"},
+			want:     []string{"component.log@1"},
 		},
 	}
 	for _, tt := range tests {
@@ -222,14 +246,14 @@ func TestVerbs(t *testing.T) {
 
 func TestVerbsReturnsACallerOwnedSlice(t *testing.T) {
 	r := NewRegistry()
-	_ = r.Register("a", handlerNamed("a"))
-	_ = r.Register("b", handlerNamed("b"))
+	_ = r.Register("component.a@1", handlerNamed("a"))
+	_ = r.Register("component.b@1", handlerNamed("b"))
 
 	got := r.Verbs()
 	got[0] = "mutated"
 
-	if again := r.Verbs(); !slices.Equal(again, []string{"a", "b"}) {
-		t.Errorf("Verbs() after mutating an earlier result = %v, want [a b]", again)
+	if again := r.Verbs(); !slices.Equal(again, []string{"component.a@1", "component.b@1"}) {
+		t.Errorf("Verbs() after mutating an earlier result = %v, want [component.a@1 component.b@1]", again)
 	}
 }
 
@@ -239,7 +263,7 @@ func TestRegistryConcurrentUse(t *testing.T) {
 	r := NewRegistry()
 	const verbs = 16
 	for i := range verbs {
-		verb := fmt.Sprintf("verb.%02d", i)
+		verb := fmt.Sprintf("component.verb.v%02d@1", i)
 		if err := r.Register(verb, handlerNamed(verb)); err != nil {
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
@@ -250,7 +274,7 @@ func TestRegistryConcurrentUse(t *testing.T) {
 	for g := range 64 {
 		wg.Go(func() {
 			for i := range verbs {
-				verb := fmt.Sprintf("verb.%02d", (g+i)%verbs)
+				verb := fmt.Sprintf("component.verb.v%02d@1", (g+i)%verbs)
 				h, err := r.Lookup(verb)
 				if err != nil {
 					errs <- err
@@ -268,7 +292,7 @@ func TestRegistryConcurrentUse(t *testing.T) {
 	}
 	for i := range 8 {
 		wg.Go(func() {
-			verb := fmt.Sprintf("late.%d", i)
+			verb := fmt.Sprintf("component.late.v%d@1", i)
 			if err := r.Register(verb, handlerNamed(verb)); err != nil {
 				errs <- err
 			}

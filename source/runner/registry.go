@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+
+	hatua "hatua.dev/go"
 )
 
 // Handler executes one Step. It receives the Step's fields with every
@@ -24,6 +26,10 @@ var (
 	// ErrEmptyVerb reports a registration under the empty verb, which no
 	// Step's `use` can name.
 	ErrEmptyVerb = errors.New("verb is empty")
+	// ErrInvalidVerb reports a registration under a verb that is not
+	// `component.<path>@N`: a Host's verbs are components, and a bare, core
+	// or unversioned verb is not one a Step's `use` can name for a Host.
+	ErrInvalidVerb = errors.New("verb is not component.<path>@N")
 	// ErrNilHandler reports a registration with a nil Handler.
 	ErrNilHandler = errors.New("handler is nil")
 	// ErrDuplicateVerb reports a registration under a verb that already has a
@@ -68,12 +74,15 @@ func NewRegistry() *Registry {
 }
 
 // Register makes h the Handler for verb. It returns a *VerbError wrapping
-// ErrEmptyVerb when verb is empty, ErrNilHandler when h is nil, and
+// ErrEmptyVerb when verb is empty, ErrInvalidVerb when it is not `component.<path>@N`, ErrNilHandler when h is nil, and
 // ErrDuplicateVerb when verb already has a Handler; in each case the Registry
 // is left unchanged.
 func (r *Registry) Register(verb string, h Handler) error {
 	if verb == "" {
 		return &VerbError{Verb: verb, Err: ErrEmptyVerb}
+	}
+	if use, ok := hatua.ParseUse(verb); !ok || use.Root != "component" {
+		return &VerbError{Verb: verb, Err: ErrInvalidVerb}
 	}
 	if h == nil {
 		return &VerbError{Verb: verb, Err: ErrNilHandler}

@@ -17,7 +17,7 @@ import (
 // EndVerb is the core verb that stops a run. It has no Handler: the engine
 // interprets it, and a run that reaches it succeeds without running the Steps
 // after it.
-const EndVerb = "core.end"
+const EndVerb = hatua.EndVerb
 
 // corePrefix is the root of every verb Hatua interprets itself.
 const corePrefix = "core."

@@ -643,7 +643,7 @@ func TestRegisterNode(t *testing.T) {
 		Body   string `hatua:"body"`
 	}
 	r := NewRegistry()
-	err := RegisterNode(r, "http.request", Node[request, response](func(_ context.Context, in request) (response, error) {
+	err := RegisterNode(r, "component.http.request@1", Node[request, response](func(_ context.Context, in request) (response, error) {
 		if in.Retries != nil {
 			return response{}, errors.New("retries should be absent")
 		}
@@ -652,7 +652,7 @@ func TestRegisterNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode error = %v", err)
 	}
-	h, err := r.Lookup("http.request")
+	h, err := r.Lookup("component.http.request@1")
 	if err != nil {
 		t.Fatalf("Lookup error = %v", err)
 	}
@@ -710,7 +710,7 @@ func TestRegisterNodeErrors(t *testing.T) {
 		{
 			name:     "duplicate verb",
 			setup:    true,
-			verb:     "dup",
+			verb:     "component.dup@1",
 			register: func(r *Registry, verb string) error { return RegisterNode(r, verb, nop) },
 			wantErr:  ErrDuplicateVerb,
 		},

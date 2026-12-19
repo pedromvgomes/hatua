@@ -355,7 +355,7 @@ func TestNewScopeRefusesAHostFunctionShadowingACoreOne(t *testing.T) {
 }
 
 var shapeManifest = hatua.Manifest{
-	Use: "data.shape",
+	Use: "component.data.shape@1",
 	Fields: []hatua.Field{
 		{K: "label", Kind: "text"},
 		{K: "limit", Kind: "number"},
@@ -367,7 +367,7 @@ var shapeManifest = hatua.Manifest{
 
 func TestScopeResolveStepTypesFieldsByTheManifest(t *testing.T) {
 	scope := populatedScope(t)
-	step := hatua.Step{ID: "shape", Use: "data.shape", With: map[string]any{
+	step := hatua.Step{ID: "shape", Use: "component.data.shape@1", With: map[string]any{
 		"label":  "{{steps.s1.total}}",
 		"limit":  "",
 		"source": "{{steps.s1.tags}}",
@@ -402,7 +402,7 @@ func TestScopeResolveStepTypesFieldsByTheManifest(t *testing.T) {
 
 func TestScopeResolveStepErrorsNameTheSlot(t *testing.T) {
 	scope := populatedScope(t)
-	step := hatua.Step{ID: "shape", Use: "data.shape", With: map[string]any{
+	step := hatua.Step{ID: "shape", Use: "component.data.shape@1", With: map[string]any{
 		"limit": "{{triggers.form.name}}",
 		"entries": []any{
 			map[string]any{"key": "n", "value": "{{triggers.form.name}}", "type": "number"},
