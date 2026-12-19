@@ -57,9 +57,11 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	return &doc, nil
 }
 
-// maxDefinitionNodes bounds how many nodes a Workflow Definition may expand to
-// with every alias followed: yaml.v3's own ceiling on alias expansion.
-const maxDefinitionNodes = 4_000_000
+// maxDefinitionNodes is the most nodes a Workflow Definition may expand to with
+// every alias followed, sized well above any definition the builder writes.
+// yaml.v3's alias check is a ratio per decoder and each Step's `with` gets a
+// decoder of its own, so this bound is what holds the total.
+const maxDefinitionNodes = 250_000
 
 // withinNodeBudget reports whether node expands to at most maxDefinitionNodes
 // nodes, counting an anchor once per alias that reaches it. yaml.v3 limits alias

@@ -570,7 +570,7 @@ func aliasedWithDocument(levels, steps int) []byte {
 }
 
 func TestADefinitionExpandingPastTheNodeBudgetThroughAliasesIsRefused(t *testing.T) {
-	_, err := LoadDefinition(aliasedWithDocument(5, 41))
+	_, err := LoadDefinition(aliasedWithDocument(4, 30))
 	if err == nil {
 		t.Fatal("a definition expanding past the node budget loaded")
 	}
@@ -581,6 +581,17 @@ func TestADefinitionExpandingPastTheNodeBudgetThroughAliasesIsRefused(t *testing
 
 func TestADefinitionAliasingWithinTheNodeBudgetLoads(t *testing.T) {
 	if _, err := LoadDefinition(aliasedWithDocument(1, 3)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestALargePlainDefinitionWithNoAliasesLoads(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("id: wf_large\nname: Large\nversion: 1\nstatus: published\nsteps:\n")
+	for i := 0; i < 2000; i++ {
+		fmt.Fprintf(&b, "  - id: s%d\n    use: crm.lookup\n    with: { v: 1 }\n", i)
+	}
+	if _, err := LoadDefinition([]byte(b.String())); err != nil {
 		t.Fatal(err)
 	}
 }
