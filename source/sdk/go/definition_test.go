@@ -23,9 +23,59 @@ func roundTrips(t *testing.T, doc Definition) {
 	if err != nil {
 		t.Fatalf("reloading: %v\n%s", err, written)
 	}
-	if !reflect.DeepEqual(doc, *again) {
+	if !equalIgnoringEmpty(reflect.ValueOf(doc), reflect.ValueOf(*again)) {
 		t.Fatalf("round trip changed the definition\nbefore: %+v\nafter:  %+v\n%s", doc, *again, written)
 	}
+}
+
+// equalIgnoringEmpty is reflect.DeepEqual except that an empty slice or map
+// equals a nil one. The writer omits an empty `with:` or `steps:`, so a
+// definition that spelled one out reloads with it absent: the same workflow.
+func equalIgnoringEmpty(a, b reflect.Value) bool {
+	if a.Kind() != b.Kind() || a.Type() != b.Type() {
+		return false
+	}
+	switch a.Kind() {
+	case reflect.Slice:
+		if a.Len() != b.Len() {
+			return false
+		}
+		for i := 0; i < a.Len(); i++ {
+			if !equalIgnoringEmpty(a.Index(i), b.Index(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Map:
+		if a.Len() != b.Len() {
+			return false
+		}
+		for _, k := range a.MapKeys() {
+			other := b.MapIndex(k)
+			if !other.IsValid() || !equalIgnoringEmpty(a.MapIndex(k), other) {
+				return false
+			}
+		}
+		return true
+	case reflect.Struct:
+		for i := 0; i < a.NumField(); i++ {
+			if !equalIgnoringEmpty(a.Field(i), b.Field(i)) {
+				return false
+			}
+		}
+		return true
+	case reflect.Pointer:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return equalIgnoringEmpty(a.Elem(), b.Elem())
+	case reflect.Interface:
+		if a.IsNil() || b.IsNil() {
+			return a.IsNil() == b.IsNil()
+		}
+		return equalIgnoringEmpty(a.Elem(), b.Elem())
+	}
+	return reflect.DeepEqual(a.Interface(), b.Interface())
 }
 
 func TestEveryCorpusDefinitionRoundTripsThroughYAML(t *testing.T) {
@@ -39,21 +89,26 @@ func TestEveryCorpusDefinitionRoundTripsThroughYAML(t *testing.T) {
 		})
 	}
 	for _, path := range corpus(t, "definition/rules") {
-		var file ruleCorpus
+		var file struct {
+			Scenarios []struct {
+				Name       string    `yaml:"name"`
+				Definition yaml.Node `yaml:"definition"`
+			} `yaml:"scenarios"`
+		}
 		if err := yaml.Unmarshal(read(t, path), &file); err != nil {
 			t.Fatalf("reading %s: %v", path, err)
 		}
 		for _, scenario := range file.Scenarios {
 			t.Run(filepath.Base(path)+"/"+scenario.Name, func(t *testing.T) {
-				written, err := yaml.Marshal(scenario.Definition)
+				source, err := yaml.Marshal(&scenario.Definition)
 				if err != nil {
-					t.Fatalf("marshalling: %v", err)
+					t.Fatalf("extracting the fixture: %v", err)
 				}
-				doc, err := LoadDefinition(written)
+				original, err := LoadDefinition(source)
 				if err != nil {
 					t.Skipf("scenario is not a loadable definition: %v", err)
 				}
-				roundTrips(t, *doc)
+				roundTrips(t, *original)
 			})
 		}
 	}
