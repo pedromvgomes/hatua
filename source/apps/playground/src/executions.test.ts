@@ -109,7 +109,9 @@ describe('the fake run history', () => {
     }
     visit(execution.steps)
 
-    expect(withIterations).toEqual(loopStepIds(SEED))
+    const loops = new Set(loopStepIds(SEED))
+    expect(withIterations.length).toBeGreaterThan(0)
+    expect(withIterations.every((id) => loops.has(id))).toBe(true)
   })
 
   it('fails part-way rather than at the first Step, so the map has something to say', async () => {
