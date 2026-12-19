@@ -729,6 +729,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
 	var began time.Time
+	var own []context.Context
 	defer func() {
 		release()
 		if !ended {
@@ -739,11 +740,11 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 				end.FinishedAt = e.clock()
 			}
 			end.Duration = end.FinishedAt.Sub(info.StartedAt)
-			e.runFinished(ctx, end)
+			e.runFinished(own, end)
 		}
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
-	ctx = e.runStarted(ctx, info)
+	ctx, own = e.runStarted(ctx, info)
 	e.logRunStarted(ctx, resumed)
 	began = time.Now()
 	if persist.session != nil {

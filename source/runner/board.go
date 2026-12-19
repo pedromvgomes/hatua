@@ -185,9 +185,10 @@ func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (c
 	observed := b.engine.observed()
 	began := time.Now()
 	var info StepInfo
+	var own []context.Context
 	if observed {
 		info = StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
-		ctx = b.engine.stepStarted(ctx, info)
+		ctx, own = b.engine.stepStarted(ctx, info)
 	}
 	return ctx, func(err error, panicking bool) {
 		failure := observedFailure(err, b.persist)
@@ -201,7 +202,7 @@ func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (c
 		if observed {
 			end := StepEnd{StepInfo: info, Status: status, FinishedAt: b.engine.clock(), Failure: failure}
 			end.Duration = end.FinishedAt.Sub(info.StartedAt)
-			b.engine.stepFinished(ctx, end)
+			b.engine.stepFinished(own, end)
 		}
 		b.engine.logStepFinished(ctx, path, step.Use, status, time.Since(began), failure)
 	}
@@ -641,7 +642,8 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 	if retried != nil {
 		info.PreviousFailure, info.Delay = observedFailure(retried, b.persist), delay
 	}
-	ctx = b.engine.attemptStarted(ctx, info)
+	var own []context.Context
+	ctx, own = b.engine.attemptStarted(ctx, info)
 	returned := false
 	defer func() {
 		end := AttemptEnd{AttemptInfo: info, FinishedAt: b.engine.clock()}
@@ -650,7 +652,7 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 		if !returned {
 			end.Failure = panicFailure()
 		}
-		b.engine.attemptFinished(ctx, end)
+		b.engine.attemptFinished(own, end)
 	}()
 	// Without this check a Handler would run, and act outside the run, after
 	// the caller cancelled it or its Session was lost during AttemptStarted.

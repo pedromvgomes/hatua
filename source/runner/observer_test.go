@@ -73,8 +73,8 @@ func TestDispatchCallsObserversInRegistrationOrder(t *testing.T) {
 	e := engineWith(t,
 		WithObserver(&recordingObserver{name: "a", calls: &calls}),
 		WithObserver(&recordingObserver{name: "b", calls: &calls}))
-	e.runStarted(context.Background(), RunInfo{})
-	e.stepFinished(context.Background(), StepEnd{})
+	_, own := e.runStarted(context.Background(), RunInfo{})
+	e.stepFinished(own, StepEnd{})
 	want := []string{"a:RunStarted", "b:RunStarted", "a:StepFinished", "b:StepFinished"}
 	if !slices.Equal(calls, want) {
 		t.Fatalf("calls = %v, want %v", calls, want)
@@ -86,7 +86,7 @@ func TestDispatchThreadsTheContextThroughStartedMethods(t *testing.T) {
 	e := engineWith(t,
 		WithObserver(&recordingObserver{name: "a", calls: &calls}),
 		WithObserver(&recordingObserver{name: "b", calls: &calls}))
-	ctx := e.runStarted(context.Background(), RunInfo{})
+	ctx, _ := e.runStarted(context.Background(), RunInfo{})
 	if trail := trailOf(ctx); !slices.Equal(trail, []string{"a", "b"}) {
 		t.Fatalf("trail = %v, want [a b]", trail)
 	}
@@ -98,7 +98,7 @@ func TestDispatchKeepsTheContextWhenStartedReturnsNil(t *testing.T) {
 		WithObserver(&recordingObserver{name: "a", calls: &calls}),
 		WithObserver(&recordingObserver{name: "nil", calls: &calls, started: func(context.Context) context.Context { return nil }}),
 		WithObserver(&recordingObserver{name: "c", calls: &calls}))
-	ctx := e.runStarted(context.Background(), RunInfo{})
+	ctx, _ := e.runStarted(context.Background(), RunInfo{})
 	if trail := trailOf(ctx); !slices.Equal(trail, []string{"a", "c"}) {
 		t.Fatalf("trail = %v, want [a c]", trail)
 	}
@@ -116,7 +116,7 @@ func TestDispatchRecoversAPanicAndRunsTheRemainingObservers(t *testing.T) {
 		WithObserver(&recordingObserver{name: "bad", calls: &calls, panics: true}),
 		WithObserver(&recordingObserver{name: "c", calls: &calls}))
 
-	ctx := e.runStarted(context.Background(), RunInfo{})
+	ctx, own := e.runStarted(context.Background(), RunInfo{})
 	if trail := trailOf(ctx); !slices.Equal(trail, []string{"a", "c"}) {
 		t.Fatalf("trail = %v, want [a c]: a panicking RunStarted leaves the context as it was", trail)
 	}
@@ -126,7 +126,7 @@ func TestDispatchRecoversAPanicAndRunsTheRemainingObservers(t *testing.T) {
 		"panic_type": "string",
 	})
 
-	e.stepFinished(context.Background(), StepEnd{})
+	e.stepFinished(own, StepEnd{})
 	if got := calls[len(calls)-1]; got != "c:StepFinished" {
 		t.Fatalf("last call = %q, want c:StepFinished after bad panicked", got)
 	}
@@ -798,7 +798,7 @@ func TestTheContextAStartedMethodReturnsKeepsTheRunsCancelCause(t *testing.T) {
 		return context.WithValue(own, ctxKey("trail"), []string{"own"})
 	}}))
 	base, cancel := context.WithCancelCause(context.Background())
-	ctx := e.runStarted(base, RunInfo{})
+	ctx, _ := e.runStarted(base, RunInfo{})
 	child, cancelChild := context.WithCancel(ctx)
 	defer cancelChild()
 
@@ -903,10 +903,11 @@ func (o nestingObserver) AttemptStarted(ctx context.Context, _ AttemptInfo) cont
 }
 
 func nestedObservedContext(e *Engine, base context.Context) context.Context {
-	ctx := e.runStarted(base, RunInfo{})
-	ctx = e.stepStarted(ctx, StepInfo{})
-	ctx = e.stepStarted(ctx, StepInfo{})
-	return e.attemptStarted(ctx, AttemptInfo{})
+	ctx, _ := e.runStarted(base, RunInfo{})
+	ctx, _ = e.stepStarted(ctx, StepInfo{})
+	ctx, _ = e.stepStarted(ctx, StepInfo{})
+	ctx, _ = e.attemptStarted(ctx, AttemptInfo{})
+	return ctx
 }
 
 func TestAMissingKeyReachesTheBaseContextOnceThroughNestedObservedContexts(t *testing.T) {
@@ -931,7 +932,7 @@ func TestADetachedObserversContextStillResolvesTheRunsAndEarlierObserversValues(
 			return context.WithValue(context.Background(), ctxKey("own"), "x")
 		}}))
 	base := context.WithValue(context.Background(), ctxKey("run"), "r")
-	ctx := e.runStarted(base, RunInfo{})
+	ctx, _ := e.runStarted(base, RunInfo{})
 	if got := ctx.Value(ctxKey("run")); got != "r" {
 		t.Fatalf("run value = %v, want r", got)
 	}
@@ -1009,5 +1010,58 @@ func TestACheckpointedObserverCannotLoadOrOverwriteTheCheckpoint(t *testing.T) {
 	}
 	if peek.tracing != "handler" {
 		t.Errorf("the Handler's context value reached the Observer as %v, want \"handler\"", peek.tracing)
+	}
+}
+
+// sharedKeyObserver stores its name under one key every instance shares, in
+// each Started method, and records what each Finished method finds there.
+type sharedKeyObserver struct {
+	NopObserver
+	name  string
+	found map[string]string
+}
+
+type sharedKey struct{}
+
+func (o *sharedKeyObserver) store(ctx context.Context) context.Context {
+	return context.WithValue(ctx, sharedKey{}, o.name)
+}
+
+func (o *sharedKeyObserver) look(event string, ctx context.Context) {
+	o.found[event], _ = ctx.Value(sharedKey{}).(string)
+}
+
+func (o *sharedKeyObserver) RunStarted(ctx context.Context, _ RunInfo) context.Context {
+	return o.store(ctx)
+}
+func (o *sharedKeyObserver) StepStarted(ctx context.Context, _ StepInfo) context.Context {
+	return o.store(ctx)
+}
+func (o *sharedKeyObserver) AttemptStarted(ctx context.Context, _ AttemptInfo) context.Context {
+	return o.store(ctx)
+}
+func (o *sharedKeyObserver) RunFinished(ctx context.Context, _ RunEnd)   { o.look("run", ctx) }
+func (o *sharedKeyObserver) StepFinished(ctx context.Context, _ StepEnd) { o.look("step", ctx) }
+func (o *sharedKeyObserver) AttemptFinished(ctx context.Context, _ AttemptEnd) {
+	o.look("attempt", ctx)
+}
+
+func TestFinishedMethodsGetTheContextTheirOwnStartedReturned(t *testing.T) {
+	a := &sharedKeyObserver{name: "a", found: map[string]string{}}
+	b := &sharedKeyObserver{name: "b", found: map[string]string{}}
+	e := engineWith(t, WithObserver(a), WithObserver(b))
+	ctx := context.Background()
+	ctx, runOwn := e.runStarted(ctx, RunInfo{})
+	ctx, stepOwn := e.stepStarted(ctx, StepInfo{})
+	_, attemptOwn := e.attemptStarted(ctx, AttemptInfo{})
+	e.attemptFinished(attemptOwn, AttemptEnd{})
+	e.stepFinished(stepOwn, StepEnd{})
+	e.runFinished(runOwn, RunEnd{})
+	for _, o := range []*sharedKeyObserver{a, b} {
+		for _, event := range []string{"run", "step", "attempt"} {
+			if got := o.found[event]; got != o.name {
+				t.Errorf("%s's %s Finished found %q, want %q", o.name, event, got, o.name)
+			}
+		}
 	}
 }

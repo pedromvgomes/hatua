@@ -182,53 +182,59 @@ func WithObserver(o Observer) Option {
 // registration order, recovering a panic in one so that a faulty Observer
 // neither stops the run nor hides the event from the Observers after it.
 //
-// runStarted threads ctx through every Observer's RunStarted and returns the
-// context the run executes under.
-func (e *Engine) runStarted(ctx context.Context, info RunInfo) context.Context {
+// Each Started method threads ctx through every Observer and returns the
+// context the work executes under, and the context each Observer's own
+// Started left behind: a Finished method is handed that one, so an Observer
+// finds what it opened and not what an Observer after it opened under the same
+// key.
+func (e *Engine) runStarted(ctx context.Context, info RunInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "RunStarted", func(o Observer, c context.Context) context.Context {
 		return o.RunStarted(c, info)
 	})
 }
 
-func (e *Engine) runFinished(ctx context.Context, end RunEnd) {
-	e.notify(ctx, "RunFinished", func(o Observer) { o.RunFinished(ctx, end) })
+func (e *Engine) runFinished(own []context.Context, end RunEnd) {
+	e.notify(own, "RunFinished", func(o Observer, c context.Context) { o.RunFinished(c, end) })
 }
 
-// stepStarted threads ctx through every Observer's StepStarted and returns
-// the context the Step executes under.
-func (e *Engine) stepStarted(ctx context.Context, info StepInfo) context.Context {
+func (e *Engine) stepStarted(ctx context.Context, info StepInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "StepStarted", func(o Observer, c context.Context) context.Context {
 		return o.StepStarted(c, info)
 	})
 }
 
-func (e *Engine) stepFinished(ctx context.Context, end StepEnd) {
-	e.notify(ctx, "StepFinished", func(o Observer) { o.StepFinished(ctx, end) })
+func (e *Engine) stepFinished(own []context.Context, end StepEnd) {
+	e.notify(own, "StepFinished", func(o Observer, c context.Context) { o.StepFinished(c, end) })
 }
 
-// attemptStarted threads ctx through every Observer's AttemptStarted and
-// returns the context the attempt executes under.
-func (e *Engine) attemptStarted(ctx context.Context, info AttemptInfo) context.Context {
+func (e *Engine) attemptStarted(ctx context.Context, info AttemptInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "AttemptStarted", func(o Observer, c context.Context) context.Context {
 		return o.AttemptStarted(c, info)
 	})
 }
 
-func (e *Engine) attemptFinished(ctx context.Context, end AttemptEnd) {
-	e.notify(ctx, "AttemptFinished", func(o Observer) { o.AttemptFinished(ctx, end) })
+func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
+	e.notify(own, "AttemptFinished", func(o Observer, c context.Context) { o.AttemptFinished(c, end) })
 }
 
 func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
-	e.notify(ctx, "Checkpointed", func(o Observer) { o.Checkpointed(ctx, info) })
+	own := make([]context.Context, len(e.observers))
+	for i := range own {
+		own[i] = ctx
+	}
+	e.notify(own, "Checkpointed", func(o Observer, c context.Context) { o.Checkpointed(c, info) })
 }
 
 // started calls call on each Observer with the context the one before it
 // returned, and adopts only the values of what each returns: the result is
 // done, has a deadline and has a cancel cause exactly when ctx does. An
-// Observer that panics or returns nil leaves the context as it was.
-func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) context.Context {
+// Observer that panics or returns nil leaves the context as it was. own[i] is
+// the context as it stood once Observer i's call was folded in; every own[i]
+// shares ctx's cancellation.
+func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) (context.Context, []context.Context) {
 	base := ctx
-	for _, o := range e.observers {
+	own := make([]context.Context, len(e.observers))
+	for i, o := range e.observers {
 		token := new(byte)
 		marked := context.WithValue(ctx, derivedKey{}, token)
 		e.guard(ctx, event, o, func() {
@@ -236,8 +242,9 @@ func (e *Engine) started(ctx context.Context, event string, call func(Observer, 
 				ctx = observedContext{Context: base, values: next, prior: ctx, detached: next.Value(derivedKey{}) != token}
 			}
 		})
+		own[i] = ctx
 	}
-	return ctx
+	return ctx, own
 }
 
 // derivedKey marks the context handed to an Observer, so that started can tell
@@ -297,10 +304,10 @@ func (p *keyProbe) Value(key any) any {
 	return nil
 }
 
-// notify calls call on each Observer.
-func (e *Engine) notify(ctx context.Context, event string, call func(Observer)) {
-	for _, o := range e.observers {
-		e.guard(ctx, event, o, func() { call(o) })
+// notify calls call on each Observer with its own context, own[i].
+func (e *Engine) notify(own []context.Context, event string, call func(Observer, context.Context)) {
+	for i, o := range e.observers {
+		e.guard(own[i], event, o, func() { call(o, own[i]) })
 	}
 }
 
