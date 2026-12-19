@@ -241,8 +241,13 @@ export function missingRequiredFields(
  */
 export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIndex): Diagnostic[] {
   const out: Diagnostic[] = []
-  const names = displayNames(manifests)
-  const nameOf = (use: string): string => names.get(displayVerb(use)) ?? displayVerb(use)
+  // Built on the first unknown verb: a document whose every use is held never
+  // reads a display name, so it never parses the manifests for one.
+  let names: Map<string, string> | undefined
+  const nameOf = (use: string): string => {
+    names ??= displayNames(manifests)
+    return names.get(displayVerb(use)) ?? displayVerb(use)
+  }
 
   for (const { step, board } of walkDocument(doc)) {
     if (!parseUse(step.use)) {

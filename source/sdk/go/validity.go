@@ -353,7 +353,15 @@ func loopListType(
 // a block is ordinary building.
 func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	out := []Diagnostic{}
-	names := displayNames(byUse)
+	// Built on the first unknown verb: a document whose every use is held never
+	// reads a display name, so it never parses the manifests for one.
+	var names map[string]string
+	nameOf := func(use string) string {
+		if names == nil {
+			names = displayNames(byUse)
+		}
+		return unknownName(names, use)
+	}
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
 		if _, ok := ParseUse(step.Use); !ok {
@@ -381,7 +389,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{StepID: step.ID, BlockID: ref.Board},
-			map[string]string{"name": unknownName(names, step.Use)},
+			map[string]string{"name": nameOf(step.Use)},
 		))
 	})
 
@@ -402,7 +410,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{TriggerID: trigger.ID},
-			map[string]string{"name": unknownName(names, trigger.Use)},
+			map[string]string{"name": nameOf(trigger.Use)},
 		))
 	}
 
