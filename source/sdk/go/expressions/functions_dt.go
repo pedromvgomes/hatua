@@ -3,6 +3,7 @@ package expressions
 import (
 	"math"
 	"regexp"
+	"strconv"
 	"time"
 )
 
@@ -52,7 +53,23 @@ func parseInstant(text string) (time.Time, bool) {
 		return time.Time{}, false
 	}
 	parsed, err := time.Parse(time.RFC3339, normalizeSeparators(text))
-	return parsed, err == nil
+	if err != nil || !offsetInRange(text) {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// offsetInRange holds a written numeric offset to hours 00-23 and minutes
+// 00-59. time.Parse accepts an offset hour of 24 and a minute of 60, which
+// Date.parse refuses.
+func offsetInRange(text string) bool {
+	n := len(text)
+	if text[n-1] == 'Z' || text[n-1] == 'z' {
+		return true
+	}
+	hour, _ := strconv.Atoi(text[n-5 : n-3])
+	minute, _ := strconv.Atoi(text[n-2:])
+	return hour <= 23 && minute <= 59
 }
 
 // ValidInstantText reports whether `dt.parse` accepts text: RFC 3339 with an

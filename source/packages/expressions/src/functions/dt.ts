@@ -35,6 +35,21 @@ function isRealDate(text: string): boolean {
 }
 
 /**
+ * Whether the written time and offset fields are in range. `Date.parse` reads
+ * `24:00:00` as the end of the day and tolerates an out-of-range offset, while
+ * Go refuses hour 24, leap second 60 and minute 60; the range is checked on the
+ * text so both runtimes give one answer. An offset hour or minute above 23 or
+ * 59 is refused for the same reason.
+ */
+function isRealTime(text: string): boolean {
+  if (Number(text.slice(11, 13)) > 23) return false
+  if (Number(text.slice(14, 16)) > 59) return false
+  if (Number(text.slice(17, 19)) > 59) return false
+  const offset = /[+-](\d{2}):(\d{2})$/.exec(text)
+  return !offset || (Number(offset[1]) <= 23 && Number(offset[2]) <= 59)
+}
+
+/**
  * Whether `text` is an instant `dt.parse` accepts: RFC 3339 with an offset,
  * naming a day that exists. `Date.parse` rolls an impossible day forward rather
  * than refusing it, so `2026-02-30` becomes 2 March — a date the user never
@@ -43,7 +58,7 @@ function isRealDate(text: string): boolean {
  * timestamp whose offset crosses midnight.
  */
 export function isInstantText(text: string): boolean {
-  return RFC3339.test(text) && !Number.isNaN(Date.parse(text)) && isRealDate(text)
+  return RFC3339.test(text) && !Number.isNaN(Date.parse(text)) && isRealDate(text) && isRealTime(text)
 }
 
 const UNITS: Record<string, number> = {
