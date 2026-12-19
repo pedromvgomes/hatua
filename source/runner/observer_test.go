@@ -1226,3 +1226,141 @@ func TestObservedFailureOfACoreFailCarriesTheErrorTypeAndNoMessage(t *testing.T)
 		t.Error("a nil error produced a failure")
 	}
 }
+
+// causeObserver records, for every Finished event, the event and the cause
+// context.Cause reports on the context it is handed and on one derived from
+// it.
+type causeObserver struct {
+	NopObserver
+	mu     sync.Mutex
+	causes map[string][]error
+}
+
+func (o *causeObserver) record(event string, ctx context.Context) {
+	child, cancel := context.WithCancel(ctx)
+	defer cancel()
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.causes == nil {
+		o.causes = map[string][]error{}
+	}
+	o.causes[event] = append(o.causes[event], context.Cause(ctx), context.Cause(child))
+}
+
+func (o *causeObserver) RunFinished(ctx context.Context, _ RunEnd) { o.record("RunFinished", ctx) }
+func (o *causeObserver) StepFinished(ctx context.Context, _ StepEnd) {
+	o.record("StepFinished", ctx)
+}
+func (o *causeObserver) AttemptFinished(ctx context.Context, _ AttemptEnd) {
+	o.record("AttemptFinished", ctx)
+}
+
+// requireCauses fails unless each event in cancelled was told, every time,
+// with a cause matching want, and no cause any event saw carries detail. An
+// event not in cancelled may have ended before the run's context was done.
+func (o *causeObserver) requireCauses(t *testing.T, want error, detail string, cancelled ...string) {
+	t.Helper()
+	for _, event := range cancelled {
+		if len(o.causes[event]) == 0 {
+			t.Errorf("%s was not told", event)
+		}
+	}
+	for event, causes := range o.causes {
+		for _, cause := range causes {
+			if (cause != nil || slices.Contains(cancelled, event)) && !errors.Is(cause, want) {
+				t.Errorf("%s cause = %v, want %v", event, cause, want)
+			}
+			if cause != nil && strings.Contains(cause.Error(), detail) {
+				t.Errorf("%s cause carries the withheld text: %s", event, cause)
+			}
+		}
+	}
+}
+
+const storeErrorDetail = "db.internal.test:5432"
+
+var errStoreBackend = fmt.Errorf("dial tcp %s: password authentication failed", storeErrorDetail)
+
+func TestObserversSeeNoneOfTheStoresErrorTextInTheCauseOfALostSession(t *testing.T) {
+	store, _ := newSpyStore()
+	store.refuse = func(n int) error {
+		if n == 3 {
+			return errStoreBackend
+		}
+		return nil
+	}
+	obs := &causeObserver{}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(obs))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	obs.requireCauses(t, ErrSessionLost, storeErrorDetail, "RunFinished")
+}
+
+// checkpointLosingStore is a MemoryStore whose Sessions refuse every
+// Checkpoint as a lost Session carrying errStoreBackend.
+type checkpointLosingStore struct {
+	*MemoryStore
+}
+
+func (s checkpointLosingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return checkpointLosingSession{Session: session}, nil
+}
+
+type checkpointLosingSession struct {
+	Session
+}
+
+func (s checkpointLosingSession) SaveCheckpoint(context.Context, Path, []byte) error {
+	return &SessionLostError{Err: errStoreBackend}
+}
+
+func TestObserversOfAnAttemptSeeNoneOfTheStoresErrorTextInTheCauseOfALostSession(t *testing.T) {
+	inner, _ := newTestStore()
+	var handlerCause error
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		err := SaveCheckpoint(ctx, "progress")
+		handlerCause = context.Cause(ctx)
+		return nil, err
+	}
+	obs := &causeObserver{}
+	engine, _ := storeEngine(t, handlers, checkpointLosingStore{inner}, WithObserver(obs))
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("err = %v, want a lost Session", err)
+	}
+	if handlerCause == nil || !strings.Contains(handlerCause.Error(), storeErrorDetail) {
+		t.Errorf("Handler's cause = %v, want the Session's own error", handlerCause)
+	}
+	obs.requireCauses(t, ErrSessionLost, storeErrorDetail, "AttemptFinished", "StepFinished", "RunFinished")
+}
+
+func TestObserversSeeNoneOfTheCallersCauseTextWhenTheRunIsCancelled(t *testing.T) {
+	const detail = "tenant 42 over quota"
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	var handlerCause error
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(hctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel(errors.New(detail))
+		<-hctx.Done()
+		handlerCause = context.Cause(hctx)
+		return nil, hctx.Err()
+	}
+	obs := &causeObserver{}
+	engine, _ := storeEngine(t, handlers, nil, WithObserver(obs))
+
+	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	if handlerCause == nil || handlerCause.Error() != detail {
+		t.Errorf("Handler's cause = %v, want the caller's", handlerCause)
+	}
+	obs.requireCauses(t, context.Canceled, detail, "AttemptFinished", "StepFinished", "RunFinished")
+}

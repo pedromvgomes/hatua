@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -134,6 +135,14 @@ type CheckpointInfo struct {
 // The matching Finished method is handed a context carrying the values that
 // Started method returned, so an Observer finds what it opened there.
 //
+// Every context an Observer is handed is done exactly when the work's is, with
+// the same Err, but context.Cause on it, or on a context derived from it,
+// reports a cause that carries identity only: a lost Session is a
+// *SessionLostError naming only the run, a Step a sibling Branch's failure
+// stopped names the fork, and any other cancellation, the caller's own cause
+// included, is ctx.Err(). The work's own cause, which the Handler sees, can
+// quote a Store's error or whatever the caller cancelled the run with.
+//
 // A run's Steps on concurrent Branches run on their own goroutines, so an
 // Observer's methods may be called concurrently and must be safe for it.
 //
@@ -246,7 +255,7 @@ func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
 func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 	own := make([]context.Context, len(e.observers))
 	for i := range own {
-		own[i] = ctx
+		own[i] = observerContext{ctx}
 	}
 	e.notify(own, "Checkpointed", func(o Observer, c context.Context) { o.Checkpointed(c, info) })
 }
@@ -255,20 +264,20 @@ func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 // returned, and adopts only the values of what each returns: the result is
 // done, has a deadline and has a cancel cause exactly when ctx does. An
 // Observer that panics or returns nil leaves the context as it was. own[i] is
-// the context as it stood once Observer i's call was folded in; every own[i]
-// shares ctx's cancellation.
+// the context as it stood once Observer i's call was folded in, as an
+// observerContext; every own[i] shares ctx's cancellation.
 func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) (context.Context, []context.Context) {
 	base := ctx
 	own := make([]context.Context, len(e.observers))
 	for i, o := range e.observers {
 		token := new(byte)
-		marked := context.WithValue(ctx, derivedKey{}, token)
+		marked := context.WithValue(observerContext{ctx}, derivedKey{}, token)
 		e.guard(ctx, event, o, func() {
 			if next := call(o, marked); next != nil {
 				ctx = observedContext{Context: base, values: next, prior: ctx, detached: next.Value(derivedKey{}) != token}
 			}
 		})
-		own[i] = ctx
+		own[i] = observerContext{ctx}
 	}
 	return ctx, own
 }
@@ -304,6 +313,55 @@ func (c observedContext) Value(key any) any {
 		return v
 	}
 	return c.prior.Value(key)
+}
+
+// observerContext is the context an Observer is handed: its embedded context
+// with the cancel cause replaced by reportedCause.
+//
+// context.Cause reads a cause through the cancelCtx the context package's own
+// key resolves to, and context.WithCancel attaches a child to that cancelCtx,
+// which hands the child the same cause when it is cancelled. So the key
+// resolves to nothing while the embedded context is live, and a child attaches
+// through AfterFunc instead, reading the cause from this context once it is
+// done; once it is done the key resolves to a cancelCtx cancelled with
+// reportedCause.
+type observerContext struct {
+	context.Context
+}
+
+func (c observerContext) Value(key any) any {
+	if key != cancelCtxKey {
+		return c.Context.Value(key)
+	}
+	if c.Context.Err() == nil {
+		return nil
+	}
+	reported, cancel := context.WithCancelCause(context.Background())
+	cancel(reportedCause(c.Context))
+	return reported.Value(key)
+}
+
+// AfterFunc arranges for f to run once the embedded context is done, which is
+// how context.WithCancel propagates a cancellation from a parent whose
+// cancelCtx it cannot reach.
+func (c observerContext) AfterFunc(f func()) func() bool {
+	return context.AfterFunc(c.Context, f)
+}
+
+// reportedCause is the cause an Observer is told ctx, which is done, was
+// cancelled with: a cause the runner raised carrying only identity, and
+// ctx.Err() in place of any other, whose text the runner does not control.
+func reportedCause(ctx context.Context) error {
+	cause := context.Cause(ctx)
+	var loss *runLoss
+	if errors.As(cause, &loss) {
+		return &SessionLostError{RunID: loss.lost.RunID}
+	}
+	var sibling *siblingFailed
+	if errors.As(cause, &sibling) {
+		return sibling
+	}
+	return ctx.Err()
 }
 
 // cancelCtxKey is the unexported key context.Cause looks a cancelCtx up by,
