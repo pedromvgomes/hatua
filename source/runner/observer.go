@@ -23,6 +23,17 @@ type Failure struct {
 	ErrorType string
 }
 
+// clone returns a copy of f, nil for nil. Each Observer is handed its own, so
+// that one writing through a Failure changes neither what the Observers after
+// it nor the engine's log record see.
+func (f *Failure) clone() *Failure {
+	if f == nil {
+		return nil
+	}
+	c := *f
+	return &c
+}
+
 // RunInfo is what an Observer is told when a run starts or resumes. It names
 // the run and carries no trigger payload.
 type RunInfo struct {
@@ -194,7 +205,11 @@ func (e *Engine) runStarted(ctx context.Context, info RunInfo) (context.Context,
 }
 
 func (e *Engine) runFinished(own []context.Context, end RunEnd) {
-	e.notify(own, "RunFinished", func(o Observer, c context.Context) { o.RunFinished(c, end) })
+	e.notify(own, "RunFinished", func(o Observer, c context.Context) {
+		own := end
+		own.Failure = end.Failure.clone()
+		o.RunFinished(c, own)
+	})
 }
 
 func (e *Engine) stepStarted(ctx context.Context, info StepInfo) (context.Context, []context.Context) {
@@ -204,17 +219,28 @@ func (e *Engine) stepStarted(ctx context.Context, info StepInfo) (context.Contex
 }
 
 func (e *Engine) stepFinished(own []context.Context, end StepEnd) {
-	e.notify(own, "StepFinished", func(o Observer, c context.Context) { o.StepFinished(c, end) })
+	e.notify(own, "StepFinished", func(o Observer, c context.Context) {
+		own := end
+		own.Failure = end.Failure.clone()
+		o.StepFinished(c, own)
+	})
 }
 
 func (e *Engine) attemptStarted(ctx context.Context, info AttemptInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "AttemptStarted", func(o Observer, c context.Context) context.Context {
-		return o.AttemptStarted(c, info)
+		own := info
+		own.PreviousFailure = info.PreviousFailure.clone()
+		return o.AttemptStarted(c, own)
 	})
 }
 
 func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
-	e.notify(own, "AttemptFinished", func(o Observer, c context.Context) { o.AttemptFinished(c, end) })
+	e.notify(own, "AttemptFinished", func(o Observer, c context.Context) {
+		own := end
+		own.PreviousFailure = end.PreviousFailure.clone()
+		own.Failure = end.Failure.clone()
+		o.AttemptFinished(c, own)
+	})
 }
 
 func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {

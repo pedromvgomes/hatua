@@ -1065,3 +1065,81 @@ func TestFinishedMethodsGetTheContextTheirOwnStartedReturned(t *testing.T) {
 		}
 	}
 }
+
+// failureWriter overwrites every Failure it is handed, as a faulty Observer
+// writing through a pointer would.
+type failureWriter struct{ NopObserver }
+
+func (failureWriter) RunFinished(_ context.Context, end RunEnd) { overwrite(end.Failure) }
+func (failureWriter) StepFinished(_ context.Context, end StepEnd) {
+	overwrite(end.Failure)
+}
+func (failureWriter) AttemptStarted(ctx context.Context, info AttemptInfo) context.Context {
+	overwrite(info.PreviousFailure)
+	return ctx
+}
+func (failureWriter) AttemptFinished(_ context.Context, end AttemptEnd) {
+	overwrite(end.PreviousFailure)
+	overwrite(end.Failure)
+}
+
+func overwrite(f *Failure) {
+	if f != nil {
+		f.Code = "scribbled"
+	}
+}
+
+// failureCapture keeps every Failure it is handed.
+type failureCapture struct {
+	NopObserver
+	mu       sync.Mutex
+	failures []*Failure
+}
+
+func (c *failureCapture) keep(fs ...*Failure) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.failures = append(c.failures, fs...)
+}
+
+func (c *failureCapture) RunFinished(_ context.Context, end RunEnd)   { c.keep(end.Failure) }
+func (c *failureCapture) StepFinished(_ context.Context, end StepEnd) { c.keep(end.Failure) }
+func (c *failureCapture) AttemptStarted(ctx context.Context, info AttemptInfo) context.Context {
+	c.keep(info.PreviousFailure)
+	return ctx
+}
+func (c *failureCapture) AttemptFinished(_ context.Context, end AttemptEnd) {
+	c.keep(end.PreviousFailure, end.Failure)
+}
+
+func TestAnObserverWritingThroughAFailureChangesNothingForTheOthers(t *testing.T) {
+	h := &policyHandler{answer: func(_ context.Context, attempt int) (map[string]any, error) {
+		return nil, errors.New("busy")
+	}}
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = h.handle
+	rec := logtest.New()
+	cap := &failureCapture{}
+	engine, _ := storeEngine(t, handlers, nil,
+		WithLogger(logging.Wrap(rec, logging.HandlerOptions{})),
+		WithObserver(failureWriter{}), WithObserver(cap))
+
+	_, _ = engine.Run(context.Background(), policyDefinition(t, "{ attempts: 2, backoff_ms: 2 }"), startInput())
+
+	seen := cap.failures
+	checked := 0
+	for _, f := range seen {
+		if f == nil {
+			continue
+		}
+		checked++
+		if f.Code != ErrorTypeError {
+			t.Errorf("a later Observer saw Failure %+v, want code %q", f, ErrorTypeError)
+		}
+	}
+	if checked < 6 {
+		t.Fatalf("checked %d failures, want every event's", checked)
+	}
+	rec.RequireRecord(t, slog.LevelInfo, "step finished", map[string]any{"code": ErrorTypeError})
+	rec.RequireRecord(t, slog.LevelError, "run failed", map[string]any{"code": ErrorTypeError})
+}
