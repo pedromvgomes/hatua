@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"gopkg.in/yaml.v3"
 )
@@ -31,6 +32,8 @@ func roundTrips(t *testing.T, doc Definition) {
 // equalIgnoringEmpty is reflect.DeepEqual except that an empty slice or map
 // equals a nil one. The writer omits an empty `with:` or `steps:`, so a
 // definition that spelled one out reloads with it absent: the same workflow.
+// A time.Time compares by instant, and any other struct with unexported fields
+// is compared whole, because reflection cannot read those fields one by one.
 func equalIgnoringEmpty(a, b reflect.Value) bool {
 	if a.Kind() != b.Kind() || a.Type() != b.Type() {
 		return false
@@ -58,6 +61,12 @@ func equalIgnoringEmpty(a, b reflect.Value) bool {
 		}
 		return true
 	case reflect.Struct:
+		if a.Type() == reflect.TypeOf(time.Time{}) {
+			return a.Interface().(time.Time).Equal(b.Interface().(time.Time))
+		}
+		if !a.CanInterface() || hasUnexportedField(a.Type()) {
+			return reflect.DeepEqual(a.Interface(), b.Interface())
+		}
 		for i := 0; i < a.NumField(); i++ {
 			if !equalIgnoringEmpty(a.Field(i), b.Field(i)) {
 				return false
@@ -76,6 +85,15 @@ func equalIgnoringEmpty(a, b reflect.Value) bool {
 		return equalIgnoringEmpty(a.Elem(), b.Elem())
 	}
 	return reflect.DeepEqual(a.Interface(), b.Interface())
+}
+
+func hasUnexportedField(t reflect.Type) bool {
+	for i := 0; i < t.NumField(); i++ {
+		if !t.Field(i).IsExported() {
+			return true
+		}
+	}
+	return false
 }
 
 func TestEveryCorpusDefinitionRoundTripsThroughYAML(t *testing.T) {
@@ -182,4 +200,23 @@ steps:
 	if !reflect.DeepEqual(values[0], values[1]) {
 		t.Fatalf("expected the variable's value to be the same in both orders, got %#v and %#v", values[0], values[1])
 	}
+}
+
+func TestADatetimeVariableRoundTripsThroughYAML(t *testing.T) {
+	source := `
+id: wf
+name: W
+version: 1
+status: draft
+vars:
+  - { key: at, t: datetime, value: 2030-01-31T09:00:00Z }
+steps:
+  - id: call
+    use: component.note
+`
+	doc, err := LoadDefinition([]byte(source))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roundTrips(t, *doc)
 }
