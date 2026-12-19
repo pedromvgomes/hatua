@@ -804,3 +804,87 @@ func TestALostSessionCancelsAHandlerUnderADetachedObserversContext(t *testing.T)
 		t.Errorf("Handler saw trail %v, want %v", trail, want)
 	}
 }
+
+// countingContext counts the Value calls that reach it.
+type countingContext struct {
+	context.Context
+	values atomic.Int64
+}
+
+func (c *countingContext) Value(key any) any {
+	c.values.Add(1)
+	return c.Context.Value(key)
+}
+
+// nestingObserver adds a value to the context at every Started event.
+type nestingObserver struct {
+	NopObserver
+	key ctxKey
+}
+
+func (o nestingObserver) RunStarted(ctx context.Context, _ RunInfo) context.Context {
+	return context.WithValue(ctx, o.key, "v")
+}
+
+func (o nestingObserver) StepStarted(ctx context.Context, _ StepInfo) context.Context {
+	return context.WithValue(ctx, o.key, "v")
+}
+
+func (o nestingObserver) AttemptStarted(ctx context.Context, _ AttemptInfo) context.Context {
+	return context.WithValue(ctx, o.key, "v")
+}
+
+func nestedObservedContext(e *Engine, base context.Context) context.Context {
+	ctx := e.runStarted(base, RunInfo{})
+	ctx = e.stepStarted(ctx, StepInfo{})
+	ctx = e.stepStarted(ctx, StepInfo{})
+	return e.attemptStarted(ctx, AttemptInfo{})
+}
+
+func TestAMissingKeyReachesTheBaseContextOnceThroughNestedObservedContexts(t *testing.T) {
+	e := engineWith(t,
+		WithObserver(nestingObserver{key: "a"}),
+		WithObserver(nestingObserver{key: "b"}))
+	base := &countingContext{Context: context.Background()}
+	ctx := nestedObservedContext(e, base)
+	if got := ctx.Value(ctxKey("absent")); got != nil {
+		t.Fatalf("absent key = %v, want nil", got)
+	}
+	if n := base.values.Load(); n != 1 {
+		t.Fatalf("base saw %d Value calls, want 1", n)
+	}
+}
+
+func TestADetachedObserversContextStillResolvesTheRunsAndEarlierObserversValues(t *testing.T) {
+	var calls []string
+	e := engineWith(t,
+		WithObserver(&recordingObserver{name: "a", calls: &calls}),
+		WithObserver(&recordingObserver{name: "detached", calls: &calls, started: func(context.Context) context.Context {
+			return context.WithValue(context.Background(), ctxKey("own"), "x")
+		}}))
+	base := context.WithValue(context.Background(), ctxKey("run"), "r")
+	ctx := e.runStarted(base, RunInfo{})
+	if got := ctx.Value(ctxKey("run")); got != "r" {
+		t.Fatalf("run value = %v, want r", got)
+	}
+	if got := ctx.Value(ctxKey("own")); got != "x" {
+		t.Fatalf("own value = %v, want x", got)
+	}
+	if got := ctx.Value(ctxKey("trail")); got == nil {
+		t.Fatal("an earlier Observer's value is lost")
+	}
+}
+
+func BenchmarkObservedContextValue(b *testing.B) {
+	e, err := NewEngine(NewRegistry(), nil,
+		WithObserver(nestingObserver{key: "a"}),
+		WithObserver(nestingObserver{key: "b"}))
+	if err != nil {
+		b.Fatal(err)
+	}
+	ctx := nestedObservedContext(e, context.Background())
+	b.ResetTimer()
+	for b.Loop() {
+		ctx.Value(ctxKey("absent"))
+	}
+}

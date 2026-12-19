@@ -229,23 +229,34 @@ func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) context.Context {
 	base := ctx
 	for _, o := range e.observers {
-		in := ctx
+		token := new(byte)
+		marked := context.WithValue(ctx, derivedKey{}, token)
 		e.guard(ctx, event, o, func() {
-			if next := call(o, in); next != nil {
-				ctx = observedContext{Context: base, values: next}
+			if next := call(o, marked); next != nil {
+				ctx = observedContext{Context: base, values: next, prior: ctx, detached: next.Value(derivedKey{}) != token}
 			}
 		})
 	}
 	return ctx
 }
 
+// derivedKey marks the context handed to an Observer, so that started can tell
+// whether the context it returns derives from it.
+type derivedKey struct{}
+
 // observedContext is cancelled, timed and caused by its embedded context and
-// carries the values of values, falling back to the embedded context's. An
-// Observer's context that is not derived from the one it was given, or that
-// cancels on its own, otherwise detaches the work from the run's cancellation.
+// carries the values of values. A values context derived from the one the
+// Observer was given already reaches the embedded context's values, so asking
+// the embedded context again would walk its chain twice per level; the
+// fallback, to the context the Observer was given, applies only to a detached
+// values context, one that is not derived from it. Without the fallback that
+// Observer's context would hide the values of the run's own context and of the
+// Observers before it.
 type observedContext struct {
 	context.Context
-	values context.Context
+	values   context.Context
+	prior    context.Context
+	detached bool
 }
 
 // Value resolves the context package's own key for the nearest cancelCtx on
@@ -256,10 +267,10 @@ func (c observedContext) Value(key any) any {
 	if key == cancelCtxKey {
 		return c.Context.Value(key)
 	}
-	if v := c.values.Value(key); v != nil {
+	if v := c.values.Value(key); v != nil || !c.detached {
 		return v
 	}
-	return c.Context.Value(key)
+	return c.prior.Value(key)
 }
 
 // cancelCtxKey is the unexported key context.Cause looks a cancelCtx up by,
