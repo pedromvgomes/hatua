@@ -77,7 +77,7 @@ describe('the fake run history', () => {
   })
 
   it('gives a loop one record per pass, which is what iterations is for', async () => {
-    const execution = await opened()
+    const execution = await opened(2)
 
     // `s4` is the seed's `core.for_each`. A flat `stepId -> status` list cannot
     // say "succeeded twice and failed once", and the card beside the map shows
@@ -87,8 +87,16 @@ describe('the fake run history', () => {
     expect(loop?.iterations?.[0]?.steps?.[0]?.id).toBe('s5')
   })
 
+  it('gives a skipped loop no iterations, because it never ran', async () => {
+    const execution = await opened(0)
+
+    const loop = execution.steps.find((one) => one.id === 's4')
+    expect(loop?.status).toBe('skipped')
+    expect(loop?.iterations).toBeUndefined()
+  })
+
   it('gives only loops iterations', async () => {
-    const execution = await opened()
+    const execution = await opened(2)
 
     // Every record is visited, including those inside a pass, so a nested
     // non-loop record that grows `iterations` is caught as well as a root one.

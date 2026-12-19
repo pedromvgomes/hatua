@@ -143,9 +143,9 @@ function recordFor(
     }
   }
 
-  if (isLoop(step)) {
+  if (isLoop(step) && status !== 'skipped') {
     /*
-     * A loop's children get one record per pass, which is the whole reason
+     * A skipped loop never ran, so it has no passes. A loop's children get one record per pass, which is the whole reason
      * `iterations` exists: a flat `stepId -> status` list cannot say "succeeded
      * three times and failed once". Three passes, with the last one carrying the
      * failure on a failed run, so the card shows the count beside the worst.
