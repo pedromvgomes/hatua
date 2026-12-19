@@ -118,6 +118,19 @@ describe('the fake run history', () => {
     visit(execution.steps)
     expect(count).toBeGreaterThan(15)
     expect(count).toBeLessThan(100)
+
+    const root = execution.steps[0]
+    expect(root?.id).toBe('loop0')
+    expect(root?.iterations).toHaveLength(3)
+    for (const pass of root?.iterations ?? []) {
+      let record = pass.steps?.[0]
+      for (let level = 1; level < 15; level++) {
+        expect(record?.id).toBe(`loop${level}`)
+        expect(record?.iterations).toHaveLength(1)
+        record = record?.iterations?.[0]?.steps?.[0]
+      }
+      expect(record?.id).toBe('leaf')
+    }
   })
 
   describe('a loop that finishes before the failing or in-flight Step', () => {
