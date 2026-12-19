@@ -29,6 +29,8 @@ of them belongs in a schema:
 - a `core.return` or `core.end` inside a branch of a concurrent fork (`RETURN_IN_CONCURRENT_BRANCH`)
 - a `core.wait` or `core.signal` inside a branch of a concurrent fork (`WAIT_IN_CONCURRENT_BRANCH`)
 - a `core.wait` with both or neither of `for` and `until` (`WAIT_DURATION_AMBIGUOUS`)
+- a literal `until` that is not an RFC 3339 date-time, or a literal `for` or `timeout` that is not a
+  number above zero (`WAIT_VALUE_INVALID`)
 - an empty loop
 - a `conn` field pointing at a connection whose type does not match its `conn_type`
 - a connection with a null `ref` (blocks publish, not editing)

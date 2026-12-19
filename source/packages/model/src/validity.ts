@@ -306,6 +306,21 @@ export function malformedContainers(
       out.push(raise('WAIT_DURATION_AMBIGUOUS', subject))
     }
 
+    const resumeFields =
+      step.use === WAIT_VERB ? WAIT_FIELDS : step.use === SIGNAL_VERB ? SIGNAL_FIELDS : []
+    for (const [key, expected] of resumeFields) {
+      const value = own(waitWith, key)
+      if (!unfilled(value) && !RESUME_VALUE_VALID[expected](value)) {
+        out.push(
+          raise(
+            'WAIT_VALUE_INVALID',
+            { ...subject, fieldKey: key },
+            { expected: RESUME_VALUE_EXPECTED[expected] },
+          ),
+        )
+      }
+    }
+
     // One code for both loop verbs: the mistake is the same and so is the fix,
     // and the message names neither.
     if (
@@ -488,6 +503,37 @@ const END_VERB = 'core.end'
 /** The verbs that park the run until a time passes or a signal arrives. */
 const WAIT_VERB = 'core.wait'
 const SIGNAL_VERB = 'core.signal'
+
+/**
+ * What a waiting verb's resume field holds: a duration in milliseconds, or the
+ * instant to resume at. Listed in the order WAIT_VALUE_INVALID reports them.
+ */
+type ResumeValue = 'duration' | 'instant'
+const WAIT_FIELDS: readonly (readonly [string, ResumeValue])[] = [
+  ['for', 'duration'],
+  ['until', 'instant'],
+]
+const SIGNAL_FIELDS: readonly (readonly [string, ResumeValue])[] = [['timeout', 'duration']]
+
+/** Strict RFC 3339 with an offset — the shape `dt.parse` accepts. */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/
+
+/**
+ * Whether a filled resume field can name a moment. Any string under a `number`
+ * field is a Template, and its Slot check owns it; a `text` field's value is
+ * judged only when it holds no `{{ }}`, because an expression is typed by its
+ * Slot and checked when it runs.
+ */
+const RESUME_VALUE_VALID: Readonly<Record<ResumeValue, (value: unknown) => boolean>> = {
+  duration: (value) =>
+    typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value) && value > 0),
+  instant: (value) => typeof value === 'string' && (value.includes('{{') || RFC3339.test(value)),
+}
+
+const RESUME_VALUE_EXPECTED: Readonly<Record<ResumeValue, string>> = {
+  duration: 'a number of milliseconds above zero',
+  instant: 'a date and time with an offset, such as 2030-01-31T09:00:00Z',
+}
 
 /**
  * Anywhere in a branch of a concurrent fork, nested forks included, a

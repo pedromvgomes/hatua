@@ -201,6 +201,23 @@ codes:
       Publish-blocking rather than edit-blocking: filling in or clearing one
       field is ordinary building.
 
+  - code: WAIT_VALUE_INVALID
+    blocks: publish
+    message: "This needs {expected}."
+    summary: >-
+      A literal resume time that names no moment: a `core.wait` `until` that is
+      not an RFC 3339 date-time with an offset, or a `core.wait` `for` or
+      `core.signal` `timeout` that is not a number above zero. The value is read
+      when the run parks, so without this a workflow publishes clean and fails
+      only when a run reaches the Step. Carries the field as `fieldKey`.
+
+      A `{{ }}` Template is never judged here: it is an expression typed by its
+      Slot and checked when it runs. A text value under `for` or `timeout` is a
+      Template too, and the Slot check already reports that it is not a number.
+      An empty field is WAIT_DURATION_AMBIGUOUS's, or nobody's for an optional
+      `timeout`. Publish-blocking rather than edit-blocking: a half-typed value
+      is ordinary building.
+
   # ---- blocks ---------------------------------------------------------------
 
   - code: BLOCK_UNKNOWN

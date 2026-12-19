@@ -23,6 +23,7 @@ export type DefinitionCode =
   | 'RETURN_IN_CONCURRENT_BRANCH'
   | 'WAIT_IN_CONCURRENT_BRANCH'
   | 'WAIT_DURATION_AMBIGUOUS'
+  | 'WAIT_VALUE_INVALID'
   | 'BLOCK_UNKNOWN'
   | 'BLOCK_RECURSION'
   | 'RETURN_OUTSIDE_BLOCK'
@@ -126,6 +127,11 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     code: 'WAIT_DURATION_AMBIGUOUS',
     blocks: 'publish',
     message: '`core.wait` takes either a duration or a time to wait until. Fill in one of them.',
+  },
+  WAIT_VALUE_INVALID: {
+    code: 'WAIT_VALUE_INVALID',
+    blocks: 'publish',
+    message: 'This needs {expected}.',
   },
   BLOCK_UNKNOWN: {
     code: 'BLOCK_UNKNOWN',

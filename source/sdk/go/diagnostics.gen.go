@@ -32,6 +32,7 @@ const (
 	CodeReturnInConcurrentBranch DefinitionCode = "RETURN_IN_CONCURRENT_BRANCH"
 	CodeWaitInConcurrentBranch   DefinitionCode = "WAIT_IN_CONCURRENT_BRANCH"
 	CodeWaitDurationAmbiguous    DefinitionCode = "WAIT_DURATION_AMBIGUOUS"
+	CodeWaitValueInvalid         DefinitionCode = "WAIT_VALUE_INVALID"
 	CodeBlockUnknown             DefinitionCode = "BLOCK_UNKNOWN"
 	CodeBlockRecursion           DefinitionCode = "BLOCK_RECURSION"
 	CodeReturnOutsideBlock       DefinitionCode = "RETURN_OUTSIDE_BLOCK"
@@ -77,6 +78,7 @@ var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
 	CodeReturnInConcurrentBranch: {Code: CodeReturnInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."},
 	CodeWaitInConcurrentBranch:   {Code: CodeWaitInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.wait` and `core.signal` cannot run inside a branch that runs at the same time as others. Set `concurrent: false` on the fork."},
 	CodeWaitDurationAmbiguous:    {Code: CodeWaitDurationAmbiguous, Blocks: BlocksPublish, Message: "`core.wait` takes either a duration or a time to wait until. Fill in one of them."},
+	CodeWaitValueInvalid:         {Code: CodeWaitValueInvalid, Blocks: BlocksPublish, Message: "This needs {expected}."},
 	CodeBlockUnknown:             {Code: CodeBlockUnknown, Blocks: BlocksPublish, Message: "No block called \"{name}\" is declared in this workflow."},
 	CodeBlockRecursion:           {Code: CodeBlockRecursion, Blocks: BlocksPublish, Message: "\"{name}\" calls itself, directly or through another block."},
 	CodeReturnOutsideBlock:       {Code: CodeReturnOutsideBlock, Blocks: BlocksPublish, Message: "`core.return` publishes a block's outputs, and this is not inside a block."},

@@ -2,6 +2,8 @@ package hatua
 
 import (
 	"fmt"
+	"math"
+	"regexp"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -388,6 +390,57 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	return out
 }
 
+// resumeField is a waiting verb's field that says when the run resumes: a
+// duration in milliseconds, or the instant to resume at.
+type resumeField struct {
+	key      string
+	expected string
+	valid    func(any) bool
+}
+
+// rfc3339 is strict RFC 3339 with an offset — the shape `dt.parse` accepts.
+var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$`)
+
+// Any string under a `number` field is a Template, and its Slot check owns it.
+func validDuration(value any) bool {
+	switch held := value.(type) {
+	case string:
+		return true
+	case int:
+		return held > 0
+	case int64:
+		return held > 0
+	case uint64:
+		return held > 0
+	case float64:
+		return held > 0 && !math.IsInf(held, 1)
+	default:
+		return false
+	}
+}
+
+// A `text` field's value is judged only when it holds no `{{ }}`, because an
+// expression is typed by its Slot and checked when it runs.
+func validInstant(value any) bool {
+	text, ok := value.(string)
+	return ok && (strings.Contains(text, "{{") || rfc3339.MatchString(text))
+}
+
+const (
+	durationExpected = "a number of milliseconds above zero"
+	instantExpected  = "a date and time with an offset, such as 2030-01-31T09:00:00Z"
+)
+
+// resumeFields lists each waiting verb's resume fields in the order
+// CodeWaitValueInvalid reports them.
+var resumeFields = map[string][]resumeField{
+	WaitVerb: {
+		{key: "for", expected: durationExpected, valid: validDuration},
+		{key: "until", expected: instantExpected, valid: validInstant},
+	},
+	SignalVerb: {{key: "timeout", expected: durationExpected, valid: validDuration}},
+}
+
 // MalformedContainers holds the verbs Hatua interprets structurally to what
 // they mean. Read from the tree rather than from a manifest, because a manifest
 // cannot express them: a fork's branches and a loop's body are positions in the
@@ -421,6 +474,17 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		// string and an absent key read the same.
 		if step.Use == WaitVerb && unfilled(step.With["for"]) == unfilled(step.With["until"]) {
 			out = append(out, raise(CodeWaitDurationAmbiguous, subject, nil))
+		}
+
+		for _, field := range resumeFields[step.Use] {
+			value := step.With[field.key]
+			if !unfilled(value) && !field.valid(value) {
+				subject.FieldKey = field.key
+				out = append(out, raise(CodeWaitValueInvalid, subject, map[string]string{
+					"expected": field.expected,
+				}))
+				subject.FieldKey = ""
+			}
 		}
 
 		// One code for both loop verbs: the mistake is the same and so is the

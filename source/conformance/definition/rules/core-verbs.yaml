@@ -260,6 +260,56 @@ scenarios:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: bare }
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: blank }
 
+  - name: a resume time is a positive duration, an RFC 3339 date-time with an offset, or a Template
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: zulu, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+        - { id: offset, use: core.wait, with: { until: "2030-01-31T09:00:00.250+02:00" } }
+        - { id: short, use: core.wait, with: { for: 1 } }
+        - { id: computed, use: core.wait, with: { for: "{{ 60 * 1000 }}" } }
+        - { id: later, use: core.wait, with: { until: "{{ dt.iso(dt.now()) }}" } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: 1 } }
+        - { id: reckoned, use: core.signal, with: { name: approved, timeout: "{{ 2 * 1000 }}" } }
+    expect: []
+
+  - name: a literal resume time that names no moment is reported on its field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: prose, use: core.wait, with: { until: next monday } }
+        - { id: dateonly, use: core.wait, with: { until: "2030-01-31" } }
+        - { id: zero, use: core.wait, with: { for: 0 } }
+        - { id: negative, use: core.wait, with: { for: -5 } }
+        - { id: never, use: core.signal, with: { name: approved, timeout: 0 } }
+        - { id: before, use: core.signal, with: { name: approved, timeout: -5 } }
+    expect:
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: prose, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: dateonly, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: zero, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: negative, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: never, fieldKey: timeout }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: before, fieldKey: timeout }
+
+  - name: a wait with both fields set reports the ambiguity before either value
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: -5, until: tomorrow } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: for }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: until }
+
   - name: a signal with a name, with and without a timeout, is whole
     definition:
       id: wf
