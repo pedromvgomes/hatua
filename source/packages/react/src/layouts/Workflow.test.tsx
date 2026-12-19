@@ -452,6 +452,30 @@ describe('triggers', () => {
     ])
   })
 
+  it('offers a Trigger type that shares its verb with a Component without the Component hiding it', async () => {
+    mount(host(), [
+      {
+        kind: 'component',
+        use: 'component.mail.watch@2',
+        name: 'Check mail',
+        fields: [],
+        outputs: [],
+      },
+      {
+        kind: 'trigger',
+        use: 'component.mail.watch@1',
+        name: 'Watch mail',
+        fields: [],
+        outputs: [],
+      },
+    ])
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
+      'component.mail.watch@1',
+    ])
+  })
+
   it('offers a core Trigger at the version the runner implements, not a higher declared one', async () => {
     const manual = (use: string): Manifest => ({
       kind: 'trigger',

@@ -194,6 +194,34 @@ describe('Components', () => {
     )
   })
 
+  it('lists a Component that shares its verb with a Trigger without the Trigger hiding it', async () => {
+    mount(<Components onSelect={vi.fn()} />, {
+      loadManifests: async () => [
+        component({ use: 'component.mail.watch@1', name: 'Watch mail', kind: 'trigger' }),
+        component({ use: 'component.mail.watch@1', name: 'Check mail' }),
+      ],
+    })
+
+    expect(await screen.findByText('Check mail')).toBeDefined()
+    expect(screen.queryByText('Watch mail')).toBeNull()
+  })
+
+  it("files a Component under its highest version's group and searches only that version", async () => {
+    const send = { ...CATALOGUE[0], group: 'Alpha' } as Manifest
+    mount(<Components onSelect={vi.fn()} />, {
+      loadManifests: async () => [
+        send,
+        { ...send, use: 'component.email.send@2', name: 'Dispatch', group: 'Beta' },
+      ],
+    })
+
+    expect(await screen.findByText('Dispatch')).toBeDefined()
+    expect(screen.getByText('Beta')).toBeDefined()
+    expect(screen.queryByText('Alpha')).toBeNull()
+    fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'Send email' } })
+    expect(screen.queryByText('Dispatch')).toBeNull()
+  })
+
   it('offers the core version the runner implements over a higher one nothing implements', async () => {
     const send = CATALOGUE[0] as Manifest
     mount(<Components onSelect={vi.fn()} />, {
