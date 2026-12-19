@@ -51,6 +51,8 @@ var (
 	ErrNilRegistry = errors.New("runner: registry is nil")
 	// ErrNilLogger reports a nil logger given through WithLogger.
 	ErrNilLogger = errors.New("runner: logger is nil")
+	// ErrNilObserver reports a nil Observer given through WithObserver.
+	ErrNilObserver = errors.New("runner: observer is nil")
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
@@ -353,6 +355,10 @@ type Engine struct {
 	// logger is where the engine writes its own diagnostics, as WithLogger
 	// gave it; never nil once NewEngine returns.
 	logger *logging.Logger
+	// observers are the Observers WithObserver registered, in order, and
+	// nilObserver records that it was given a nil one.
+	observers   []Observer
+	nilObserver bool
 }
 
 // NewEngine returns an Engine that executes Steps with reg's Handlers and
@@ -408,6 +414,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.logger == nil {
 		return nil, ErrNilLogger
+	}
+	if e.nilObserver {
+		return nil, ErrNilObserver
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
