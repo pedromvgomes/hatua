@@ -92,7 +92,13 @@ const CATALOGUE: Manifest[] = [
     ],
     outputs: [],
   },
-  { kind: 'component', use: 'component.email.fetch@1', name: 'Fetch mail', fields: [], outputs: [] },
+  {
+    kind: 'component',
+    use: 'component.email.fetch@1',
+    name: 'Fetch mail',
+    fields: [],
+    outputs: [],
+  },
 ]
 
 const token = 'tok_test' as EditToken
@@ -249,7 +255,7 @@ describe('the ports it needs', () => {
   it('says the document is not a Workflow Definition yet, and keeps it open', async () => {
     // The state ADR-0001 forces on this region: `toJSON()` throws, so there are
     // no fields to draw — and the text is intact and fixed in Text Mode.
-    mount(host('name: half written\nsteps:\n  - use: a\n'))
+    mount(host('name: half written\nsteps:\n  - use: component.a@1\n'))
     expect(await screen.findByText(/not a valid Workflow Definition yet/)).toBeDefined()
     expect(screen.queryByRole('region', { name: 'Identity' })).toBeNull()
   })
@@ -455,7 +461,9 @@ describe('triggers', () => {
     // The checker's words, not a second sentence of this region's. Both ports
     // are wired here, so `unknownComponents` reports it and the card renders
     // what it said.
-    expect(await screen.findByText(/This version of component\.schedule\.cron is not available\./)).toBeDefined()
+    expect(
+      await screen.findByText(/This version of component\.schedule\.cron is not available\./),
+    ).toBeDefined()
     expect(screen.queryByText(/Nothing declares this trigger type/)).toBeNull()
   })
 

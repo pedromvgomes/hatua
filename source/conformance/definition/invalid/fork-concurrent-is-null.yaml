@@ -8,7 +8,7 @@ version: 1
 status: draft
 steps:
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent:
     branches:
       - { label: A, steps: [] }

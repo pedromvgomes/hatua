@@ -29,7 +29,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
     with:
       cron: "0 7 * * 1-5"
@@ -41,12 +41,12 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       folder: INBOX      # not Archive
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "{{ var.digest_to }}"

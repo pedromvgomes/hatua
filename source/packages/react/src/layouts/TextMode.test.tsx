@@ -28,7 +28,7 @@ version: 4
 status: draft
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 const token = 'tok_test' as EditToken
@@ -302,7 +302,7 @@ describe('what the box holds after the document has taken it', () => {
     // pulls it back to a single space, which is Hatua rewriting a file it does
     // not own while the author watches.
     const TYPED =
-      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps:\n  - id: s1\n    use: a.b\n    with:\n      folder: INBOX      # not Archive\n'
+      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a.b@1\n    with:\n      folder: INBOX      # not Archive\n'
     await type(TYPED)
 
     expect(wired.writes.at(-1)).toBe(TYPED)

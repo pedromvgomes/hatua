@@ -6,7 +6,7 @@ description: a for_each binds each item for its body
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -23,7 +23,7 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: people, label: People, t: list }
@@ -31,21 +31,21 @@ workflow:
     - { key: last, t: text, value: nobody }
   steps:
     - id: each
-      use: core.for_each
+      use: core.for_each@1
       with: { list: "{{triggers.start.people}}" }
       steps:
         - id: send
-          use: mail.send
+          use: component.mail.send@1
           with: { to: "{{steps.each.item}} after {{var.last}}" }
         - id: remember
-          use: core.set_var
+          use: core.set_var@1
           with: { key: last, value: "{{steps.each.item}}" }
     - id: after
-      use: mail.send
+      use: component.mail.send@1
       with: { to: "{{var.last}}" }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to ada after nobody }
     - output: { sent: to grace after ada }
     - output: { sent: to grace }

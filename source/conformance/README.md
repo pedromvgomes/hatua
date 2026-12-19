@@ -54,8 +54,8 @@ a fixture and its expected result cannot drift apart.
 
 ## Runner scripted host results
 
-A runner case's `host:` maps each Host verb to the results its Handler returns,
-one entry per call, in order. A Handler cannot tell which Step called it, so a
+A runner case's `host:` maps each Host verb, with its version, to the results its
+Handler returns, one entry per call, in order. A Handler cannot tell which Step called it, so a
 verb's list is shared by every Step that uses the verb, and every attempt of a
 retried Step — by a `core.try` or by the Step's own `policy:` — consumes the
 next entry. A call past the end of the list fails the case, so a list one entry
@@ -63,7 +63,7 @@ long also asserts the Handler was called once.
 
 ```yaml
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada }
     - error: { message: crm is busy, type: unavailable }
     - error: { message: no such customer, type: invalid, non_retryable: true }

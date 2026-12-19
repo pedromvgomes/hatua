@@ -5,7 +5,7 @@ description: a core.map publishes its entries under its own id
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -22,29 +22,29 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: label, t: text, value: "" }
     - { key: next, t: number, value: 0 }
   steps:
     - id: lookup
-      use: crm.lookup
+      use: component.crm.lookup@1
       with: { name: Ada }
     - id: shape
-      use: core.map
+      use: core.map@1
       with:
         entries:
           - { key: label, value: "{{steps.lookup.customer}} ({{steps.lookup.orders}})", type: text }
           - { key: next, value: "{{steps.lookup.orders + 1}}", type: number }
     - id: keep_label
-      use: core.set_var
+      use: core.set_var@1
       with: { key: label, value: "{{steps.shape.label}}" }
     - id: keep_next
-      use: core.set_var
+      use: core.set_var@1
       with: { key: next, value: "{{steps.shape.next}}" }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada, orders: 2 }
 
 expect:

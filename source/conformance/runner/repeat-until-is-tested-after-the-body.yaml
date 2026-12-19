@@ -6,7 +6,7 @@ description: a repeat runs its body until its condition holds
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -23,26 +23,26 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
   vars:
     - { key: count, t: number, value: 0 }
   steps:
     - id: loop
-      use: core.repeat
+      use: core.repeat@1
       until: "{{var.count >= 3}}"
       steps:
         - id: bump
-          use: core.set_var
+          use: core.set_var@1
           with: { key: count, value: "{{var.count + 1}}" }
         - id: send
-          use: mail.send
+          use: component.mail.send@1
           with: { to: "pass {{var.count}}" }
     - id: after
-      use: mail.send
+      use: component.mail.send@1
       with: { to: "done" }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to pass 1 }
     - output: { sent: to pass 2 }
     - output: { sent: to pass 3 }

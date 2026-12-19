@@ -35,28 +35,28 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s4
-    use: core.for_each
+    use: core.for_each@1
     name: "Each message"
     steps:
       - id: s5
-        use: component.agent.classify
+        use: component.agent.classify@1
         name: "Classify"
 `
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     fields: [],
     outputs: [],
   },
   {
     kind: 'component',
-    use: 'component.agent.classify',
+    use: 'component.agent.classify@1',
     name: 'Classify',
     fields: [],
     outputs: [],

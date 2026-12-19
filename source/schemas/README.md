@@ -27,6 +27,8 @@ of them belongs in a schema:
 - a `ref` field with no reference
 - a `concurrent` key on a Step that is not a `core.fork` (`CONCURRENT_ON_NON_FORK`)
 - a `core.return` or `core.end` inside a branch of a concurrent fork (`RETURN_IN_CONCURRENT_BRANCH`)
+- a `use` outside the grammar — `core.<verb>@N`, `component.<dotted path>@N` or `block.<slug>`,
+  with N a positive integer and no version on a `block.` (`COMPONENT_MALFORMED`)
 - an empty loop
 - a `conn` field pointing at a connection whose type does not match its `conn_type`
 - a connection with a null `ref` (blocks publish, not editing)

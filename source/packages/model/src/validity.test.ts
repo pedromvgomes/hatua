@@ -46,7 +46,7 @@ const CATALOGUE = indexManifests([
     ],
   }),
   manifest({
-    use: 'notify',
+    use: 'component.notify@1',
     fields: [
       { k: 'mode', label: 'Mode', kind: 'enum', options: [{ value: 'now', label: 'Now' }] },
       // Shown only while `mode` is `later`, so it is not missing while it is
@@ -54,8 +54,14 @@ const CATALOGUE = indexManifests([
       { k: 'at', label: 'At', kind: 'text', req: true, when: ['mode', 'later'] },
     ],
   }),
-  manifest({ use: 'flag', fields: [{ k: 'on', label: 'On', kind: 'bool', req: true }] }),
-  manifest({ use: 'headers', fields: [{ k: 'rows', label: 'Rows', kind: 'map', req: true }] }),
+  manifest({
+    use: 'component.flag@1',
+    fields: [{ k: 'on', label: 'On', kind: 'bool', req: true }],
+  }),
+  manifest({
+    use: 'component.headers@1',
+    fields: [{ k: 'rows', label: 'Rows', kind: 'map', req: true }],
+  }),
   manifest({ use: 'core.fork@1' }),
   manifest({ use: 'core.for_each@1' }),
 ])
@@ -99,12 +105,16 @@ describe('missing required fields', () => {
     // A bool left off is genuinely unset; a bool set to false is answered, and
     // a falsy check would make "no" impossible to say.
     expect(
-      missingRequiredFields(workflow([{ id: 's1', use: 'flag', with: { on: false } }]), CATALOGUE),
+      missingRequiredFields(
+        workflow([{ id: 's1', use: 'component.flag@1', with: { on: false } }]),
+        CATALOGUE,
+      ),
     ).toEqual([])
     expect(
-      missingRequiredFields(workflow([{ id: 's1', use: 'flag', with: {} }]), CATALOGUE).map(
-        (d) => d.fieldKey,
-      ),
+      missingRequiredFields(
+        workflow([{ id: 's1', use: 'component.flag@1', with: {} }]),
+        CATALOGUE,
+      ).map((d) => d.fieldKey),
     ).toEqual(['on'])
   })
 
@@ -113,14 +123,14 @@ describe('missing required fields', () => {
     // is a marker nobody can act on.
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'notify', with: { mode: 'now' } }]),
+        workflow([{ id: 's1', use: 'component.notify@1', with: { mode: 'now' } }]),
         CATALOGUE,
       ),
     ).toEqual([])
 
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'notify', with: { mode: 'later' } }]),
+        workflow([{ id: 's1', use: 'component.notify@1', with: { mode: 'later' } }]),
         CATALOGUE,
       ).map((d) => d.fieldKey),
     ).toEqual(['at'])
@@ -129,7 +139,7 @@ describe('missing required fields', () => {
   it('treats an empty list as unfilled, because a map field with no entries says nothing', () => {
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'headers', with: { rows: [] } }]),
+        workflow([{ id: 's1', use: 'component.headers@1', with: { rows: [] } }]),
         CATALOGUE,
       ).map((d) => d.fieldKey),
     ).toEqual(['rows'])
@@ -137,7 +147,11 @@ describe('missing required fields', () => {
     expect(
       missingRequiredFields(
         workflow([
-          { id: 's1', use: 'headers', with: { rows: [{ key: 'a', value: 'b', type: 'text' }] } },
+          {
+            id: 's1',
+            use: 'component.headers@1',
+            with: { rows: [{ key: 'a', value: 'b', type: 'text' }] },
+          },
         ]),
         CATALOGUE,
       ),
@@ -147,7 +161,9 @@ describe('missing required fields', () => {
   it('hides a `when` field whose gating key is not set at all', () => {
     // `with: {}` means `mode` is absent rather than wrong. The field it gates
     // is not on screen, so it is not missing.
-    expect(missingRequiredFields(workflow([{ id: 's1', use: 'notify' }]), CATALOGUE)).toEqual([])
+    expect(
+      missingRequiredFields(workflow([{ id: 's1', use: 'component.notify@1' }]), CATALOGUE),
+    ).toEqual([])
   })
 
   it('reaches Steps nested in Branches and loops', () => {
@@ -190,7 +206,9 @@ describe('missing required fields', () => {
   it('says nothing about a Step whose Component is unknown', () => {
     // Its own rule reports that once. Guessing that every field is missing
     // would bury the one diagnostic that explains the rest.
-    expect(missingRequiredFields(workflow([{ id: 's1', use: 'nope' }]), CATALOGUE)).toEqual([])
+    expect(
+      missingRequiredFields(workflow([{ id: 's1', use: 'component.nope@1' }]), CATALOGUE),
+    ).toEqual([])
   })
 })
 

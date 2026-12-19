@@ -33,13 +33,13 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s2
-    use: component.agent.classify
+    use: component.agent.classify@1
     name: "Sort by urgency"
   - id: s3
-    use: component.email.send
+    use: component.email.send@1
     name: "Send digest"
 `
 
@@ -50,72 +50,72 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s2
-    use: core.fork
+    use: core.fork@1
     name: "How urgent?"
     branches:
       - label: Urgent
         when: "{{ steps.s1.count > 10 }}"
         steps:
           - id: s3
-            use: component.chat.post
+            use: component.chat.post@1
             name: "Ping the channel"
           - id: s4
-            use: core.for_each
+            use: core.for_each@1
             name: "Each message"
             steps:
               - id: s5
-                use: component.agent.classify
+                use: component.agent.classify@1
                 name: "Classify"
       - label: Quiet
         when: "{{ steps.s1.count > 0 }}"
         steps:
           - id: s6
-            use: component.email.send
+            use: component.email.send@1
             name: "Send digest"
       - label: Otherwise
         steps: []
   - id: s7
-    use: core.fork
+    use: core.fork@1
     name: "Notify everyone"
     branches:
       - label: Email
         steps:
           - id: s8
-            use: component.email.send
+            use: component.email.send@1
             name: "Mail the team"
       - label: Chat
         steps:
           - id: s9
-            use: component.chat.post
+            use: component.chat.post@1
             name: "Post to chat"
   - id: s10
-    use: core.for_each
+    use: core.for_each@1
     name: "Archive each"
     steps:
       - id: s11
-        use: component.email.archive
+        use: component.email.archive@1
         name: "Archive"
   - id: s12
-    use: core.try
+    use: core.try@1
     name: "Publish the digest"
     with:
       attempts: 3
     steps:
       - id: s13
-        use: component.email.send
+        use: component.email.send@1
         name: "Send it"
     handler:
       - id: s14
-        use: component.chat.post
+        use: component.chat.post@1
         name: "Say it failed"
 `
 
 const EMPTY = `id: wf_empty\nname: "Nothing yet"\nversion: 1\nstatus: draft\nsteps: []\n`
 
-const HALF_WRITTEN = `name: half written\nsteps:\n  - use: component.email.send\n`
+const HALF_WRITTEN = `name: half written\nsteps:\n  - use: component.email.send@1\n`
 
 const token = 'tok_story' as EditToken
 

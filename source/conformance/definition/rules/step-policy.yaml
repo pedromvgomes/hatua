@@ -13,7 +13,7 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text, req: true }
@@ -28,7 +28,7 @@ scenarios:
       status: draft
       steps:
         - id: s1
-          use: component.email.send
+          use: component.email.send@1
           with: { to: "me@dane.dev" }
           policy: { attempts: 3, backoff_ms: 200, timeout_ms: 5000 }
     expect: []
@@ -41,7 +41,7 @@ scenarios:
       status: draft
       steps:
         - id: s1
-          use: component.email.send
+          use: component.email.send@1
           with: { to: "me@dane.dev" }
           policy: {}
     expect: []
@@ -54,7 +54,7 @@ scenarios:
       status: draft
       steps:
         - id: done
-          use: core.end
+          use: core.end@1
           policy: { attempts: 2 }
     expect:
       - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: done }
@@ -67,13 +67,13 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           with: { attempts: 2 }
           policy: { attempts: 3 }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" } }
+            - { id: s2, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect:
       - { code: POLICY_NOT_ALLOWED, blocks: publish, stepId: guard }
 
@@ -86,7 +86,7 @@ scenarios:
       blocks:
         - id: notify
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
       steps:
         - id: call
           use: block.notify
@@ -103,22 +103,22 @@ scenarios:
       blocks:
         - id: notify
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
             - id: done
-              use: core.end
+              use: core.end@1
               policy: { attempts: 2 }
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
             - id: call
               use: block.notify
               policy: { backoff_ms: 100 }
             - {
                 id: s2,
-                use: component.email.send,
+                use: component.email.send@1,
                 with: { to: "ops@dane.dev" },
                 policy: { attempts: 2 },
               }

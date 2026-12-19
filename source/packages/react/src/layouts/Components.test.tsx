@@ -252,7 +252,14 @@ describe('Components', () => {
 
   it('matches the verb without its version, and never the version', async () => {
     mount(<Components />, {
-      loadManifests: async () => [{ kind: 'component', use: 'component.agent.act@1', fields: [], outputs: [] } as unknown as Manifest],
+      loadManifests: async () => [
+        {
+          kind: 'component',
+          use: 'component.agent.act@1',
+          fields: [],
+          outputs: [],
+        } as unknown as Manifest,
+      ],
     })
     await screen.findByText('component.agent.act')
     expect(screen.queryByText(/@1/)).toBeNull()
@@ -281,7 +288,8 @@ describe('Components', () => {
     // render files into no section, which would otherwise read as
     // `Nothing matches “”.`
     mount(<Components />, {
-      loadManifests: async () => [{ kind: 'gadget', use: 'x', name: 'X' }] as unknown as Manifest[],
+      loadManifests: async () =>
+        [{ kind: 'gadget', use: 'component.x@1', name: 'X' }] as unknown as Manifest[],
     })
 
     expect(await screen.findByText(/nothing in it is a Component/i)).toBeDefined()
@@ -341,7 +349,8 @@ describe('Components', () => {
     // Dropping it would leave whoever wrote that manifest counting rows that
     // are not there.
     mount(<Components />, {
-      loadManifests: async () => [{ kind: 'component', use: 'core.wait@1' }] as unknown as Manifest[],
+      loadManifests: async () =>
+        [{ kind: 'component', use: 'core.wait@1' }] as unknown as Manifest[],
     })
 
     expect(await screen.findByText('core.wait')).toBeDefined()

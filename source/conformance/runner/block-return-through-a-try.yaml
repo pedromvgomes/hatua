@@ -6,7 +6,7 @@ description: a return inside a try is never retried or handled
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -22,7 +22,7 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: got, t: text, value: none }
   blocks:
@@ -32,25 +32,25 @@ workflow:
         - { k: customer, label: Customer, t: text }
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           with: { attempts: 3 }
           steps:
-            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+            - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
             - id: ret
-              use: core.return
+              use: core.return@1
               with: { customer: "{{steps.lookup.customer}}" }
           handler:
             - id: fallback
-              use: core.return
+              use: core.return@1
               with: { customer: handled }
   steps:
     - { id: call, use: block.fetch }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: got, value: "{{steps.call.customer}}" }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada }
 
 expect:

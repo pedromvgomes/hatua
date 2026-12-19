@@ -74,9 +74,9 @@ const jitter = (seed: string, low: number, high: number): number => {
 }
 
 /** The verbs whose manifests declare metadata in this playground's catalogue. */
-const AGENT = 'component.agent.act'
+const AGENT = 'component.agent.act@1'
 
-const isLoop = (step: Step) => step.use === 'core.for_each' || step.use === 'core.repeat'
+const isLoop = (step: Step) => step.use === 'core.for_each@1' || step.use === 'core.repeat@1'
 
 /**
  * One Step's record, and its children's when it loops.

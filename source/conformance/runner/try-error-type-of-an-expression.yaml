@@ -4,7 +4,7 @@ description: a try's handler reads expression as the type of a failed condition
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -20,29 +20,29 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       steps:
         - id: decide
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Never
               when: "{{null}}"
-              steps: [{ id: lookup, use: crm.lookup, with: { name: Ada } }]
+              steps: [{ id: lookup, use: component.crm.lookup@1, with: { name: Ada } }]
             - label: Always
               steps: []
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with: { key: caught, value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" }
 
 host:
-  crm.lookup: []
+  component.crm.lookup@1: []
 
 expect:
   status: succeeded

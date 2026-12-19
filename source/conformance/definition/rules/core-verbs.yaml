@@ -20,8 +20,8 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: by_hand, use: core.manual }
-        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+        - { id: by_hand, use: core.manual@1 }
+        - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * 1-5" } }
       vars:
         - { key: count, t: number, value: 0 }
         - { key: inbox, t: list, of: [{ k: subject, label: Subject, t: text }], value: [] }
@@ -29,42 +29,42 @@ scenarios:
         - id: archive
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: ret, use: core.return, with: { url: "archive/latest" } }
+            - { id: ret, use: core.return@1, with: { url: "archive/latest" } }
       steps:
         - id: loop
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ var.inbox }}" }
           steps:
-            - { id: bump, use: core.set_var, with: { key: count, value: "{{ var.count + 1 }}" } }
+            - { id: bump, use: core.set_var@1, with: { key: count, value: "{{ var.count + 1 }}" } }
             - id: shape
-              use: core.map
+              use: core.map@1
               with:
                 entries:
                   - { key: subject, value: "{{ steps.loop.item.subject }}", type: text }
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ var.count > 3 }}"
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               with: { attempts: 2 }
               steps:
                 - { id: call, use: block.archive }
               handler:
                 - id: why
-                  use: core.map
+                  use: core.map@1
                   with:
                     entries:
                       - { key: reason, value: "{{ steps.attempt.error.message }}", type: text }
         - id: decide
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Busy
               when: "{{ var.count > 1 }}"
               steps:
                 - id: stop
-                  use: core.end
+                  use: core.end@1
                   with:
                     outcome:
                       - { key: count, value: "{{ var.count }}", type: number }
@@ -72,7 +72,7 @@ scenarios:
               when: "{{ var.count < 0 }}"
               steps:
                 - id: broken
-                  use: core.fail
+                  use: core.fail@1
                   with:
                     message: The count went negative
                     outcome:
@@ -80,7 +80,7 @@ scenarios:
             - label: Runaway
               when: "{{ var.count > 100 }}"
               steps:
-                - { id: runaway, use: core.stop, with: { message: The count ran away } }
+                - { id: runaway, use: core.stop@1, with: { message: The count ran away } }
     expect: []
 
   # ---- core.manual: inputs are the trigger's outputs ------------------------
@@ -93,7 +93,7 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: name, label: Name, t: text }
@@ -104,7 +104,7 @@ scenarios:
                 of: [{ k: email, label: Email, t: text }]
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: name, value: "{{ triggers.by_hand.name }}", type: text }
@@ -120,13 +120,13 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: name, label: Name, t: text }
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: "{{ triggers.by_hand.name }}", type: number }
@@ -141,7 +141,7 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: a, label: A, t: text }
@@ -175,7 +175,7 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: nightly, use: core.schedule }
+        - { id: nightly, use: core.schedule@1 }
       steps: []
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, triggerId: nightly, fieldKey: cron }
@@ -187,10 +187,10 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+        - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * 1-5" } }
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: fired, value: "{{ triggers.nightly.at }}", type: datetime }
@@ -201,7 +201,7 @@ scenarios:
   - name: a Host's own manifest under a core verb is used in place of the SDK's
     manifests:
       - kind: component
-        use: core.for_each
+        use: core.for_each@1
         name: For each
         fields:
           - { k: over, label: Over, kind: ref }
@@ -214,10 +214,10 @@ scenarios:
       status: draft
       steps:
         - id: loop
-          use: core.for_each
+          use: core.for_each@1
           steps:
             - id: shape
-              use: core.map
+              use: core.map@1
               with:
                 entries:
                   - { key: subject, value: "{{ steps.loop.entry }}", type: text }

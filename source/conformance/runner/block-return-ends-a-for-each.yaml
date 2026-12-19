@@ -5,7 +5,7 @@ description: a return inside a for_each ends the block call
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -22,7 +22,7 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: people, label: People, t: list }
@@ -37,38 +37,38 @@ workflow:
         - { k: who, label: Who, t: text }
       steps:
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{params.people}}" }
           steps:
             - id: send
-              use: mail.send
+              use: component.mail.send@1
               with: { to: "{{steps.each.item}}" }
             - id: check
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: Grace
                   when: "{{steps.each.item == 'grace'}}"
                   steps:
                     - id: hit
-                      use: core.return
+                      use: core.return@1
                       with: { who: "{{steps.each.item}}" }
                 - label: Otherwise
                   when: "{{steps.each.item != 'grace'}}"
                   steps: []
         - id: miss
-          use: core.return
+          use: core.return@1
           with: { who: nobody }
   steps:
     - id: search
       use: block.find
       with: { people: "{{triggers.start.people}}" }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: found, value: "{{steps.search.who}}" }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to ada }
     - output: { sent: to grace }
 

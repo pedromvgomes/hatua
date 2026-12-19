@@ -7,22 +7,22 @@ version: 1
 status: draft
 triggers:
   - id: manual
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: fetch
-    use: component.inbox.fetch
+    use: component.inbox.fetch@1
     policy:
       attempts: 3
       backoff_ms: 500
       timeout_ms: 10000
   - id: notify
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: ops@example.com
     policy:
       timeout_ms: 2000
   - id: once
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: ops@example.com
     policy:

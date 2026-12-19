@@ -13,11 +13,11 @@ import { NodeCard } from './NodeCard'
  * `core.fork` declares `fields: []` and gets no row, while a
  * `core.for_each` declares `list` and gets one.
  */
-const LEAF: Step = { id: 's1', use: 'component.email.fetch', name: 'Fetch mail', with: {} }
+const LEAF: Step = { id: 's1', use: 'component.email.fetch@1', name: 'Fetch mail', with: {} }
 
 const FETCH: Manifest = {
   kind: 'component',
-  use: 'component.email.fetch',
+  use: 'component.email.fetch@1',
   name: 'Fetch mail',
   icon: '/icons/mail.svg',
   fields: [
@@ -82,10 +82,10 @@ export const Selected: Story = { args: { manifest: FETCH, selected: true } }
  */
 export const Container: Story = {
   args: {
-    manifest: { kind: 'component', use: 'core.fork', name: 'Branch', fields: [], outputs: [] },
+    manifest: { kind: 'component', use: 'core.fork@1', name: 'Branch', fields: [], outputs: [] },
     step: {
       id: 's2',
-      use: 'core.fork',
+      use: 'core.fork@1',
       name: 'How urgent?',
       branches: [
         { label: 'Urgent', when: '{{ var.x }}', steps: [] },

@@ -22,7 +22,7 @@ import {
 
 const parse = (yaml: string) => parseWorkflow(yaml)
 
-const VALID = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n  - id: s2\n    use: b\n`
+const VALID = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n  - id: s2\n    use: component.b@1\n`
 
 describe('rootStepCount', () => {
   it('counts the root sequence', () => {
@@ -33,7 +33,9 @@ describe('rootStepCount', () => {
     // `definition?.steps.length ?? 0` answers 0 here — the same answer it gives
     // for an empty workflow — so a caller appending at that index prepends
     // instead. This reads the loose projection every command reads.
-    const half = parse('name: half written\nsteps:\n  - use: a\n  - use: b\n  - use: c\n')
+    const half = parse(
+      'name: half written\nsteps:\n  - use: component.a@1\n  - use: component.b@1\n  - use: component.c@1\n',
+    )
     expect(half.validate().success).toBe(false)
     expect(rootStepCount(half)).toBe(3)
   })
@@ -59,7 +61,7 @@ describe('rootStepCount', () => {
 
   it('still counts a Block that IS there, which is the point of taking a Board', () => {
     const withBlock = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps: []\nblocks:\n  - id: b\n    steps:\n      - id: one\n        use: a\n      - id: two\n        use: a\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps: []\nblocks:\n  - id: b\n    steps:\n      - id: one\n        use: component.a@1\n      - id: two\n        use: component.a@1\n',
     )
     expect(rootStepCount(withBlock, 'b')).toBe(2)
   })
@@ -75,30 +77,32 @@ describe('rootStepCount', () => {
 
 describe('stepIn', () => {
   const STEPS: Step[] = [
-    { id: 's1', use: 'a' },
+    { id: 's1', use: 'component.a@1' },
     {
       id: 's2',
-      use: 'core.fork',
+      use: 'core.fork@1',
       branches: [
-        { label: 'L', steps: [{ id: 's3', use: 'c' }] },
+        { label: 'L', steps: [{ id: 's3', use: 'component.c@1' }] },
         {
           label: 'R',
-          steps: [{ id: 's4', use: 'core.for_each', steps: [{ id: 's5', use: 'e' }] }],
+          steps: [
+            { id: 's4', use: 'core.for_each@1', steps: [{ id: 's5', use: 'component.e@1' }] },
+          ],
         },
       ],
     },
   ]
 
   it('finds a Step at the root', () => {
-    expect(stepIn(STEPS, 's1')?.use).toBe('a')
+    expect(stepIn(STEPS, 's1')?.use).toBe('component.a@1')
   })
 
   it('finds one inside a Branch', () => {
-    expect(stepIn(STEPS, 's3')?.use).toBe('c')
+    expect(stepIn(STEPS, 's3')?.use).toBe('component.c@1')
   })
 
   it('finds one nested in a loop inside a Branch', () => {
-    expect(stepIn(STEPS, 's5')?.use).toBe('e')
+    expect(stepIn(STEPS, 's5')?.use).toBe('component.e@1')
   })
 
   it('returns undefined rather than throwing when there is no such Step', () => {
@@ -126,7 +130,7 @@ describe('reaching into a document that is barely one', () => {
       '  # about the list',
       '  # about this step',
       '  - id: s1',
-      '    use: a',
+      '    use: component.a@1',
       '',
     ].join('\n')
 
@@ -148,12 +152,12 @@ describe('reaching into a document that is barely one', () => {
       '  # about the list',
       '  # about this step',
       '  - id: s1',
-      '    use: a',
+      '    use: component.a@1',
       '',
     ].join('\n')
 
     const document = parse(both)
-    addStep({ use: 'component.email.send' }, { index: 0 }).apply(document)
+    addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(document)
 
     const text = document.toString()
     expect(text).toContain('# about the list')
@@ -178,7 +182,7 @@ describe('reaching into a document that is barely one', () => {
     const source = '- just\n- a list\n'
     const document = parse(source)
 
-    expect(() => addStep({ use: 'component.email.send' }, { index: 0 }).apply(document)).toThrow()
+    expect(() => addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(document)).toThrow()
     expect(document.toString()).toBe(source)
   })
 })
@@ -198,7 +202,7 @@ describe('a list that is not a list', () => {
 
   it('refuses to add into it, and leaves the text untouched', () => {
     const document = parse(MAPPING)
-    expect(() => addStep({ use: 'component.email.send' }, { index: 0 }).apply(document)).toThrow(
+    expect(() => addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(document)).toThrow(
       /not a list/,
     )
     expect(document.toString()).toBe(MAPPING)
@@ -207,7 +211,7 @@ describe('a list that is not a list', () => {
   it('still serialises afterwards, which is the failure worth preventing', () => {
     const document = parse(MAPPING)
     try {
-      addStep({ use: 'component.email.send' }, { index: 0 }).apply(document)
+      addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(document)
     } catch {
       // The command refuses; what matters is the state it left behind.
     }
@@ -221,7 +225,7 @@ describe('a list that is not a list', () => {
   it('refuses an empty mapping too, which no shape check can tell from `[]`', () => {
     const empty = 'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps: {}\n'
     const document = parse(empty)
-    expect(() => addStep({ use: 'component.email.send' }, { index: 0 }).apply(document)).toThrow(
+    expect(() => addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(document)).toThrow(
       /not a list/,
     )
     expect(document.toString()).toBe(empty)
@@ -237,22 +241,24 @@ describe('commands against a document that does not project', () => {
    * editor for.
    */
   it('adds a Step to a document with no `id` or `version` yet', () => {
-    const doc = parse('name: half written\nsteps:\n  - id: s1\n    use: a\n')
-    addStep({ use: 'component.email.send' }, { index: 1 }).apply(doc)
+    const doc = parse('name: half written\nsteps:\n  - id: s1\n    use: component.a@1\n')
+    addStep({ use: 'component.email.send@1' }, { index: 1 }).apply(doc)
 
-    expect(doc.toString()).toContain('use: component.email.send')
+    expect(doc.toString()).toContain('use: component.email.send@1')
     expect(doc.validate().success).toBe(false)
   })
 
   it('creates the `steps:` key when the document has none', () => {
     const doc = parse('name: nothing here yet\n')
-    addStep({ use: 'component.email.send' }, { index: 0 }).apply(doc)
+    addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(doc)
     expect(doc.toString()).toContain('steps:')
-    expect(doc.toString()).toContain('use: component.email.send')
+    expect(doc.toString()).toContain('use: component.email.send@1')
   })
 
   it('removes one from such a document', () => {
-    const doc = parse('name: half\nsteps:\n  - id: s1\n    use: a\n  - id: s2\n    use: b\n')
+    const doc = parse(
+      'name: half\nsteps:\n  - id: s1\n    use: component.a@1\n  - id: s2\n    use: component.b@1\n',
+    )
     removeStep({ board: null, id: 's1' }).apply(doc)
     expect(doc.toString()).not.toContain('id: s1')
     expect(doc.toString()).toContain('id: s2')
@@ -264,37 +270,37 @@ describe('minting ids', () => {
     // Deterministic rather than random: it is what makes the round-trip tests
     // assertable and a diff in the Host's repository readable.
     const doc = parse(VALID)
-    addStep({ use: 'x' }, { index: 2 }).apply(doc)
-    addStep({ use: 'y' }, { index: 3 }).apply(doc)
+    addStep({ use: 'component.x@1' }, { index: 2 }).apply(doc)
+    addStep({ use: 'component.y@1' }, { index: 3 }).apply(doc)
     expect(doc.toString()).toContain('id: s3')
     expect(doc.toString()).toContain('id: s4')
   })
 
   it('skips ids already taken anywhere in the tree, not just at the root', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork\n    branches:\n      - label: L\n        steps:\n          - id: s2\n            use: b\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork@1\n    branches:\n      - label: L\n        steps:\n          - id: s2\n            use: component.b@1\n',
     )
-    addStep({ use: 'x' }, { index: 1 }).apply(doc)
+    addStep({ use: 'component.x@1' }, { index: 1 }).apply(doc)
     expect(doc.toString()).toContain('id: s3')
   })
 
   it('honours an id the caller supplied', () => {
     const doc = parse(VALID)
-    addStep({ id: 'chosen', use: 'x' }, { index: 0 }).apply(doc)
+    addStep({ id: 'chosen', use: 'component.x@1' }, { index: 0 }).apply(doc)
     expect(doc.toString()).toContain('id: chosen')
   })
 
   it('writes `id`, `use` then `name`, because a person reads the diff', () => {
     const doc = parse(VALID)
-    addStep({ use: 'component.email.send', name: 'Reply' }, { index: 0 }).apply(doc)
+    addStep({ use: 'component.email.send@1', name: 'Reply' }, { index: 0 }).apply(doc)
     const text = doc.toString()
-    expect(text.indexOf('id: s3')).toBeLessThan(text.indexOf('use: component.email.send'))
-    expect(text.indexOf('use: component.email.send')).toBeLessThan(text.indexOf('name: Reply'))
+    expect(text.indexOf('id: s3')).toBeLessThan(text.indexOf('use: component.email.send@1'))
+    expect(text.indexOf('use: component.email.send@1')).toBeLessThan(text.indexOf('name: Reply'))
   })
 
   it('omits `name` entirely when there is none, rather than writing an empty one', () => {
     const doc = parse(VALID)
-    addStep({ use: 'component.email.send' }, { index: 0 }).apply(doc)
+    addStep({ use: 'component.email.send@1' }, { index: 0 }).apply(doc)
     // The workflow's own `name:` is the only one in the file; the new Step
     // brought none with it.
     expect(doc.toString().match(/name:/g)).toHaveLength(1)
@@ -304,9 +310,9 @@ describe('minting ids', () => {
 describe('what a command refuses', () => {
   it('throws when the insertion point names a Step that is not there', () => {
     const doc = parse(VALID)
-    expect(() => addStep({ use: 'x' }, { parentId: 's99', index: 0 }).apply(doc)).toThrow(
-      /No Step with id "s99"/,
-    )
+    expect(() =>
+      addStep({ use: 'component.x@1' }, { parentId: 's99', index: 0 }).apply(doc),
+    ).toThrow(/No Step with id "s99"/)
   })
 
   it('throws when moving a Step that is not there', () => {
@@ -337,7 +343,7 @@ describe('labels', () => {
     expect(addStep({ use: 'component.email.send@1' }, { index: 0 }).label).toBe(
       'Add component.email.send',
     )
-    expect(addStep({ use: 'component.email.send', name: 'Reply' }, { index: 0 }).label).toBe(
+    expect(addStep({ use: 'component.email.send@1', name: 'Reply' }, { index: 0 }).label).toBe(
       'Add Reply',
     )
     expect(removeStep({ board: null, id: 's1' }).label).toBe('Remove s1')
@@ -351,9 +357,9 @@ describe('formatting the user chose', () => {
     // added to an empty Branch would re-serialise the whole subtree onto one
     // line beside siblings written in block.
     const doc = parse(
-      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork\n    branches:\n      - label: A\n        steps:\n          - id: s2\n            use: a\n      - label: Otherwise\n        steps: []\n',
+      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork@1\n    branches:\n      - label: A\n        steps:\n          - id: s2\n            use: component.a@1\n      - label: Otherwise\n        steps: []\n',
     )
-    addStep({ use: 'component.email.send' }, { parentId: 's1', branchIndex: 1, index: 0 }).apply(
+    addStep({ use: 'component.email.send@1' }, { parentId: 's1', branchIndex: 1, index: 0 }).apply(
       doc,
     )
 
@@ -366,9 +372,9 @@ describe('formatting the user chose', () => {
     // items. Re-anchoring one onto an item changes what it is about, and
     // forces the list to break across lines.
     const doc = parse(
-      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # note\n  [{ id: s1, use: a }, { id: s2, use: b }]\n',
+      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # note\n  [{ id: s1, use: component.a@1 }, { id: s2, use: component.b@1 }]\n',
     )
-    addStep({ use: 'c' }, { index: 0 }).apply(doc)
+    addStep({ use: 'component.c@1' }, { index: 0 }).apply(doc)
 
     const text = doc.toString()
     expect(text).toContain('# note')
@@ -377,7 +383,7 @@ describe('formatting the user chose', () => {
 
   it('keeps a flow list’s comment when its only Step is removed', () => {
     const doc = parse(
-      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # note\n  [{ id: s1, use: a }]\n',
+      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # note\n  [{ id: s1, use: component.a@1 }]\n',
     )
     removeStep({ board: null, id: 's1' }).apply(doc)
     expect(doc.toString()).toContain('# note')
@@ -386,8 +392,10 @@ describe('formatting the user chose', () => {
   it('leaves a flow-style list the user filled in alone', () => {
     // Hatua does not own the file's formatting (ADR-0001). An empty `[]` is not
     // a formatting choice about content there is none of; a populated one is.
-    const doc = parse('id: w\nname: n\nversion: 1\nstatus: draft\nsteps: [{ id: s1, use: a }]\n')
-    addStep({ use: 'b' }, { index: 1 }).apply(doc)
+    const doc = parse(
+      'id: w\nname: n\nversion: 1\nstatus: draft\nsteps: [{ id: s1, use: component.a@1 }]\n',
+    )
+    addStep({ use: 'component.b@1' }, { index: 1 }).apply(doc)
     expect(doc.toString()).toContain('[')
   })
 })
@@ -400,7 +408,7 @@ describe('a comment stays with the Step it describes', () => {
    * lives in their repository.
    */
   const COMMENTED =
-    'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # about s1\n  - id: s1\n    use: a\n  # about s2\n  - id: s2\n    use: b\n'
+    'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  # about s1\n  - id: s1\n    use: component.a@1\n  # about s2\n  - id: s2\n    use: component.b@1\n'
 
   it('takes the first Step’s comment with it when it moves', () => {
     const doc = parse(COMMENTED)
@@ -423,10 +431,10 @@ describe('a comment stays with the Step it describes', () => {
 
   it('leaves it on its own Step when another is inserted above', () => {
     const doc = parse(COMMENTED)
-    addStep({ use: 'new' }, { index: 0 }).apply(doc)
+    addStep({ use: 'component.new@1' }, { index: 0 }).apply(doc)
 
     const text = doc.toString()
-    expect(text.indexOf('use: new')).toBeLessThan(text.indexOf('# about s1'))
+    expect(text.indexOf('use: component.new@1')).toBeLessThan(text.indexOf('# about s1'))
     expect(text.indexOf('# about s1')).toBeLessThan(text.indexOf('id: s1'))
   })
 
@@ -447,7 +455,7 @@ version: 1
 status: draft
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       # who it goes to
       to: "ops@example.com"
@@ -478,27 +486,27 @@ steps:
    */
   it('creates `with:` under `use:` rather than after the regions a container holds', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each\n    steps:\n      - id: s2\n        use: a\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each@1\n    steps:\n      - id: s2\n        use: component.a@1\n',
     )
     setStepField({ board: null, id: 's1' }, 'list', '{{ triggers.t1.rows }}').apply(doc)
 
     // Sliced from the Step, because the root `steps:` sits above all of this
     // and an index into the whole document would compare against that one.
     const step = doc.toString().slice(doc.toString().indexOf('- id: s1'))
-    expect(step.indexOf('use: core.for_each')).toBeLessThan(step.indexOf('with:'))
+    expect(step.indexOf('use: core.for_each@1')).toBeLessThan(step.indexOf('with:'))
     expect(step.indexOf('with:')).toBeLessThan(step.indexOf('steps:'))
     expect(doc.validate().success).toBe(true)
   })
 
   it('keeps `policy:` in place, between `with:` and the regions, across an edit', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    policy:\n      attempts: 3\n      timeout_ms: 500\n    steps:\n      - id: s2\n        use: b\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    policy:\n      attempts: 3\n      timeout_ms: 500\n    steps:\n      - id: s2\n        use: component.b@1\n',
     )
     setStepField({ board: null, id: 's1' }, 'to', 'x').apply(doc)
 
     const text = doc.toString()
     expect(text).toContain('policy:\n      attempts: 3\n      timeout_ms: 500')
-    expect(text.indexOf('use: a')).toBeLessThan(text.indexOf('with:'))
+    expect(text.indexOf('use: component.a@1')).toBeLessThan(text.indexOf('with:'))
     expect(text.indexOf('with:')).toBeLessThan(text.indexOf('policy:'))
     expect(text.indexOf('policy:')).toBeLessThan(text.indexOf('steps:\n      - id: s2'))
   })
@@ -515,7 +523,7 @@ steps:
 
   it('reaches a Step nested inside a region, and one on a Block’s Board', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each\n    steps:\n      - id: s2\n        use: a\nblocks:\n  - id: b\n    steps:\n      - id: s2\n        use: a\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each@1\n    steps:\n      - id: s2\n        use: component.a@1\nblocks:\n  - id: b\n    steps:\n      - id: s2\n        use: component.a@1\n',
     )
     setStepField({ board: null, id: 's2' }, 'k', 'root').apply(doc)
     setStepField({ board: 'b', id: 's2' }, 'k', 'block').apply(doc)
@@ -538,7 +546,7 @@ steps:
    */
   it('refuses a `with:` holding something that is not a mapping', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    with: tomorrow\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    with: tomorrow\n',
     )
     expect(() => setStepField({ board: null, id: 's1' }, 'to', 'x').apply(doc)).toThrow()
     expect(doc.toString()).toContain('with: tomorrow')
@@ -552,7 +560,7 @@ steps:
    */
   it('refuses a key that already holds a collection, rather than replacing it', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    with:\n      rows:\n        - one\n        - two\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    with:\n      rows:\n        - one\n        - two\n',
     )
     expect(() => setStepField({ board: null, id: 's1' }, 'rows', 'x').apply(doc)).toThrow()
     expect(doc.toString()).toContain('- one')
@@ -565,7 +573,7 @@ steps:
    */
   it('fills in a `with:` the document left dangling', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    with:\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    with:\n',
     )
     setStepField({ board: null, id: 's1' }, 'to', 'x').apply(doc)
     expect(doc.toString()).toContain('to: x')
@@ -574,7 +582,7 @@ steps:
 
   it('keeps the comment above a `with:` it fills in', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    # what it sends\n    with:\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    # what it sends\n    with:\n',
     )
     setStepField({ board: null, id: 's1' }, 'to', 'x').apply(doc)
 
@@ -584,7 +592,7 @@ steps:
   })
 
   it('edits a Step in a document that does not project', () => {
-    const half = parse('name: half written\nsteps:\n  - id: s1\n    use: a\n')
+    const half = parse('name: half written\nsteps:\n  - id: s1\n    use: component.a@1\n')
     expect(half.validate().success).toBe(false)
     setStepField({ board: null, id: 's1' }, 'to', 'x').apply(half)
     expect(half.toString()).toContain('to: x')
@@ -594,18 +602,18 @@ steps:
 describe('setStepName', () => {
   it('creates `name:` between `use:` and `with:`', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    with:\n      to: x\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    with:\n      to: x\n',
     )
     setStepName({ board: null, id: 's1' }, 'Send the digest').apply(doc)
 
     const text = doc.toString()
-    expect(text.indexOf('use: a')).toBeLessThan(text.indexOf('name: Send the digest'))
+    expect(text.indexOf('use: component.a@1')).toBeLessThan(text.indexOf('name: Send the digest'))
     expect(text.indexOf('name: Send the digest')).toBeLessThan(text.indexOf('with:'))
   })
 
   it('keeps the quoting the user wrote a name in', () => {
     const doc = parse(
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    name: "Old"\n',
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    name: "Old"\n',
     )
     setStepName({ board: null, id: 's1' }, 'New').apply(doc)
     expect(doc.toString()).toContain('name: "New"')
@@ -620,7 +628,7 @@ describe('setStepName', () => {
 
 describe('setStepConcurrent', () => {
   const FORK =
-    'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork\n    branches:\n      - label: A\n        steps: []\n      - label: B\n        steps: []\n    handler: []\n'
+    'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork@1\n    branches:\n      - label: A\n        steps: []\n      - label: B\n        steps: []\n    handler: []\n'
 
   it('writes `concurrent: false` after `branches:`', () => {
     const doc = parse(FORK)

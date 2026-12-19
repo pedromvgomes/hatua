@@ -12,7 +12,7 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: n, t: number, value: 10 }
     - { key: seen, t: text, value: none }
@@ -25,16 +25,16 @@ workflow:
         - { key: n, t: number, value: 0 }
       steps:
         - id: inc
-          use: core.set_var
+          use: core.set_var@1
           with: { key: n, value: "{{var.n + 1}}" }
         - id: ret
-          use: core.return
+          use: core.return@1
           with: { count: "{{var.n}}" }
   steps:
     - { id: first, use: block.bump }
     - { id: second, use: block.bump }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: seen, value: "{{steps.first.count}}|{{steps.second.count}}|{{var.n}}" }
 
 expect:

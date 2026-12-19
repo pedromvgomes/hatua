@@ -32,7 +32,7 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "ops@example.com"
@@ -46,10 +46,10 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     name: "Tell the on-call"
 `
 
@@ -61,7 +61,7 @@ status: published
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "ops@example.com"
@@ -81,7 +81,7 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "ops@example.com"
@@ -90,7 +90,7 @@ steps:
 const CATALOGUE: ManifestEntry[] = [
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     fields: [{ k: 'to', label: 'To', kind: 'text', req: true }],
     outputs: [],

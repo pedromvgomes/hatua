@@ -742,7 +742,10 @@ const UNGROUPED = 'Other'
 const matches = (manifest: Manifest, needle: string) =>
   [manifest.name, manifest.blurb, manifest.group].some((field) =>
     textOf(field)?.toLowerCase().includes(needle),
-  ) || displayVerb(textOf(manifest.use) ?? '').toLowerCase().includes(needle)
+  ) ||
+  displayVerb(textOf(manifest.use) ?? '')
+    .toLowerCase()
+    .includes(needle)
 
 /**
  * Groups are kept in the order the Host declared them rather than sorted. The

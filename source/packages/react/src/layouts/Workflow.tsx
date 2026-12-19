@@ -1,4 +1,11 @@
-import { type BoardId, blockOf, boardScope, type Diagnostic, displayVerb, type ScopeEntry } from '@hatua/model'
+import {
+  type BoardId,
+  blockOf,
+  boardScope,
+  type Diagnostic,
+  displayVerb,
+  type ScopeEntry,
+} from '@hatua/model'
 import {
   type Block,
   type Connection,
@@ -1002,7 +1009,8 @@ function TriggerCard({
         // wired there is no checker at all, and the card would otherwise be a
         // name box with no account of why it has nothing else on it.
         !aboutTheTrigger.some(
-          (problem) => problem.code === 'COMPONENT_UNKNOWN' || problem.code === 'COMPONENT_MALFORMED',
+          (problem) =>
+            problem.code === 'COMPONENT_UNKNOWN' || problem.code === 'COMPONENT_MALFORMED',
         ) && (
           <p className={styles.empty}>Nothing declares this trigger type, so it has no settings.</p>
         )

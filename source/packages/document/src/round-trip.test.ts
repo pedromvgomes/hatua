@@ -12,7 +12,7 @@ status: published
 # The host runs this on a schedule; we only ever edit it.
 steps:
   - id: s1
-    use: core.start
+    use: core.start@1
     name: "Start workflow"
     with:
       trigger: schedule
@@ -27,7 +27,7 @@ describe('workflow document round trip', () => {
   it('projects to the typed Workflow Definition', () => {
     const doc = parseWorkflow(SOURCE).toJSON()
     expect(doc.id).toBe('wf_morning_inbox_triage')
-    expect(doc.steps[0]?.use).toBe('core.start')
+    expect(doc.steps[0]?.use).toBe('core.start@1')
   })
 })
 
@@ -60,9 +60,9 @@ blocks:
         value: ""
     steps:
       - id: put
-        use: component.s3.upload
+        use: component.s3.upload@1
       - id: ret
-        use: core.return
+        use: core.return@1
         with:
           url: "{{ steps.put.location }}"
 
@@ -115,13 +115,13 @@ vars:
 
 steps:
   - id: revise
-    use: core.repeat
+    use: core.repeat@1
     until: "{{ var.approved }}"   # tested after the body, so it always runs once
     steps:
       - id: draft
-        use: component.agent.act
+        use: component.agent.act@1
       - id: record
-        use: core.set_var
+        use: core.set_var@1
         with: { key: approved, value: "{{ steps.draft.approved }}" }
 `
 
@@ -155,27 +155,27 @@ status: draft
 
 steps:
   - id: fetch
-    use: component.inbox.fetch
+    use: component.inbox.fetch@1
     with:
       folder: inbox
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     # \`item\` is one element of whatever THIS field points at.
     with: { list: "{{ steps.fetch.messages }}" }
     steps:
       - id: guard
-        use: core.try
+        use: core.try@1
         with:
           attempts: 3        # an ordinary number field, not a structural key
           backoff_ms: 500
         steps:
           - id: send
-            use: component.email.send
+            use: component.email.send@1
             with: { to: "{{ steps.each.item.sender }}" }
         handler:
           # Reads the failure the body produced; the body cannot read it back.
           - id: warn
-            use: component.email.send
+            use: component.email.send@1
             with: { to: "{{ steps.guard.error.message }}" }
 `
 
@@ -193,7 +193,7 @@ describe('a document with a try and a loop', () => {
     const doc = parseWorkflow(WITH_A_TRY).toJSON()
     const guard = doc.steps[1]?.steps?.[0]
 
-    expect(guard?.use).toBe('core.try')
+    expect(guard?.use).toBe('core.try@1')
     expect(guard?.steps?.map((step) => step.id)).toEqual(['send'])
     expect(guard?.handler?.map((step) => step.id)).toEqual(['warn'])
     expect(guard?.branches).toBeUndefined()
@@ -220,7 +220,7 @@ version: 1
 status: published
 steps:
   - id: lookup
-    use: component.crm.lookup
+    use: component.crm.lookup@1
     policy: { attempts: 010 }
 `
 

@@ -16,7 +16,7 @@ const DEFINITION = {
   triggers: [
     {
       id: 'nightly',
-      use: 'core.schedule',
+      use: 'core.schedule@1',
       name: 'Weekday mornings',
       with: { cron: '0 7 * * 1-5' },
     },
@@ -25,13 +25,13 @@ const DEFINITION = {
   steps: [
     {
       id: 's2',
-      use: 'component.email.fetch',
+      use: 'component.email.fetch@1',
       name: 'Fetch emails',
       with: { connection: 'mailbox' },
     },
     {
       id: 's3',
-      use: 'core.fork',
+      use: 'core.fork@1',
       with: { mode: 'condition' },
       branches: [
         {
@@ -40,9 +40,9 @@ const DEFINITION = {
           steps: [
             {
               id: 's4',
-              use: 'core.for_each',
+              use: 'core.for_each@1',
               with: { list: '{{steps.s2.messages}}' },
-              steps: [{ id: 's5', use: 'component.agent.act' }],
+              steps: [{ id: 's5', use: 'component.agent.act@1' }],
             },
           ],
         },
@@ -72,7 +72,7 @@ describe('workflowDefinition', () => {
   })
 
   it('rejects a step with no stable id, since References point at it', () => {
-    const bad = { ...DEFINITION, steps: [{ use: 'core.end' }] }
+    const bad = { ...DEFINITION, steps: [{ use: 'core.end@1' }] }
     expect(workflowDefinition.safeParse(bad).success).toBe(false)
   })
 
@@ -149,7 +149,7 @@ describe('workflowExecution', () => {
 describe('componentManifest', () => {
   const MANIFEST = {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     group: 'Email',
     icon: '/icons/mail.svg',

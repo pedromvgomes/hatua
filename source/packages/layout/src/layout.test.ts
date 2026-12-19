@@ -1009,11 +1009,11 @@ describe('the cost of laying out a Board', () => {
   const containers = (n: number): Step[] =>
     Array.from({ length: n }, (_, i) => ({
       id: `c${i}`,
-      use: 'core.for_each',
+      use: 'core.for_each@1',
       with: { list: '{{ x }}' },
       steps: [
-        { id: `a${i}`, use: 'component.email.send' },
-        { id: `b${i}`, use: 'component.email.send' },
+        { id: `a${i}`, use: 'component.email.send@1' },
+        { id: `b${i}`, use: 'component.email.send@1' },
       ],
     })) as Step[]
 

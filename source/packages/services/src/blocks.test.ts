@@ -41,7 +41,7 @@ status: draft
 triggers:
   # Weekday mornings only.
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
 
 vars:
   - key: digest_to
@@ -51,7 +51,7 @@ vars:
 steps:
   # Everything starts here.
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 const apply = (yaml: string, ...commands: EditCommand[]) => {
@@ -79,7 +79,7 @@ status: draft
 triggers:
   # Weekday mornings only.
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
 
 vars:
   - key: digest_to
@@ -93,7 +93,7 @@ blocks:
 steps:
   # Everything starts here.
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `)
   })
 
@@ -299,8 +299,8 @@ describe('editing on a block’s board', () => {
   const built = apply(
     SOURCE,
     addBlock({ id: 'archive' }),
-    addStep({ use: 'component.s3.upload', id: 'put' }, { board: 'archive', index: 0 }),
-    addStep({ use: 'core.return', id: 'ret' }, { board: 'archive', index: 1 }),
+    addStep({ use: 'component.s3.upload@1', id: 'put' }, { board: 'archive', index: 0 }),
+    addStep({ use: 'core.return@1', id: 'ret' }, { board: 'archive', index: 1 }),
   )
 
   it('is the same command as editing at the root, with a board on it', () => {
@@ -320,7 +320,7 @@ describe('editing on a block’s board', () => {
       SOURCE,
       addBlock({ id: 'archive' }),
       addStep(
-        { use: 'core.fork' },
+        { use: 'core.fork@1' },
         {
           board: 'archive',
           index: 0,
@@ -352,8 +352,8 @@ describe('editing on a block’s board', () => {
       SOURCE,
       addBlock({ id: 'a' }),
       addBlock({ id: 'b' }),
-      addStep({ use: 'core.return', id: 'ret' }, { board: 'a', index: 0 }),
-      addStep({ use: 'core.return', id: 'ret' }, { board: 'b', index: 0 }),
+      addStep({ use: 'core.return@1', id: 'ret' }, { board: 'a', index: 0 }),
+      addStep({ use: 'core.return@1', id: 'ret' }, { board: 'b', index: 0 }),
     )
     const out = apply(twice, removeStep({ board: 'a', id: 'ret' }))
     const blocks = projected(out).blocks
@@ -364,7 +364,7 @@ describe('editing on a block’s board', () => {
 
   it('refuses a board nothing declares', () => {
     expect(() =>
-      apply(SOURCE, addStep({ use: 'core.fork' }, { board: 'nowhere', index: 0 })),
+      apply(SOURCE, addStep({ use: 'core.fork@1' }, { board: 'nowhere', index: 0 })),
     ).toThrow(/No block with id "nowhere"/)
   })
 })
@@ -473,13 +473,13 @@ blocks:
       - { k: url, label: "Where it went", t: text }
     steps:
       - id: inner
-        use: component.email.send
+        use: component.email.send@1
         with:
           to: "{{ params.thread }}"
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
   - id: first
     use: block.archive
     with:
@@ -490,7 +490,7 @@ steps:
     with:
       thread: "another"
   - id: reads
-    use: component.email.send
+    use: component.email.send@1
     with:
       a: "{{ steps.first.url }}"
       b: "{{ steps.second.url }}"
@@ -660,22 +660,22 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
   # Keep this one.
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     with:
       subject: "{{ steps.s1.subject }}"
   - id: s3
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
         when: "{{ steps.s2.sent }}"
         steps:
           - id: s4
-            use: component.email.send
+            use: component.email.send@1
   - id: s5
-    use: component.email.send
+    use: component.email.send@1
     with:
       body: "{{ steps.s2.sent }}"
 `
@@ -720,8 +720,8 @@ steps:
 
   it('refuses a Segment holding a return, at any depth', () => {
     const withReturn = TREE.replace(
-      '          - id: s4\n            use: component.email.send\n',
-      '          - id: s4\n            use: core.return\n',
+      '          - id: s4\n            use: component.email.send@1\n',
+      '          - id: s4\n            use: core.return@1\n',
     )
     expect(() =>
       apply(withReturn, extractBlock({ board: null, steps: ['s3'] }, { id: 'block_1' })),
@@ -745,10 +745,10 @@ name: W
 version: 1
 status: draft
 steps:
-  - { id: s1, use: component.email.send }
-  - { id: s2, use: component.email.send }
-  - { id: s3, use: component.email.send }
-  - { id: s4, use: component.email.send }
+  - { id: s1, use: component.email.send@1 }
+  - { id: s2, use: component.email.send@1 }
+  - { id: s3, use: component.email.send@1 }
+  - { id: s4, use: component.email.send@1 }
 `
     // Extracted, `s2` and `s4` would leave `s1`, the call, `s3` — putting `s4`
     // before `s3` rather than after it.
@@ -772,8 +772,8 @@ status: draft
 blocks:
   - id: inner
     steps:
-      - { id: a, use: component.email.send }
-      - { id: b, use: component.email.send }
+      - { id: a, use: component.email.send@1 }
+      - { id: b, use: component.email.send@1 }
 
 steps: []
 `

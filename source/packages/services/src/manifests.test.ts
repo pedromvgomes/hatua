@@ -41,7 +41,7 @@ describe('createManifestStore', () => {
   })
 
   it('loads once however many consumers ask', async () => {
-    const loadManifests = vi.fn(async () => [manifest('component.email.send')])
+    const loadManifests = vi.fn(async () => [manifest('component.email.send@1')])
     const store = createManifestStore({ loadManifests })
 
     store.load()
@@ -52,7 +52,7 @@ describe('createManifestStore', () => {
     expect(loadManifests).toHaveBeenCalledTimes(1)
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.email.send')],
+      manifests: [manifest('component.email.send@1')],
     })
   })
 
@@ -94,7 +94,7 @@ describe('createManifestStore', () => {
   it('refuses a resolved value that is not an array, rather than passing it on', async () => {
     const store = createManifestStore({
       loadManifests: async () =>
-        ({ components: [manifest('component.email.send')] }) as unknown as Manifest[],
+        ({ components: [manifest('component.email.send@1')] }) as unknown as Manifest[],
     })
     store.load()
     await settle()
@@ -147,7 +147,7 @@ describe('createManifestStore', () => {
     const store = createManifestStore({
       loadManifests: (): Promise<Manifest[]> => {
         if (!configured) throw new TypeError('not configured')
-        return Promise.resolve([manifest('component.email.send')])
+        return Promise.resolve([manifest('component.email.send@1')])
       },
     })
 
@@ -160,7 +160,7 @@ describe('createManifestStore', () => {
     await settle()
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.email.send')],
+      manifests: [manifest('component.email.send@1')],
     })
   })
 
@@ -170,7 +170,7 @@ describe('createManifestStore', () => {
       loadManifests: async () => {
         attempt += 1
         if (attempt === 1) throw new Error('502')
-        return [manifest('component.agent.act')]
+        return [manifest('component.agent.act@1')]
       },
     })
 
@@ -183,7 +183,7 @@ describe('createManifestStore', () => {
     await settle()
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.agent.act')],
+      manifests: [manifest('component.agent.act@1')],
     })
   })
 

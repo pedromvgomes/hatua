@@ -5,7 +5,7 @@ description: a try catches a core.fail and its handler reads the failure
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -21,17 +21,17 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       steps:
-        - { id: reject, use: core.fail, with: { message: not eligible } }
+        - { id: reject, use: core.fail@1, with: { message: not eligible } }
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with:
             key: caught
             value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"

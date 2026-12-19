@@ -278,7 +278,7 @@ describe('what it shows before there is a Step to edit', () => {
    * is where it gets fixed.
    */
   it('says a document that does not project has nothing to edit, and keeps the text', async () => {
-    mount(host('name: half written\nsteps:\n  - use: a\n'), on('s1'))
+    mount(host('name: half written\nsteps:\n  - use: component.a@1\n'), on('s1'))
     expect(await screen.findByText(/not a valid Workflow Definition yet/)).toBeDefined()
     expect(screen.getByText(/nothing has been discarded/)).toBeDefined()
   })
@@ -306,7 +306,9 @@ describe('the form it draws', () => {
    */
   it('draws no form for a verb nothing declares, and lets the checker say why', async () => {
     mount(host(), on('s1'), [CATALOGUE[2] as Manifest])
-    expect(await screen.findByText(/This version of component\.email\.fetch is not available\./)).toBeDefined()
+    expect(
+      await screen.findByText(/This version of component\.email\.fetch is not available\./),
+    ).toBeDefined()
     expect(screen.queryByLabelText('Folder')).toBeNull()
     expect(screen.queryByText(/Nothing declares this step type/)).toBeNull()
   })
@@ -595,7 +597,9 @@ steps:
   it('keeps what names no field above the form', async () => {
     // COMPONENT_UNKNOWN is about the Step, not about any field of it.
     mount(host(MISMATCHED), on('s2'), [CATALOGUE[0] as Manifest])
-    const said = await screen.findByText(/This version of component\.email\.send is not available\./)
+    const said = await screen.findByText(
+      /This version of component\.email\.send is not available\./,
+    )
     expect(said.closest('[data-field]')).toBeNull()
   })
 })

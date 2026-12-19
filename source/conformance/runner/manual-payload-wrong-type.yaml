@@ -5,7 +5,7 @@ description: a payload giving an input the wrong type is refused
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -24,7 +24,7 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: email, label: Email, t: text }
@@ -36,11 +36,11 @@ workflow:
               - { k: tier, label: Tier, t: number }
   steps:
     - id: notify
-      use: mail.send
+      use: component.mail.send@1
       with: { to: "{{triggers.start.email}}" }
 
 host:
-  mail.send: []
+  component.mail.send@1: []
 
 expect:
   status: refused

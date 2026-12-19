@@ -27,13 +27,13 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text, req: true }
     outputs: []
   - kind: component
-    use: component.inbox.fetch
+    use: component.inbox.fetch@1
     name: Fetch inbox
     fields: []
     outputs:
@@ -52,7 +52,7 @@ manifests:
       # its elements. That is the shape `item` must decline to guess.
       - { k: tags, label: Tags, t: list }
   - kind: component
-    use: component.inbox.threads
+    use: component.inbox.threads@1
     name: Fetch threads
     fields: []
     outputs:
@@ -66,24 +66,24 @@ manifests:
             of:
               - { k: body, label: Body, t: text }
   - kind: component
-    use: core.fork
+    use: core.fork@1
     name: Branch
     fields: []
     outputs: []
   - kind: component
-    use: core.for_each
+    use: core.for_each@1
     name: For each
     fields:
       - { k: list, label: List, kind: ref, req: true }
     outputs:
       - { k: item, label: Item, t: item }
   - kind: component
-    use: core.repeat
+    use: core.repeat@1
     name: Repeat
     fields: []
     outputs: []
   - kind: component
-    use: core.try
+    use: core.try@1
     name: Try
     fields:
       - { k: attempts, label: Attempts, kind: number }
@@ -97,12 +97,12 @@ manifests:
           - { k: type, label: Type, t: text }
           - { k: step, label: Step, t: text }
   - kind: component
-    use: core.return
+    use: core.return@1
     name: Return
     fields: []
     outputs: []
   - kind: trigger
-    use: core.schedule
+    use: core.schedule@1
     name: Schedule
     fields: []
     outputs: []
@@ -118,11 +118,11 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" } }
+            - { id: s2, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect: []
 
   - name: a try with no handler has nowhere for a failure to go
@@ -133,9 +133,9 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: TRY_HAS_NO_HANDLER, blocks: publish, stepId: guard }
 
@@ -147,9 +147,9 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           handler:
-            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" } }
+            - { id: s2, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect:
       - { code: TRY_HAS_NO_BODY, blocks: publish, stepId: guard }
 
@@ -160,7 +160,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: guard, use: core.try }
+        - { id: guard, use: core.try@1 }
     expect:
       - { code: TRY_HAS_NO_BODY, blocks: publish, stepId: guard }
       - { code: TRY_HAS_NO_HANDLER, blocks: publish, stepId: guard }
@@ -172,11 +172,11 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: each, use: core.for_each }
+        - { id: each, use: core.for_each@1 }
         - {
             id: guard,
-            use: core.try,
-            handler: [{ id: s2, use: component.email.send, with: { to: "a@b.c" } }],
+            use: core.try@1,
+            handler: [{ id: s2, use: component.email.send@1, with: { to: "a@b.c" } }],
           }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: each, fieldKey: list }
@@ -191,11 +191,11 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: s2, use: component.email.send, with: {} }
+            - { id: s2, use: component.email.send@1, with: {} }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: s2, fieldKey: to }
 
@@ -207,11 +207,11 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: s1, use: component.email.send, with: { to: "ops@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect:
       - { code: STEP_ID_DUPLICATE, blocks: publish, stepId: s1 }
 
@@ -223,12 +223,12 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           with: { attempts: 3 }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: s2, use: component.email.send, with: { to: "ops@dane.dev" } }
+            - { id: s2, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect: []
 
   # ---- a try and the return obligation --------------------------------------
@@ -245,11 +245,11 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
               handler:
-                - { id: fallback, use: core.return, with: { answer: "no" } }
+                - { id: fallback, use: core.return@1, with: { answer: "no" } }
     expect: []
 
   - name: a body that returns and a handler that does not leaves the failure path open
@@ -264,11 +264,11 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
               handler:
-                - { id: warn, use: component.email.send, with: { to: "ops@dane.dev" } }
+                - { id: warn, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: ask }
 
@@ -284,11 +284,11 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
               handler:
-                - { id: fallback, use: core.return, with: { answer: "no" } }
+                - { id: fallback, use: core.return@1, with: { answer: "no" } }
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: ask }
 
@@ -304,12 +304,12 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
               handler:
-                - { id: fallback, use: core.return, with: { answer: "no" } }
-            - { id: after, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: fallback, use: core.return@1, with: { answer: "no" } }
+            - { id: after, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: after, blockId: ask }
 
@@ -325,12 +325,12 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
               handler:
-                - { id: fallback, use: core.return, with: { answer: "no" } }
-                - { id: never, use: component.email.send, with: { to: "ops@dane.dev" } }
+                - { id: fallback, use: core.return@1, with: { answer: "no" } }
+                - { id: never, use: component.email.send@1, with: { to: "ops@dane.dev" } }
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: never, blockId: ask }
 
@@ -342,11 +342,11 @@ scenarios:
       status: draft
       steps:
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
-            - { id: ret, use: core.return }
+            - { id: ret, use: core.return@1 }
     expect:
       - { code: RETURN_OUTSIDE_BLOCK, blocks: publish, stepId: ret }
 
@@ -361,9 +361,9 @@ scenarios:
         - id: ask
           steps:
             - id: guard
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
               handler:
                 # The call that a walk skipping `handler:` would never see — the
                 # call graph would come out short an edge and the cycle would go
@@ -381,12 +381,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.fetch.messages }}" }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "{{ steps.each.item.subject }}" } }
+            - { id: s1, use: component.email.send@1, with: { to: "{{ steps.each.item.subject }}" } }
     expect: []
 
   - name: two nested loops each resolve item through their own list, and neither shadows the other
@@ -396,16 +396,20 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.threads }
+        - { id: fetch, use: component.inbox.threads@1 }
         - id: outer
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.fetch.threads }}" }
           steps:
             - id: inner
-              use: core.for_each
+              use: core.for_each@1
               with: { list: "{{ steps.outer.item.entries }}" }
               steps:
-                - { id: s1, use: component.email.send, with: { to: "{{ steps.inner.item.body }}" } }
+                - {
+                    id: s1,
+                    use: component.email.send@1,
+                    with: { to: "{{ steps.inner.item.body }}" },
+                  }
     expect: []
 
   - name: a loop pointed at a number has nothing to iterate
@@ -415,12 +419,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.fetch.count }}" }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: LOOP_LIST_NOT_A_LIST, blocks: publish, stepId: each, fieldKey: list }
 
@@ -431,16 +435,16 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: outer
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.fetch.messages }}" }
           steps:
             - id: inner
-              use: core.for_each
+              use: core.for_each@1
               with: { list: "{{ steps.outer.item.subject }}" }
               steps:
-                - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: LOOP_LIST_NOT_A_LIST, blocks: publish, stepId: inner, fieldKey: list }
 
@@ -451,12 +455,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ json.parse(steps.fetch.count) }}" }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect: []
 
   - name: a loop whose list names nothing is a broken reference rather than a wrong type
@@ -467,10 +471,10 @@ scenarios:
       status: draft
       steps:
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.gone.messages }}" }
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: EXPR_UNKNOWN_REFERENCE, blocks: publish, stepId: each, fieldKey: list }
 
@@ -482,9 +486,9 @@ scenarios:
       status: draft
       steps:
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: each, fieldKey: list }
 
@@ -495,19 +499,19 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: guard
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           handler:
             - id: each
-              use: core.for_each
+              use: core.for_each@1
               with: { list: "{{ steps.fetch.messages }}" }
               steps:
                 - {
                     id: s2,
-                    use: component.email.send,
+                    use: component.email.send@1,
                     with: { to: "{{ steps.each.item.subject }}" },
                   }
     expect: []
@@ -521,12 +525,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: fetch, use: component.inbox.fetch }
+        - { id: fetch, use: component.inbox.fetch@1 }
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ steps.fetch.tags }}" }
           steps:
             - id: send
-              use: component.email.send
+              use: component.email.send@1
               with: { to: "{{ steps.each.item }}" }
     expect: []

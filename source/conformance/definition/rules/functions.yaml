@@ -37,7 +37,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: number }
@@ -59,7 +59,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.score("a@b.c") }}', type: number }
@@ -82,7 +82,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.score("a@b.c", true) }}', type: number }
@@ -105,7 +105,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: boolean }
@@ -128,7 +128,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.rank("a@b.c") }}', type: number }
@@ -154,7 +154,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ text.upper("a") }}', type: text }
@@ -186,7 +186,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: '{{ crm.score("a@b.c", 2) }}', type: number }
@@ -205,7 +205,7 @@ scenarios:
       status: draft
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: core, value: '{{ text.upper("a") }}', type: text }

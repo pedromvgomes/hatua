@@ -119,7 +119,7 @@ describe('Build wires the Components tab to the canvas', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       blurb: 'Send a message.',
       fields: [],
@@ -127,7 +127,7 @@ describe('Build wires the Components tab to the canvas', () => {
     },
     {
       kind: 'component',
-      use: 'component.agent.act',
+      use: 'component.agent.act@1',
       name: 'Run agent',
       blurb: 'Ask a model.',
       fields: [],
@@ -135,10 +135,10 @@ describe('Build wires the Components tab to the canvas', () => {
     },
   ]
 
-  const SOURCE = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    name: "First"\n  - id: s2\n    use: b\n    name: "Second"\n`
+  const SOURCE = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    name: "First"\n  - id: s2\n    use: component.b@1\n    name: "Second"\n`
 
   /** The same, with a call into a Block — a second Board to walk into. */
-  const CALLING = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n    name: "First"\n  - id: call\n    use: block.inner\n    name: "Do the inner thing"\n    with: {}\nblocks:\n  - id: inner\n    name: "Inner"\n    steps:\n      - id: deep\n        use: b\n        name: "Deep"\n`
+  const CALLING = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n    name: "First"\n  - id: call\n    use: block.inner\n    name: "Do the inner thing"\n    with: {}\nblocks:\n  - id: inner\n    name: "Inner"\n    steps:\n      - id: deep\n        use: component.b@1\n        name: "Deep"\n`
 
   const wired = (yaml = SOURCE) => {
     const writes: string[] = []
@@ -261,7 +261,7 @@ describe('Build wires the Components tab to the canvas', () => {
         types: [COMPONENT_MIME],
         getData: (type: string) =>
           type === COMPONENT_MIME
-            ? JSON.stringify({ use: 'component.email.send', name: 'Send email' })
+            ? JSON.stringify({ use: 'component.email.send@1', name: 'Send email' })
             : '',
       },
     })
@@ -302,7 +302,9 @@ describe('Build wires the Components tab to the canvas', () => {
   it('appends to a document that does not project, rather than prepending to it', async () => {
     // `definition?.steps.length ?? 0` answers 0 for "does not project" and for
     // "no Steps" alike, which would put the Component at the front.
-    const { writes } = wired('name: half written\nsteps:\n  - use: a\n  - use: b\n')
+    const { writes } = wired(
+      'name: half written\nsteps:\n  - use: component.a@1\n  - use: component.b@1\n',
+    )
     await map().findByText(/not a valid Workflow Definition yet/)
 
     fireEvent.click(screen.getByRole('tab', { name: 'Components' }))
@@ -312,7 +314,9 @@ describe('Build wires the Components tab to the canvas', () => {
     // not enough headroom on a machine running every suite at once.
     await waitFor(() => expect(writes).toHaveLength(1), { timeout: 5000 })
     const text = writes[0] as string
-    expect(text.indexOf('use: a')).toBeLessThan(text.indexOf('use: component.email.send'))
+    expect(text.indexOf('use: component.a@1')).toBeLessThan(
+      text.indexOf('use: component.email.send@1'),
+    )
   })
 
   it('forgets the pending point when the user navigates away instead of picking', async () => {
@@ -354,7 +358,9 @@ describe('Build wires the Components tab to the canvas', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Publish' }))
     // `deep` is the only Step using that verb, so the row identifies the Step
     // on the Block's Board.
-    fireEvent.click(await screen.findByRole('button', { name: /"b" is not a valid component reference/ }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: /This version of component.b is not available/ }),
+    )
 
     await waitFor(() => expect(map().getByText('Deep')).toBeDefined())
     expect(screen.queryByText('Pick a component to drop into the flow.')).toBeNull()
@@ -480,7 +486,7 @@ describe('Build wires the Components tab to the canvas', () => {
   })
 
   it('keeps a collapsed container collapsed through the same round trip', async () => {
-    const NESTED = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each\n    name: "Each"\n    steps:\n      - id: s2\n        use: b\n        name: "Inner"\n`
+    const NESTED = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.for_each@1\n    name: "Each"\n    steps:\n      - id: s2\n        use: component.b@1\n        name: "Inner"\n`
     wired(NESTED)
     await map().findByText('Each')
 
@@ -532,7 +538,7 @@ describe('Build wires the step editor to the Data panel', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       fields: [
         { k: 'to', label: 'To', kind: 'text' },
@@ -552,7 +558,7 @@ vars:
     value: "ops@example.com"
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "{{ var.digest_to }}"

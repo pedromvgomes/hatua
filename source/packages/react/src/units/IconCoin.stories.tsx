@@ -11,7 +11,7 @@ import { IconCoin } from './IconCoin'
  */
 const manifest = (icon?: string): Manifest => ({
   kind: 'component',
-  use: 'component.email.send',
+  use: 'component.email.send@1',
   name: 'Send email',
   ...(icon ? { icon } : {}),
   fields: [],

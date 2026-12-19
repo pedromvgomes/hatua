@@ -1,5 +1,12 @@
 import type { Rect } from '@hatua/layout'
-import { type Diagnostic, displayVerb, isContainer, nameOf, type RunStatus, slotsFor } from '@hatua/model'
+import {
+  type Diagnostic,
+  displayVerb,
+  isContainer,
+  nameOf,
+  type RunStatus,
+  slotsFor,
+} from '@hatua/model'
 import type { Manifest, Step } from '@hatua/schema'
 import { cx } from '../primitives/classNames'
 import { boxOf } from './box'

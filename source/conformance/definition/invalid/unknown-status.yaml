@@ -6,4 +6,4 @@ version: 3
 status: live
 steps:
   - id: s1
-    use: core.end
+    use: core.end@1

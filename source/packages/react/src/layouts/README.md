@@ -249,8 +249,8 @@ container has or what they are called.
 **Neither surface reads the verb to decide whether a region exists.** A
 `handler:` on a `core.fork` is meaningless and no runner reads it, but it is not
 invisible: `walkSteps` yields the Steps inside it, so the generic rules report
-against them by name, and a `COMPONENT_UNKNOWN` naming a Step that nothing draws
-is a problem the user cannot go and fix. Refusing to draw a region does not make
+against them by name, and a `COMPONENT_MALFORMED` or `COMPONENT_UNKNOWN`
+naming a Step that nothing draws is a problem the user cannot go and fix. Refusing to draw a region does not make
 it absent from the document — it makes it unreachable. What the verb decides is
 the _word_ over a region.
 

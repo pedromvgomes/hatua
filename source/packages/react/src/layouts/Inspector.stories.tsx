@@ -36,7 +36,7 @@ connections:
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -46,14 +46,14 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       # only the unread ones
       folder: "INBOX"
       mailbox: ops_mailbox
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       to: "{{ var.digest_to }}"
@@ -64,14 +64,14 @@ steps:
       importance: high
       secret_key: "abc123"
   - id: s_bad
-    use: component.email.send
+    use: component.email.send@1
     name: "Two fields the checker refuses"
     with:
       to: "{{ steps.s1 }}"
       subject: "{{ steps.s1 }}"
       retries: 2
   - id: s3
-    use: component.unknown.verb
+    use: component.unknown.verb@1
     name: "Something the catalogue lost"
 
 blocks:
@@ -81,7 +81,7 @@ blocks:
       - { k: thread, label: "Thread", t: text }
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
         name: "Acknowledge"
 `
 
@@ -91,22 +91,22 @@ version: 1
 status: draft
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
 `
 
-const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send\n'
+const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send@1\n'
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     fields: [{ k: 'at', label: 'Runs at', kind: 'mono' }],
     outputs: [{ k: 'at', label: 'When it ran', t: 'datetime' }],
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     blurb: 'Reads a mailbox.',
     fields: [
@@ -118,7 +118,7 @@ const CATALOGUE: Manifest[] = [
   {
     // Every mappable kind on one Step, which is the row-by-row look at the form.
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send mail',
     fields: [
       { k: 'to', label: 'To', kind: 'text', req: true },
@@ -144,7 +144,7 @@ const CATALOGUE: Manifest[] = [
 /** The catalogue with the fork's own entry, which declares no fields. */
 const FORK_CATALOGUE: Manifest[] = [
   ...CATALOGUE,
-  { kind: 'component', use: 'core.fork', name: 'Fork', fields: [], outputs: [] },
+  { kind: 'component', use: 'core.fork@1', name: 'Fork', fields: [], outputs: [] },
 ]
 
 const token = 'tok_story' as EditToken
@@ -246,7 +246,7 @@ connections:
     ref: ref_ops
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       folder: "INBOX"
@@ -263,7 +263,7 @@ connections:
     ref: ref_gone
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       folder: "INBOX"
@@ -280,7 +280,7 @@ connections:
     ref: ref_brain
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       folder: "INBOX"
@@ -297,7 +297,7 @@ connections:
     ref: null
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
     with:
       folder: "INBOX"
@@ -438,7 +438,7 @@ version: 4
 status: draft
 steps:
   - id: f1
-    use: core.fork
+    use: core.fork@1
     name: "Tell everyone"
     branches:
       - label: "Ops"
@@ -446,7 +446,7 @@ steps:
       - label: "Support"
         steps: []
   - id: f2
-    use: core.fork
+    use: core.fork@1
     name: "One after another"
     concurrent: false
     branches:

@@ -43,13 +43,13 @@ connections:
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
     with:
       at: "0 6 * * 1-5"
       zone: utc
   - id: t2
-    use: component.email.received
+    use: component.email.received@1
     name: "When mail arrives"
     with:
       folder: INBOX
@@ -71,7 +71,7 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 /**
@@ -86,7 +86,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -144,12 +144,12 @@ status: draft
 steps: []
 `
 
-const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send\n'
+const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send@1\n'
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     blurb: 'Starts the workflow at a time you choose.',
     fields: [
@@ -169,7 +169,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'trigger',
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     blurb: 'Starts the workflow when a message arrives.',
     fields: [
@@ -180,7 +180,13 @@ const CATALOGUE: Manifest[] = [
     ],
     outputs: [],
   },
-  { kind: 'component', use: 'component.email.fetch', name: 'Fetch mail', fields: [], outputs: [] },
+  {
+    kind: 'component',
+    use: 'component.email.fetch@1',
+    name: 'Fetch mail',
+    fields: [],
+    outputs: [],
+  },
 ]
 
 const token = 'tok_story' as EditToken

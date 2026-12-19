@@ -22,31 +22,31 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text, req: true }
       - { k: mailbox, label: Mailbox, kind: conn, conn_type: email }
     outputs: []
   - kind: component
-    use: component.llm.ask
+    use: component.llm.ask@1
     name: Ask a model
     fields:
       - { k: model, label: Model, kind: conn, conn_type: llm }
     outputs: []
   - kind: component
-    use: component.any.thing
+    use: component.any.thing@1
     name: Anything
     fields:
       - { k: any, label: Any connection, kind: conn }
     outputs: []
   - kind: component
-    use: core.fork
+    use: core.fork@1
     name: Branch
     fields: []
     outputs: []
   - kind: trigger
-    use: component.mail.arrived
+    use: component.mail.arrived@1
     name: Mail arrived
     fields:
       - { k: mailbox, label: Mailbox, kind: conn, conn_type: email }
@@ -80,7 +80,7 @@ scenarios:
       connections:
         - { id: notifier, ref: null }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: notifier } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: notifier } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: notifier }
 
@@ -94,7 +94,7 @@ scenarios:
       connections:
         - { id: mailbox, ref: cx_mail }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: ghost } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: ghost } }
     expect:
       - {
           code: CONNECTION_UNKNOWN,
@@ -115,7 +115,7 @@ scenarios:
       status: draft
       connections: []
       steps:
-        - { id: s1, use: component.any.thing, with: { any: ghost } }
+        - { id: s1, use: component.any.thing@1, with: { any: ghost } }
     expect:
       - { code: CONNECTION_UNKNOWN, blocks: edit, stepId: s1, connectionId: ghost, fieldKey: any }
 
@@ -129,7 +129,7 @@ scenarios:
       connections:
         - { id: brain, ref: cx_llm }
       steps:
-        - { id: s1, use: component.any.thing, with: { any: brain } }
+        - { id: s1, use: component.any.thing@1, with: { any: brain } }
     expect: []
 
   # ---- what only the Host can answer ----------------------------------------
@@ -144,7 +144,7 @@ scenarios:
       connections:
         - { id: mailbox, ref: cx_mail }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: mailbox } }
     expect: []
 
   - name: an llm connection in a field wanting email blocks editing, because building cannot produce it
@@ -157,7 +157,7 @@ scenarios:
       connections:
         - { id: brain, ref: cx_llm }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: brain } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: brain } }
     expect:
       - {
           code: CONNECTION_TYPE_MISMATCH,
@@ -179,7 +179,7 @@ scenarios:
       connections:
         - { id: mailbox, ref: cx_gone }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: mailbox } }
     expect:
       - {
           code: CONNECTION_UNRESOLVABLE,
@@ -201,7 +201,7 @@ scenarios:
       connections:
         - { id: mailbox, ref: cx_mail }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: mailbox } }
     expect:
       - {
           code: CONNECTION_UNRESOLVABLE,
@@ -226,7 +226,7 @@ scenarios:
         - { id: mailbox, ref: cx_mail }
         - { id: brain, ref: cx_llm }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: brain } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: brain } }
     expect: []
 
   - name: the two codes the document answers are still reported
@@ -238,7 +238,7 @@ scenarios:
       connections:
         - { id: notifier, ref: null }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: ghost } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: ghost } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: notifier }
       - {
@@ -259,8 +259,8 @@ scenarios:
       status: draft
       connections: []
       steps:
-        - { id: s1, use: component.email.send, with: {} }
-        - { id: s2, use: component.nothing.here }
+        - { id: s1, use: component.email.send@1, with: {} }
+        - { id: s2, use: component.nothing.here@1 }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: s1, fieldKey: to }
       - { code: COMPONENT_UNKNOWN, blocks: edit, stepId: s2 }
@@ -281,7 +281,7 @@ scenarios:
       blocks:
         - id: archive
           steps:
-            - { id: send, use: component.email.send, with: { to: "x", mailbox: brain } }
+            - { id: send, use: component.email.send@1, with: { to: "x", mailbox: brain } }
       steps: []
     expect:
       - {
@@ -304,11 +304,11 @@ scenarios:
         - { id: brain, ref: cx_llm }
       steps:
         - id: pick
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: A
               steps:
-                - { id: send, use: component.email.send, with: { to: "x", mailbox: brain } }
+                - { id: send, use: component.email.send@1, with: { to: "x", mailbox: brain } }
             - { label: B, steps: [] }
     expect:
       - {
@@ -329,7 +329,7 @@ scenarios:
       connections:
         - { id: brain, ref: cx_llm }
       triggers:
-        - { id: arrived, use: component.mail.arrived, with: { mailbox: brain } }
+        - { id: arrived, use: component.mail.arrived@1, with: { mailbox: brain } }
       steps: []
     expect:
       - {
@@ -353,7 +353,7 @@ scenarios:
       connections:
         - { id: ops_mailbox, ref: "" }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: ops_mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: ops_mailbox } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: ops_mailbox }
 
@@ -367,7 +367,7 @@ scenarios:
       connections:
         - { id: ops_mailbox, ref: "   " }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: ops_mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: ops_mailbox } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: ops_mailbox }
 
@@ -383,6 +383,6 @@ scenarios:
       connections:
         - { id: mailbox, ref: null }
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x", mailbox: mailbox } }
+        - { id: s1, use: component.email.send@1, with: { to: "x", mailbox: mailbox } }
     expect:
       - { code: CONNECTION_NOT_ESTABLISHED, blocks: publish, connectionId: mailbox }

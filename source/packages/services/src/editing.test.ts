@@ -36,25 +36,25 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
     with:
       folder: INBOX      # not Archive
   - id: s2
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Urgent
         when: "{{ steps.s1.count > 10 }}"
         steps:
           - id: s3
-            use: component.email.send
+            use: component.email.send@1
       - label: Otherwise
         steps: []
   - id: s4
-    use: core.for_each
+    use: core.for_each@1
     steps:
       - id: s5
-        use: component.agent.classify
+        use: component.agent.classify@1
 `
 
 const token = 'tok_1' as EditToken
@@ -389,7 +389,7 @@ describe('a command that cannot be applied', () => {
     const { store, host } = await open(MAPPING)
     const before = ready(store).text
 
-    store.apply(addStep({ use: 'component.email.send' }, { index: 0 }))
+    store.apply(addStep({ use: 'component.email.send@1' }, { index: 0 }))
 
     expect(ready(store).text).toBe(before)
     expect(ready(store).undoLabel).toBeNull()
@@ -399,7 +399,9 @@ describe('a command that cannot be applied', () => {
 
   it('does not throw out of apply, because a click handler is what calls it', async () => {
     const { store } = await open(MAPPING)
-    expect(() => store.apply(addStep({ use: 'component.email.send' }, { index: 0 }))).not.toThrow()
+    expect(() =>
+      store.apply(addStep({ use: 'component.email.send@1' }, { index: 0 })),
+    ).not.toThrow()
   })
 
   it('leaves the store usable, rather than poisoned for the rest of the session', async () => {
@@ -407,7 +409,7 @@ describe('a command that cannot be applied', () => {
     // one command that left it unserialisable would take all of them with it
     // and only `reopen()` would recover.
     const { store, host } = await open(MAPPING)
-    store.apply(addStep({ use: 'component.email.send' }, { index: 0 }))
+    store.apply(addStep({ use: 'component.email.send@1' }, { index: 0 }))
 
     expect(() => store.undo()).not.toThrow()
     expect(() => ready(store).text).not.toThrow()
@@ -430,7 +432,7 @@ describe('a command that cannot be applied', () => {
       label: 'Wreck it',
       apply(document) {
         const steps = document.ast.getIn(['steps'], true) as { items: unknown[] }
-        steps.items.push(document.ast.createNode({ id: 's9', use: 'x' }))
+        steps.items.push(document.ast.createNode({ id: 's9', use: 'component.x@1' }))
         // A bare object where a node belongs: the AST takes it and the next
         // serialisation refuses it.
         ;(document.ast.contents as unknown as { items: unknown[] }).items.push({ nope: true })
@@ -534,7 +536,7 @@ describe('a command may not break the projection', () => {
    */
   it('does not judge a document that did not project to begin with', async () => {
     const HALF =
-      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - use: component.email.send\n'
+      'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - use: component.email.send@1\n'
     const { store } = await open(HALF)
     expect(ready(store).definition).toBeNull()
     const before = ready(store).text
@@ -557,11 +559,11 @@ describe('commands', () => {
 
   it('adds a Step at the root, minting the next free id', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'component.email.send', name: 'Reply' }, { index: 1 }))
+    store.apply(addStep({ use: 'component.email.send@1', name: 'Reply' }, { index: 1 }))
 
     const steps = ready(store).definition?.steps ?? []
     expect(steps.map((step) => step.id)).toEqual(['s1', 's6', 's2', 's4'])
-    expect(steps[1]?.use).toBe('component.email.send')
+    expect(steps[1]?.use).toBe('component.email.send@1')
   })
 
   /*
@@ -575,10 +577,10 @@ describe('commands', () => {
    */
   it('gives a core.try its two regions, so there is somewhere to put a Step', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'core.try', name: 'Guarded' }, { index: 0 }))
+    store.apply(addStep({ use: 'core.try@1', name: 'Guarded' }, { index: 0 }))
 
     const added = ready(store).definition?.steps[0]
-    expect(added?.use).toBe('core.try')
+    expect(added?.use).toBe('core.try@1')
     expect(added?.steps).toEqual([])
     expect(added?.handler).toEqual([])
     expect([...regionsOf(added as Step)].map((region) => region.keyword)).toEqual([
@@ -589,8 +591,8 @@ describe('commands', () => {
 
   it('gives a loop its body, and gives an ordinary Component no regions at all', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'core.for_each' }, { index: 0 }))
-    store.apply(addStep({ use: 'component.email.send' }, { index: 0 }))
+    store.apply(addStep({ use: 'core.for_each@1' }, { index: 0 }))
+    store.apply(addStep({ use: 'component.email.send@1' }, { index: 0 }))
 
     const [plain, loop] = ready(store).definition?.steps ?? []
     expect(loop?.steps).toEqual([])
@@ -609,7 +611,7 @@ describe('commands', () => {
    */
   it('gives a core.fork two Branches, so a Fork is something a Step can go into', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'core.fork', name: 'Which way' }, { index: 0 }))
+    store.apply(addStep({ use: 'core.fork@1', name: 'Which way' }, { index: 0 }))
 
     const added = ready(store).definition?.steps[0]
     expect(added?.branches?.map((branch) => branch.label)).toEqual(['Branch 1', 'Branch 2'])
@@ -623,7 +625,7 @@ describe('commands', () => {
 
   it('appends when the index is past the end', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'component.email.send' }, { index: 99 }))
+    store.apply(addStep({ use: 'component.email.send@1' }, { index: 99 }))
     expect(ready(store).definition?.steps.at(-1)?.id).toBe('s6')
   })
 
@@ -633,7 +635,7 @@ describe('commands', () => {
     // has to work either way.
     const { store } = await open()
     store.apply(
-      addStep({ use: 'component.email.send' }, { parentId: 's2', branchIndex: 1, index: 0 }),
+      addStep({ use: 'component.email.send@1' }, { parentId: 's2', branchIndex: 1, index: 0 }),
     )
 
     const fork = ready(store).definition?.steps.find((step) => step.id === 's2')
@@ -642,7 +644,7 @@ describe('commands', () => {
 
   it('adds into a loop’s own steps, which take no branch wrapper', async () => {
     const { store } = await open()
-    store.apply(addStep({ use: 'component.email.send' }, { parentId: 's4', index: 1 }))
+    store.apply(addStep({ use: 'component.email.send@1' }, { parentId: 's4', index: 1 }))
 
     const loop = ready(store).definition?.steps.find((step) => step.id === 's4')
     expect(loop?.steps?.map((step) => step.id)).toEqual(['s5', 's6'])
@@ -725,7 +727,7 @@ describe('commands', () => {
     // compacting the hole out renumbers everything after it and the wrong Step
     // is deleted.
     const host = recorder({
-      yaml: 'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  -\n  - id: s1\n    use: a\n  - id: s2\n    use: b\n',
+      yaml: 'id: w\nname: n\nversion: 1\nstatus: draft\nsteps:\n  -\n  - id: s1\n    use: component.a@1\n  - id: s2\n    use: component.b@1\n',
     })
     const store = createEditingStore(host.port, 'w')
     store.open()
@@ -770,7 +772,7 @@ describe('round trip', () => {
     const store = createEditingStore(host.port, 'wf_morning')
     store.open()
     await settle()
-    store.apply(addStep({ use: 'component.email.send', name: 'Reply' }, { index: 1 }))
+    store.apply(addStep({ use: 'component.email.send@1', name: 'Reply' }, { index: 1 }))
     return { host, store }
   }
 
@@ -803,7 +805,7 @@ describe('round trip', () => {
   })
 
   it('moves a Step’s own comment with it', async () => {
-    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: a\n  # why this one is second\n  - id: s2\n    use: b\n`
+    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a@1\n  # why this one is second\n  - id: s2\n    use: component.b@1\n`
     const host = recorder({ yaml })
     const store = createEditingStore(host.port, 'wf')
     store.open()
@@ -865,7 +867,7 @@ describe('undo and redo', () => {
     const { store } = await open()
     expect(ready(store).undoLabel).toBeNull()
 
-    store.apply(addStep({ use: 'component.email.send', name: 'Reply' }, { index: 0 }))
+    store.apply(addStep({ use: 'component.email.send@1', name: 'Reply' }, { index: 0 }))
     expect(ready(store).undoLabel).toBe('Add Reply')
     expect(ready(store).redoLabel).toBeNull()
 
@@ -924,9 +926,9 @@ describe('undo and redo', () => {
 
     // 101 edits against a 100-deep stack: the first is pushed out.
     for (let n = 0; n < 101; n++) {
-      store.apply(addStep({ use: `step.${n}` }, { index: 0 }))
+      store.apply(addStep({ use: `component.step.${n}@1` }, { index: 0 }))
     }
-    expect(ready(store).undoLabel).toBe('Add step.100')
+    expect(ready(store).undoLabel).toBe('Add component.step.100')
 
     for (let n = 0; n < 100; n++) store.undo()
     expect(ready(store).undoLabel).toBeNull()
@@ -2753,7 +2755,7 @@ status: published
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
 `
 
@@ -3227,12 +3229,12 @@ describe('writing the whole document as text', () => {
    */
   const BYTES: Record<string, string> = {
     'flow style':
-      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps: [{id: s1, use: a.b}]\n',
+      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps: [{id: s1, use: component.a.b@1}]\n',
     'no trailing newline': 'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps: []',
     'blank lines the author left':
       'id: wf_morning\n\n\nname: n\nversion: 4\nstatus: draft\nsteps: []\n',
     'a comment aligned by hand':
-      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps:\n  - id: s1\n    use: a.b\n    with:\n      folder: INBOX      # not Archive\n',
+      'id: wf_morning\nname: n\nversion: 4\nstatus: draft\nsteps:\n  - id: s1\n    use: component.a.b@1\n    with:\n      folder: INBOX      # not Archive\n',
     'quoting the author chose': `id: wf_morning\nname: 'n'\nversion: 4\nstatus: draft\nsteps: []\n`,
   }
 

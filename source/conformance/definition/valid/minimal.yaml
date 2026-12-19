@@ -5,9 +5,9 @@ version: 1
 status: published
 triggers:
   - id: manual
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: s1
-    use: core.end
+    use: core.end@1
     with:
       status: ok

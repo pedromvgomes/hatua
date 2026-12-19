@@ -22,13 +22,13 @@ import { setWorkflowName } from './workflow'
 const token = 'tok_v' as EditToken
 const lease: Lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }
 
-const VALID = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send\n    with:\n      to: a@b.c\n`
-const MISSING = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send\n  - id: s2\n    use: component.email.send\n`
+const VALID = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send@1\n    with:\n      to: a@b.c\n`
+const MISSING = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send@1\n  - id: s2\n    use: component.email.send@1\n`
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     fields: [{ k: 'to', label: 'To', kind: 'text', req: true }],
     outputs: [],
@@ -257,7 +257,7 @@ describe('the answer', () => {
    * Host's own manifests and nothing else.
    */
   it('checks core verbs the Host declares no manifest for, without adding them to the catalogue', async () => {
-    const core = `id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: nightly\n    use: core.schedule\nvars:\n  - key: inbox\n    t: list\n    value: []\nsteps:\n  - id: loop\n    use: core.for_each\n    with:\n      list: "{{ var.inbox }}"\n    steps:\n      - id: stop\n        use: core.end\n`
+    const core = `id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: nightly\n    use: core.schedule@1\nvars:\n  - key: inbox\n    t: list\n    value: []\nsteps:\n  - id: loop\n    use: core.for_each@1\n    with:\n      list: "{{ var.inbox }}"\n    steps:\n      - id: stop\n        use: core.end@1\n`
     const { validation, catalogue } = await opened(core)
     const state = validation.getSnapshot()
 
@@ -271,7 +271,7 @@ describe('the answer', () => {
     })
     const listed = catalogue.getSnapshot()
     expect(listed.status === 'ready' && manifestsIn(listed.manifests).map((m) => m.use)).toEqual([
-      'component.email.send',
+      'component.email.send@1',
     ])
   })
 })
@@ -290,7 +290,7 @@ describe('Host functions', () => {
   } as unknown as Manifest
 
   const calling = (expression: string) =>
-    `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: shape\n    use: core.map\n    with:\n      entries:\n        - key: out\n          value: '{{ ${expression} }}'\n          type: number\n`
+    `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: shape\n    use: core.map@1\n    with:\n      entries:\n        - key: out\n          value: '{{ ${expression} }}'\n          type: number\n`
 
   it('validates a definition as before when the catalogue declares no function manifests', async () => {
     const { validation } = await opened(VALID)
@@ -483,7 +483,7 @@ connections:
     ref: null
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: a@b.c
       connection: mailbox
@@ -492,7 +492,7 @@ steps:
 const CONN_CATALOGUE: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     fields: [
       { k: 'to', label: 'To', kind: 'text', req: true },

@@ -3,7 +3,7 @@ import { entryKind, functionsIn, type ManifestEntry } from './index'
 
 const STEP: ManifestEntry = {
   kind: 'component',
-  use: 'component.email.fetch',
+  use: 'component.email.fetch@1',
   name: 'Fetch emails',
   fields: [],
   outputs: [],
@@ -11,7 +11,7 @@ const STEP: ManifestEntry = {
 
 const TRIGGER: ManifestEntry = {
   kind: 'trigger',
-  use: 'component.email.received',
+  use: 'component.email.received@1',
   name: 'Email received',
   fields: [],
   outputs: [],

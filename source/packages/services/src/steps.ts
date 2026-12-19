@@ -1,5 +1,11 @@
 import type { WorkflowDocument } from '@hatua/document'
-import { type BoardId, bornRegionsOf, displayVerb, type InsertPoint, type StepRef } from '@hatua/model'
+import {
+  type BoardId,
+  bornRegionsOf,
+  displayVerb,
+  type InsertPoint,
+  type StepRef,
+} from '@hatua/model'
 
 /**
  * Re-exported because a Host writes against @hatua/services and never installs

@@ -5,7 +5,7 @@ description: a core.end inside a Branch stops the run
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -22,29 +22,29 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: count, label: Count, t: number }
   steps:
     - id: split
-      use: core.fork
+      use: core.fork@1
       concurrent: false
       branches:
         - label: Some
           when: "{{triggers.start.count > 1}}"
           steps:
-            - { id: some, use: mail.send, with: { to: some } }
-            - { id: stop, use: core.end }
+            - { id: some, use: component.mail.send@1, with: { to: some } }
+            - { id: stop, use: core.end@1 }
         - label: Always
           steps:
-            - { id: fallback, use: mail.send, with: { to: fallback } }
+            - { id: fallback, use: component.mail.send@1, with: { to: fallback } }
     - id: after
-      use: mail.send
+      use: component.mail.send@1
       with: { to: after }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to some }
 
 expect:

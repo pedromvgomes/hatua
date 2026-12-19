@@ -4,7 +4,7 @@ description: a try around a block call does not catch a core.stop inside it
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -20,22 +20,22 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   blocks:
     - id: gate
       name: Gate
       steps:
-        - { id: halt, use: core.stop, with: { message: halted } }
+        - { id: halt, use: core.stop@1, with: { message: halted } }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       steps:
         - { id: call, use: block.gate }
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with: { key: caught, value: "{{steps.guard.error.message}}" }
 
 host: {}

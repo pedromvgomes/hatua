@@ -15,38 +15,38 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text, req: true }
     outputs: []
   - kind: component
-    use: core.fork
+    use: core.fork@1
     name: Branch
     fields: []
     outputs: []
   - kind: component
-    use: core.for_each
+    use: core.for_each@1
     name: For each
     fields: []
     outputs: []
   - kind: component
-    use: core.repeat
+    use: core.repeat@1
     name: Repeat
     fields: []
     outputs: []
   - kind: component
-    use: core.set_var
+    use: core.set_var@1
     name: Set a variable
     fields: []
     outputs: []
   - kind: component
-    use: core.return
+    use: core.return@1
     name: Return
     fields: []
     outputs: []
   - kind: trigger
-    use: core.schedule
+    use: core.schedule@1
     name: Schedule
     fields: []
     outputs: []
@@ -62,10 +62,10 @@ scenarios:
       status: draft
       steps:
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ var.done }}"
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
       vars:
         - { key: done, t: boolean, value: false }
     expect: []
@@ -78,9 +78,9 @@ scenarios:
       status: draft
       steps:
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: REPEAT_HAS_NO_CONDITION, blocks: publish, stepId: again }
 
@@ -92,10 +92,10 @@ scenarios:
       status: draft
       steps:
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "   "
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect:
       - { code: REPEAT_HAS_NO_CONDITION, blocks: publish, stepId: again }
 
@@ -106,7 +106,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: again, use: core.repeat }
+        - { id: again, use: core.repeat@1 }
     expect:
       - { code: LOOP_HAS_NO_BODY, blocks: publish, stepId: again }
       - { code: REPEAT_HAS_NO_CONDITION, blocks: publish, stepId: again }
@@ -118,8 +118,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: each, use: core.for_each }
-        - { id: again, use: core.repeat, until: "{{ var.done }}", steps: [] }
+        - { id: each, use: core.for_each@1 }
+        - { id: again, use: core.repeat@1, until: "{{ var.done }}", steps: [] }
       vars:
         - { key: done, t: boolean, value: false }
     expect:
@@ -134,11 +134,11 @@ scenarios:
       status: draft
       steps:
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ var.done }}"
           with: {}
           steps:
-            - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+            - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
       vars:
         - { key: done, t: boolean, value: false }
     expect: []
@@ -157,10 +157,10 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: again
-              use: core.repeat
+              use: core.repeat@1
               until: "{{ var.done }}"
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
           vars:
             - { key: done, t: boolean, value: false }
     expect: []
@@ -177,9 +177,9 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: each
-              use: core.for_each
+              use: core.for_each@1
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: ask }
 
@@ -195,10 +195,10 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: again
-              use: core.repeat
+              use: core.repeat@1
               until: "{{ var.done }}"
               steps:
-                - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
           vars:
             - { key: done, t: boolean, value: false }
     expect:
@@ -216,11 +216,11 @@ scenarios:
           outputs: [{ k: answer, label: Answer, t: text }]
           steps:
             - id: again
-              use: core.repeat
+              use: core.repeat@1
               until: "{{ var.done }}"
               steps:
-                - { id: ret, use: core.return, with: { answer: "yes" } }
-            - { id: after, use: component.email.send, with: { to: "me@dane.dev" } }
+                - { id: ret, use: core.return@1, with: { answer: "yes" } }
+            - { id: after, use: component.email.send@1, with: { to: "me@dane.dev" } }
           vars:
             - { key: done, t: boolean, value: false }
     expect:
@@ -237,7 +237,7 @@ scenarios:
       vars:
         - { key: attempt, t: number, value: 0 }
       steps:
-        - { id: bump, use: core.set_var, with: { key: attempt, value: "{{ var.attempt }}" } }
+        - { id: bump, use: core.set_var@1, with: { key: attempt, value: "{{ var.attempt }}" } }
     expect: []
 
   - name: a set_var naming a variable nothing declares blocks publish
@@ -249,7 +249,7 @@ scenarios:
       vars:
         - { key: attempt, t: number, value: 0 }
       steps:
-        - { id: bump, use: core.set_var, with: { key: attemp, value: "1" } }
+        - { id: bump, use: core.set_var@1, with: { key: attemp, value: "1" } }
     expect:
       - { code: VAR_UNKNOWN, blocks: publish, stepId: bump, fieldKey: key }
 
@@ -265,7 +265,7 @@ scenarios:
           vars:
             - { key: note, t: text, value: "" }
           steps:
-            - { id: bump, use: core.set_var, with: { key: note, value: "again" } }
+            - { id: bump, use: core.set_var@1, with: { key: note, value: "again" } }
     expect: []
 
   - name: a set_var inside a block cannot reach the workflow's variables
@@ -282,7 +282,7 @@ scenarios:
           vars:
             - { key: note, t: text, value: "" }
           steps:
-            - { id: bump, use: core.set_var, with: { key: attempt, value: "1" } }
+            - { id: bump, use: core.set_var@1, with: { key: attempt, value: "1" } }
     expect:
       - { code: VAR_UNKNOWN, blocks: publish, stepId: bump, blockId: ask, fieldKey: key }
 
@@ -295,7 +295,7 @@ scenarios:
       vars:
         - { key: attempt, t: number, value: 0 }
       steps:
-        - { id: bump, use: core.set_var, with: {} }
+        - { id: bump, use: core.set_var@1, with: {} }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: bump, fieldKey: key }
       - { code: FIELD_REQUIRED, blocks: publish, stepId: bump, fieldKey: value }
@@ -309,7 +309,7 @@ scenarios:
       vars:
         - { key: done, t: boolean, value: false }
       steps:
-        - { id: finish, use: core.set_var, with: { key: done, value: false } }
+        - { id: finish, use: core.set_var@1, with: { key: done, value: false } }
     expect: []
 
   - name: an unnamed variable is not resolved against the board, so only the missing key is reported
@@ -321,6 +321,6 @@ scenarios:
       vars:
         - { key: attempt, t: number, value: 0 }
       steps:
-        - { id: bump, use: core.set_var, with: { value: "1" } }
+        - { id: bump, use: core.set_var@1, with: { value: "1" } }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: bump, fieldKey: key }

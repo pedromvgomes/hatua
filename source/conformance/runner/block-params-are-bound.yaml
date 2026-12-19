@@ -7,7 +7,7 @@ description: a block call binds its params and returns its outputs
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -24,7 +24,7 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: name, label: Name, t: text }
@@ -41,21 +41,21 @@ workflow:
         - { key: salutation, t: text, value: "Dear {{params.name}}" }
       steps:
         - id: send
-          use: mail.send
+          use: component.mail.send@1
           with: { to: "{{params.name}}" }
         - id: ret
-          use: core.return
+          use: core.return@1
           with: { greeting: "{{var.salutation}}, {{steps.send.sent}}" }
   steps:
     - id: hello
       use: block.greet
       with: { name: "{{triggers.start.name}}" }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: greeting, value: "{{steps.hello.greeting}}" }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: sent to Ada }
 
 expect:

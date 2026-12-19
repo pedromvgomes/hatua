@@ -8,5 +8,5 @@ version: 1
 status: draft
 steps:
   - id: fetch
-    use: component.inbox.fetch
+    use: component.inbox.fetch@1
     policy:

@@ -30,7 +30,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -40,9 +40,9 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
   - id: s2
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ var.digest_to }}"
       subject: "Nothing here reads a message"
@@ -58,27 +58,27 @@ blocks:
         value: 0
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
 `
 
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     fields: [],
     outputs: [{ k: 'at', label: 'When it ran', t: 'datetime' }],
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     fields: [],
     outputs: [{ k: 'messages', label: 'Messages', t: 'list' }],
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send mail',
     fields: [
       { k: 'to', label: 'To', kind: 'text' },
@@ -229,7 +229,7 @@ describe('what is in scope', () => {
   })
 
   it('says a document that does not project has nothing to resolve against', async () => {
-    mount({}, CATALOGUE, host('name: half written\nsteps:\n  - use: a\n'))
+    mount({}, CATALOGUE, host('name: half written\nsteps:\n  - use: component.a@1\n'))
     expect(await screen.findByText(/not a valid Workflow Definition yet/)).toBeDefined()
   })
 })

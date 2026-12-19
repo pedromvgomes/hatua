@@ -5,14 +5,14 @@ description: a core.end stops the run before the Step after it
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
       outputs:
         - { k: customer, label: Customer, t: text }
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -28,30 +28,30 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   steps:
     - id: lookup
-      use: crm.lookup
+      use: component.crm.lookup@1
       with: { name: "{{triggers.start.name}}" }
     - id: decide
-      use: core.fork
+      use: core.fork@1
       concurrent: false
       branches:
         - label: Found
           when: "{{steps.lookup.customer == 'cust-Ada'}}"
           steps:
-            - { id: stop, use: core.end }
+            - { id: stop, use: core.end@1 }
         - label: Otherwise
           when: "{{steps.lookup.customer != 'cust-Ada'}}"
           steps: []
     - id: notify
-      use: mail.send
+      use: component.mail.send@1
       with: { to: "{{steps.lookup.customer}}" }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada }
-  mail.send: []
+  component.mail.send@1: []
 
 expect:
   status: succeeded

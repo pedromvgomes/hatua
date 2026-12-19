@@ -10,7 +10,7 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: after, t: text, value: none }
   blocks:
@@ -20,13 +20,13 @@ workflow:
         - { key: seen, t: text, value: none }
       steps:
         - id: mark
-          use: core.set_var
+          use: core.set_var@1
           with: { key: seen, value: yes }
-        - { id: halt, use: core.end }
+        - { id: halt, use: core.end@1 }
   steps:
     - { id: call, use: block.stop }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: after, value: ran }
 
 expect:

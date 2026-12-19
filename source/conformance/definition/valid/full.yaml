@@ -22,13 +22,13 @@ connections:
 
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     name: Weekday mornings
     with:
       cron: "0 7 * * 1-5"
       catchup: false
   - id: on_mail
-    use: component.email.received
+    use: component.email.received@1
     name: When mail arrives
     with:
       connection: mailbox
@@ -43,14 +43,14 @@ vars:
 
 steps:
   - id: s2
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: Fetch emails
     with:
       connection: mailbox
       filter: "is:unread newer_than:1d"
       max: 50
   - id: s3
-    use: core.fork
+    use: core.fork@1
     name: Fork on new mail
     concurrent: false
     branches:
@@ -58,20 +58,20 @@ steps:
         when: "{{ steps.s2.count > 0 }}"
         steps:
           - id: s4
-            use: core.for_each
+            use: core.for_each@1
             name: For each message
             with:
               list: "{{steps.s2.messages}}"
               concurrency: 1
             steps:
               - id: s5
-                use: component.agent.act
+                use: component.agent.act@1
                 name: Triage message
                 with:
                   connection: brain
                   instruction: "Classify {{steps.s4.item.subject}}."
           - id: s6
-            use: component.email.send
+            use: component.email.send@1
             name: Send digest
             with:
               connection: mailbox
@@ -79,7 +79,7 @@ steps:
         when: "{{ steps.s2.count == 0 }}"
         steps: []
   - id: s8
-    use: core.map
+    use: core.map@1
     name: Shape the digest
     with:
       # core.map is the third verb interpreted structurally: its outputs are
@@ -97,7 +97,7 @@ steps:
           value: "{{ steps.s2.count > 20 }}"
           type: boolean
   - id: s10
-    use: core.try
+    use: core.try@1
     name: Publish the digest
     # The retry policy is ordinary `with:` fields. A count and a delay are
     # numbers, and `number` is a mappable field kind — so the argument that
@@ -108,7 +108,7 @@ steps:
       backoff_ms: 500
     steps:
       - id: s11
-        use: component.email.send
+        use: component.email.send@1
         name: Send the digest
         with:
           connection: mailbox
@@ -120,14 +120,14 @@ steps:
     # failure at all is decided during a run.
     handler:
       - id: s12
-        use: component.email.send
+        use: component.email.send@1
         name: Tell someone
         with:
           connection: notifier
           to: ops@dane.dev
           subject: "Digest failed at {{ steps.s10.error.step }}: {{ steps.s10.error.message }}"
   - id: s9
-    use: core.end
+    use: core.end@1
     name: End workflow
     with:
       status: ok
