@@ -359,7 +359,7 @@ func setsVar(steps []hatua.Step) bool {
 // Store returning a negative one panics the walk, and every later resume of
 // the run panics alike. A repeat is held to the ceiling only while it has
 // passes to run, so one that completed stays valid after the Host lowers the
-// ceiling; a Next equal to the ceiling is left for the walk to fail as a
+// ceiling, and the walk restores every pass it ran; a Next equal to the ceiling is left for the walk to fail as a
 // RepeatCeilingError. A `core.for_each` is told from a
 // `core.repeat` by def, not by its stored Items: a list stored empty
 // round-trips through encoding/json as none at all. Paths are checked in

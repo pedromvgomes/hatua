@@ -1098,14 +1098,18 @@ func (b *boardRun) selectBranches(scope *Scope, step hatua.Step) ([]int, error) 
 //
 // A repeat the Run State holds progress for at path continues at the pass it
 // stored, after the passes before it in the record, still counting them
-// against the ceiling; one that
-// has already run the ceiling's passes fails at once. One whose `until` the
-// Run State holds as having held completes at once, running no pass and
-// evaluating nothing: `until` may call an impure function, which need not
-// hold a second time.
+// against the ceiling; one that has already run the ceiling's passes fails at
+// once. One whose `until` the Run State holds as having held completes at
+// once, running no pass and evaluating nothing: `until` may call an impure
+// function, which need not hold a second time. A completed repeat restores
+// every pass it ran, whatever the ceiling is now; one still running restores
+// at most the ceiling, because it cannot run past it.
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	ceiling := b.engine.repeatCeiling
 	progress, _ := b.persist.loopAt(path, ceiling)
+	if progress.Done {
+		progress, _ = b.persist.loopAt(path, math.MaxInt)
+	}
 	b.record.restore(b.walk, progress.Record)
 	// Resume refuses a Next below 0 before the walk; the floor keeps any that
 	// reaches here from numbering a pass below 0.

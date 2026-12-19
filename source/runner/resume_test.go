@@ -1350,6 +1350,29 @@ func TestResumeRunsALoopFromItsFirstPassWhenStoredProgressIsZero(t *testing.T) {
 	}
 }
 
+func TestResumeListsEveryPassOfACompletedRepeatPastALoweredCeiling(t *testing.T) {
+	def := loadDefinition(t, loopsDefinition)
+	store := NewMemoryStore()
+	storeRunState(t, store, def, loopsState(map[Path]LoopState{
+		"again": {Next: 50, Done: true, Record: []StepRecord{{ID: "again", Status: hatua.StepSucceeded}}},
+	}))
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithRepeatCeiling(10))
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	passes := stepRun(t, result.Execution.Steps, "again").Iterations
+	if len(passes) != 50 {
+		t.Fatalf("completed repeat lists %d passes, want the 50 it ran", len(passes))
+	}
+	for i, pass := range passes {
+		if pass.Index != i || pass.Status != hatua.StepSucceeded || len(pass.Steps) != 0 {
+			t.Fatalf("pass %d = %+v, want index %d, succeeded, no steps", i, pass, i)
+		}
+	}
+}
+
 // outcomeDefinition ends the run with an outcome read from a variable, a Step
 // output and a value a Step inside a loop wrote, so a resumed run reaches the
 // same outcome only when it restores each.

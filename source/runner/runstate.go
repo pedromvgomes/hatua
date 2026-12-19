@@ -644,8 +644,10 @@ func (p *persister) forkAt(path Path) (ForkState, bool) {
 // that has progressed continues at its Next pass, and a `core.for_each`
 // iterates its Items rather than resolving its list. Its Record lists each of
 // the Next passes the loop completed, at most most of them, as succeeded,
-// holding none of its body's accounts, which the Run State does not keep. The
-// bound keeps a stored Next that is never reached from allocating a pass each.
+// holding none of its body's accounts, which the Run State does not keep. A
+// loop that is still running passes the most it can run, so a stored Next it
+// never reaches allocates no pass each; a Done loop passes math.MaxInt, as it
+// completed every pass it stored.
 func (p *persister) loopAt(path Path, most int) (LoopState, bool) {
 	if p == nil {
 		return LoopState{}, false
