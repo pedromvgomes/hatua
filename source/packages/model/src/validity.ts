@@ -294,7 +294,8 @@ function displayNames(manifests: ManifestIndex): Map<string, string> {
   const names = new Map<string, string>()
   for (const [use, manifest] of manifests) {
     const parsed = parseUse(use)
-    if (!parsed || parsed.root === 'block' || !manifest.name) continue
+    if (!parsed || parsed.root === 'block') continue
+    if (typeof manifest.name !== 'string' || manifest.name === '') continue
     const verb = displayVerb(use)
     if (parsed.version > (highest.get(verb) ?? -1)) {
       highest.set(verb, parsed.version)

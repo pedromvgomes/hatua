@@ -257,6 +257,17 @@ describe('unknown components', () => {
     ])
   })
 
+  it('ignores a manifest name that is not a string', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@2', name: { en: 'Send email' } as unknown as string }),
+    ])
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.email.send@1' }]),
+      declared,
+    )
+    expect(found[0]?.message).toBe('This version of component.email.send is not available.')
+  })
+
   it('says nothing when every verb is declared', () => {
     expect(
       unknownComponents(workflow([{ id: 's1', use: 'component.email.send@1' }]), CATALOGUE),
