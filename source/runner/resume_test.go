@@ -1991,10 +1991,12 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 		store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
 		got, _ := engine(store, started).Run(ctx, def, startInput())
 		cancel()
+		var restored map[Path]LoopState
 		if got.Status == StatusCancelled {
+			restored = store.lastLoops
 			got, _ = engine(store, started.Add(time.Hour)).Resume(context.Background(), "run_1")
 		}
-		if wanted := summarised(got.Execution, want.Execution); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
+		if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 			t.Errorf("record after a resume at commit %d =\n%#v\nwant the uninterrupted run's\n%#v", at, ended(got.Execution), ended(wanted))
 		}
 	}
@@ -2003,13 +2005,16 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 // boundaryStore is a MemoryStore whose Sessions write every Run State they
 // commit through encoding/json, as a Store serialising one does, and cancel
 // the run with stop once the commit numbered at, counted from 0, is stored.
+// lastLoops is the Loops of the last Run State committed, which a resume
+// restores its loops' passes from; it is read before the resume commits.
 type boundaryStore struct {
 	*MemoryStore
 	at   int
 	stop context.CancelFunc
 
-	mu      sync.Mutex
-	commits int
+	mu        sync.Mutex
+	commits   int
+	lastLoops map[Path]LoopState
 }
 
 func (s *boundaryStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
@@ -2040,6 +2045,7 @@ func (s *boundarySession) Commit(ctx context.Context, expected int64, state RunS
 	s.store.mu.Lock()
 	n := s.store.commits
 	s.store.commits++
+	s.store.lastLoops = decoded.Loops
 	s.store.mu.Unlock()
 	if n == s.store.at && s.store.stop != nil {
 		s.store.stop()
@@ -2094,17 +2100,24 @@ func (r *corpusRun) run(ctx context.Context, engine *Engine) (Result, error) {
 	return engine.Run(ctx, r.def, RunInput{RunID: "run_1", Trigger: r.c.Trigger, Payload: r.c.Payload, Run: r.c.Run, Now: startInput().Now})
 }
 
-// summarised is want with each loop pass that got lists as a summary —
-// succeeded, with no Steps — summarised alike: a loop resumed mid-way keeps
-// only the count of the passes it completed before the resume, not their
-// duration or their body's accounts. Every other pass is compared whole. want
-// is not modified.
-func summarised(got, want hatua.Execution) hatua.Execution {
-	want.Steps = summarisedSteps(got.Steps, want.Steps)
+// summarised is want with the passes of each loop that the resumed run
+// restored summarised alike: a loop resumed mid-way keeps only the count of the
+// passes it completed before the resume, not their duration or their body's
+// accounts. loops is the Run State's Loops at the commit the run resumed from,
+// whose Next for a loop is how many of its passes were restored; a loop with no
+// entry restored none. The restored passes in got must be exactly the first
+// Next, each succeeded with no Steps, and every later pass is compared whole.
+// want is not modified.
+func summarised(t *testing.T, got, want hatua.Execution, loops map[Path]LoopState) hatua.Execution {
+	t.Helper()
+	want.Steps = summarisedSteps(t, got.Steps, want.Steps, loops, "")
 	return want
 }
 
-func summarisedSteps(got, want []hatua.StepRun) []hatua.StepRun {
+// summarisedSteps is summarised for the Steps of the frame at prefix, the
+// empty Path for the root Board's and a pass's Path inside a loop.
+func summarisedSteps(t *testing.T, got, want []hatua.StepRun, loops map[Path]LoopState, prefix Path) []hatua.StepRun {
+	t.Helper()
 	if len(got) != len(want) {
 		return want
 	}
@@ -2113,17 +2126,40 @@ func summarisedSteps(got, want []hatua.StepRun) []hatua.StepRun {
 		if got[i].ID != out[i].ID || len(got[i].Iterations) != len(out[i].Iterations) {
 			continue
 		}
+		path, loop, _ := loopAt(loops, prefix, out[i].ID)
 		passes := slices.Clone(out[i].Iterations)
 		for j, pass := range got[i].Iterations {
-			if pass.Status == hatua.StepSucceeded && len(pass.Steps) == 0 && pass.DurationMS == 0 {
-				passes[j].Steps, passes[j].DurationMS = pass.Steps, 0
+			if j < loop.Next {
+				if pass.Status != hatua.StepSucceeded || len(pass.Steps) != 0 {
+					t.Errorf("pass %d of %s, restored by the resume, = %s with %d Steps, want succeeded with none", j, out[i].ID, pass.Status, len(pass.Steps))
+				}
+				passes[j].Steps, passes[j].DurationMS = pass.Steps, pass.DurationMS
 				continue
 			}
-			passes[j].Steps = summarisedSteps(pass.Steps, passes[j].Steps)
+			passes[j].Steps = summarisedSteps(t, pass.Steps, passes[j].Steps, loops, path.pass(j))
 		}
 		out[i].Iterations = passes
 	}
 	return out
+}
+
+// loopAt is the loop recorded for the Step id in the frame at prefix: the one
+// whose Path is a descendant of prefix, through containers but no further loop
+// pass, ending in id.
+func loopAt(loops map[Path]LoopState, prefix Path, id string) (Path, LoopState, bool) {
+	for path, loop := range loops {
+		rest := string(path)
+		if prefix != "" {
+			var found bool
+			if rest, found = strings.CutPrefix(rest, string(prefix)+"."); !found {
+				continue
+			}
+		}
+		if !strings.Contains(rest, "#") && (rest == id || strings.HasSuffix(rest, "."+id)) {
+			return path, loop, true
+		}
+	}
+	return "", LoopState{}, false
 }
 
 // ended is x without when it finished and how long it took, which a resumed
@@ -2156,7 +2192,9 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 					defer cancel()
 					store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
 					got, _ := r.run(ctx, r.engine(t, store, started))
+					var restored map[Path]LoopState
 					if got.Status == StatusCancelled {
+						restored = store.lastLoops
 						got, _ = r.engine(t, store, resumed).Resume(context.Background(), "run_1")
 					}
 					// A `core.try` resumed mid-retry starts a fresh budget of
@@ -2165,7 +2203,7 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 					if !reflect.DeepEqual(r.script.next, reference.script.next) || len(r.script.problems()) > 0 {
 						t.Skipf("the resumed run called its Handlers %v times, the uninterrupted run %v", r.script.next, reference.script.next)
 					}
-					if wanted := summarised(got.Execution, want.Execution); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
+					if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 						t.Errorf("record after a resume at commit %d =\n%#v\n%#v\nwant the uninterrupted run's\n%#v\n%#v", at, ended(got.Execution), got.Execution.Trigger, ended(wanted), want.Execution.Trigger)
 					}
 				})
