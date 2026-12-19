@@ -704,26 +704,31 @@ func (e *Engine) observed() bool {
 //
 // The run is told to the Engine's Observers from here, the one place a Result
 // exists: RunStarted first, and the run then executes under the context it
-// returned, which the Session's keepalive, every commit and the Session's
-// close derive from. RunFinished follows once the Session is released and the
-// record has ended. A Handler's panic, which walk lets through, still releases
-// the Session and is told as a failed run.
+// returned, which every commit and the Session's close derive from. The
+// Session's keepalive starts before RunStarted, on the context walk is given,
+// so the Session is renewed while Observers run and an Observer slow to return
+// from RunStarted cannot let it lapse under a run that still holds it.
+// RunFinished follows once the Session is released and the record has ended. A
+// Handler's panic, which walk lets through, still releases the Session and is
+// told as a failed run.
 func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool) (Result, error) {
 	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
 	if e.observed() {
 		info.StartedAt = e.clock()
 	}
-	ctx = e.runStarted(ctx, info)
-	e.logRunStarted(ctx, resumed)
-	began := time.Now()
+	// release only stops the keepalive until RunStarted has returned, and from
+	// then on also closes the Session on RunStarted's context. The cleanup
+	// below is deferred before RunStarted is called, so nothing between the
+	// keepalive starting and the run's end can leave it renewing.
 	release := func() {}
 	if persist.session != nil {
-		release = releaseSession(ctx, persist.session, e.sessionTTL, keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
+		release = sync.OnceFunc(keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
 	}
 	// end is what RunFinished is told; ended reports the run reached its end
 	// rather than a panic unwinding it.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
+	var began time.Time
 	defer func() {
 		release()
 		if !ended {
@@ -738,6 +743,12 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		}
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
+	ctx = e.runStarted(ctx, info)
+	e.logRunStarted(ctx, resumed)
+	began = time.Now()
+	if persist.session != nil {
+		release = releaseSession(ctx, persist.session, e.sessionTTL, release)
+	}
 
 	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
@@ -810,7 +821,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 // openSession starts the Execution Session of p's run on the Engine's Store
 // and creates the run's Run State at Version 0. A Session started for a Run
 // State it could not create is closed again. The keepalive renewing the
-// Session is started by walk.
+// Session is started by walk, before the run's Observers are told RunStarted.
 func (e *Engine) openSession(ctx context.Context, p *persister) error {
 	session, err := e.store.StartSession(ctx, p.runID, e.sessionTTL)
 	if err != nil {
@@ -865,10 +876,11 @@ func detached(ctx context.Context, ttl time.Duration) (context.Context, context.
 // returns once the keepalive's goroutine has exited, so no Renew is in flight
 // or still to come.
 //
-// ctx's cancellation does not reach the keepalive: a cancelled run still
-// holds its Session until its walk has finished and its final commit is made.
-// Without that, a Handler that ignores its context outlives the Session, and
-// another worker can take the run and run the same Step again beside it.
+// Each Renew carries ctx's values but not its cancellation or deadline: a
+// cancelled run still holds its Session until its walk has finished and its
+// final commit is made. Without that, a Handler that ignores its context
+// outlives the Session, and another worker can take the run and run the same
+// Step again beside it.
 func keepAlive(ctx context.Context, clock resourceClock, session Session, ttl time.Duration, lost func(error)) (stop func()) {
 	interval := ttl / 3
 	if interval <= 0 {

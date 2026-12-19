@@ -559,11 +559,10 @@ func TestARunRefusedBeforeItsWalkTellsObserversNothing(t *testing.T) {
 type runValueKey struct{}
 
 // valueStore is a MemoryStore whose Sessions note, for each Commit after the
-// one creating the Run State, each Renew and each Close, whether its context
-// carries runValueKey.
+// one creating the Run State and each Close, whether its context carries
+// runValueKey.
 type valueStore struct {
 	*MemoryStore
-	renewed chan struct{}
 	mu      sync.Mutex
 	missing []string
 	seen    []string
@@ -598,13 +597,6 @@ func (s *valueSession) Commit(ctx context.Context, expected int64, state RunStat
 	return s.Session.Commit(ctx, expected, state, entries)
 }
 
-func (s *valueSession) Renew(ctx context.Context) error {
-	s.store.note(ctx, "Renew")
-	err := s.Session.Renew(ctx)
-	s.store.renewed <- struct{}{}
-	return err
-}
-
 func (s *valueSession) Close(ctx context.Context) error {
 	s.store.note(ctx, "Close")
 	return s.Session.Close(ctx)
@@ -612,29 +604,18 @@ func (s *valueSession) Close(ctx context.Context) error {
 
 func TestTheStoresContextsDeriveFromTheContextRunStartedReturned(t *testing.T) {
 	inner, _ := newTestStore()
-	store := &valueStore{MemoryStore: inner, renewed: make(chan struct{}, 1)}
-	handlers := standardHandlers(&recorder{})
-	lookup := handlers["component.crm.lookup@1"]
-	var clock *tickerClock
-	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
-		clock.ticker(t).tick()
-		if err := await(asClosed(store.renewed), "the keepalive's Renew"); err != nil {
-			return nil, err
-		}
-		return lookup(ctx, f)
-	}
+	store := &valueStore{MemoryStore: inner}
 	log := &eventLog{runCtx: func(ctx context.Context) context.Context {
 		return context.WithValue(ctx, runValueKey{}, "run")
 	}}
-	engine, c := observedEngine(t, handlers, store, log)
-	clock = c
+	engine, _ := observedEngine(t, standardHandlers(&recorder{}), store, log)
 
 	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	store.mu.Lock()
 	defer store.mu.Unlock()
-	for _, method := range []string{"Commit", "Renew", "Close"} {
+	for _, method := range []string{"Commit", "Close"} {
 		if !slices.Contains(store.seen, method) {
 			t.Errorf("the run made no %s", method)
 		}
@@ -644,14 +625,43 @@ func TestTheStoresContextsDeriveFromTheContextRunStartedReturned(t *testing.T) {
 	}
 }
 
-// asClosed is a channel closed once ch receives.
-func asClosed(ch <-chan struct{}) <-chan struct{} {
-	done := make(chan struct{})
-	go func() {
-		<-ch
-		close(done)
-	}()
-	return done
+func TestTheSessionIsRenewedWhileRunStartedBlocks(t *testing.T) {
+	inner, storeClock := newSpyStore()
+	store := &renewCountingStore{Store: inner}
+	const ticks = 4
+	var clock *tickerClock
+	// RunStarted blocks for a whole ttl. Without a keepalive renewing the
+	// Session while it blocks, the Session lapses before the run's first
+	// commit, and the run fails as a lost Session.
+	log := &eventLog{runCtx: func(ctx context.Context) context.Context {
+		clock.mu.Lock()
+		made := len(clock.tickers)
+		clock.mu.Unlock()
+		if made != 1 {
+			t.Errorf("clock made %d tickers before RunStarted returned, want the keepalive's", made)
+			return ctx
+		}
+		ticker := clock.tickers[0]
+		for i := range ticks {
+			storeClock.Advance(testTTL / ticks)
+			select {
+			case ticker.ticks <- time.Time{}:
+			case <-time.After(5 * time.Second):
+				t.Errorf("tick %d: no keepalive received it while RunStarted blocked", i+1)
+				return ctx
+			}
+		}
+		return ctx
+	}}
+	engine, c := observedEngine(t, standardHandlers(&recorder{}), store, log)
+	clock = c
+
+	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Run: %v, want the Session held throughout RunStarted", err)
+	}
+	if got := store.renews.Load(); got != ticks {
+		t.Errorf("Renew calls = %d, want %d: one per tick while RunStarted blocked", got, ticks)
+	}
 }
 
 func TestObserversAreToldOfACheckpointAHandlerSaves(t *testing.T) {
