@@ -33,13 +33,17 @@ func decode(data []byte, into any, what string) error {
 
 // LoadDefinition parses and validates a Workflow Definition.
 func LoadDefinition(data []byte) (*Definition, error) {
-	var doc Definition
-	if err := decode(data, &doc, "Workflow Definition"); err != nil {
-		return nil, err
-	}
 	var raw yaml.Node
 	if err := yaml.Unmarshal(data, &raw); err != nil {
 		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
+	}
+	if !withinNodeBudget(&raw) {
+		return nil, fmt.Errorf("not a valid Workflow Definition: the document expands "+
+			"to more than %d nodes through its aliases", maxDefinitionNodes)
+	}
+	var doc Definition
+	if err := decode(data, &doc, "Workflow Definition"); err != nil {
+		return nil, err
 	}
 	if err := rejectIntegerSpellings(&raw); err != nil {
 		return nil, fmt.Errorf("not a valid Workflow Definition: %w", err)
@@ -51,6 +55,37 @@ func LoadDefinition(data []byte) (*Definition, error) {
 		return nil, err
 	}
 	return &doc, nil
+}
+
+// maxDefinitionNodes bounds how many nodes a Workflow Definition may expand to
+// with every alias followed: yaml.v3's own ceiling on alias expansion.
+const maxDefinitionNodes = 4_000_000
+
+// withinNodeBudget reports whether node expands to at most maxDefinitionNodes
+// nodes, counting an anchor once per alias that reaches it. yaml.v3 limits alias
+// expansion per decoder, and each Step's `with` is decoded by a decoder of its
+// own (With.UnmarshalYAML), so without this an anchor aliased from thousands of
+// Steps' `with` expands far past what one decoder allows and exhausts memory.
+// The walk uses an explicit stack and stops once the budget is spent, so an
+// alias cycle or a deep nesting ends it rather than the stack.
+func withinNodeBudget(node *yaml.Node) bool {
+	budget := maxDefinitionNodes
+	stack := []*yaml.Node{node}
+	for len(stack) > 0 {
+		n := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if budget--; budget < 0 {
+			return false
+		}
+		if n.Kind == yaml.AliasNode {
+			if n.Alias != nil {
+				stack = append(stack, n.Alias)
+			}
+			continue
+		}
+		stack = append(stack, n.Content...)
+	}
+	return true
 }
 
 // rejectStepKeys refuses a Step whose `policy` is an explicit null, or whose
@@ -156,8 +191,8 @@ var yaml11Integer = regexp.MustCompile(`^[-+]?0[0-9]`)
 // scalar resolves to a string in both and is not checked; nor is a mapping key,
 // which decodes to its text. An alias in a value position is followed, because it
 // decodes to its anchor's value: without that, `version: *v` escapes when the
-// anchor `&v 010` sits on a key. The typed decode has already run by now and
-// refuses an alias expansion too large to walk.
+// anchor `&v 010` sits on a key. withinNodeBudget has already refused an alias
+// expansion too large to walk.
 //
 // The error names the position and not the value, which may be a secret in `with`.
 func rejectIntegerSpellings(node *yaml.Node) error {
