@@ -485,7 +485,8 @@ describe('triggers', () => {
   })
 
   it('labels a Trigger type by its display verb when the Host declares a non-string name', async () => {
-    mount(host(), [
+    const source = host()
+    mount(source, [
       {
         kind: 'trigger',
         use: 'component.mail.received@1',
@@ -499,6 +500,14 @@ describe('triggers', () => {
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'component.mail.received',
     ])
+
+    fireEvent.change(picker, { target: { value: 'component.mail.received@1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add trigger' }))
+
+    await waitFor(() => expect(source.writes).toHaveLength(1), AUTOSAVED)
+    expect(source.writes[0]).toContain('use: component.mail.received@1')
+    expect(source.writes[0]).not.toContain('Received')
+    expect(source.writes[0]).not.toContain('en:')
   })
 
   it('removes one, and every Reference to it goes stale rather than being repaired', async () => {
