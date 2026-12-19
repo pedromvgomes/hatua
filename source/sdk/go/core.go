@@ -9,11 +9,14 @@ package hatua
 // as succeeded, FailVerb as failed with an error a core.try catches, and
 // StopVerb as failed with an error nothing catches. ManualVerb and ScheduleVerb
 // are Trigger verbs: a run started by hand, and a run started on a cron
-// schedule.
+// schedule. WaitVerb parks the run until a time passes and SignalVerb until a
+// named signal arrives.
 const (
 	EndVerb      = "core.end"
 	FailVerb     = "core.fail"
 	StopVerb     = "core.stop"
+	WaitVerb     = "core.wait"
+	SignalVerb   = "core.signal"
 	ManualVerb   = "core.manual"
 	ScheduleVerb = "core.schedule"
 )

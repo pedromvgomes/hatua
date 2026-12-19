@@ -150,6 +150,42 @@ components:
         hint: Values the failure carries, under the names you give them.
     outputs: []
   - kind: component
+    use: core.wait
+    name: Wait
+    group: Built-in
+    icon: /icons/clock.svg
+    blurb: Pause the workflow for a while, or until a set time.
+    fields:
+      - k: for
+        label: Wait for
+        kind: number
+        hint: How many milliseconds to pause. Fill in this or "Wait until", not both.
+      - k: until
+        label: Wait until
+        kind: text
+        hint: The date and time to resume at. Fill in this or "Wait for", not both.
+    outputs: []
+  - kind: component
+    use: core.signal
+    name: Wait for a signal
+    group: Built-in
+    icon: /icons/signal.svg
+    blurb: Pause the workflow until something outside sends it a signal.
+    fields:
+      - k: name
+        label: Signal name
+        kind: text
+        req: true
+        hint: The name the signal arrives under.
+      - k: timeout
+        label: Give up after
+        kind: number
+        hint: How many milliseconds to wait before the step fails. Wait without limit, if left empty.
+    outputs:
+      - k: payload
+        label: Signal data
+        t: object
+  - kind: component
     use: core.for_each
     name: For each
     group: Built-in

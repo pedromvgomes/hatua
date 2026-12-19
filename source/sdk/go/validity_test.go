@@ -459,3 +459,37 @@ func TestAnEndReachedThroughBlockCallsIsReportedOnTheCall(t *testing.T) {
 		t.Fatalf("expected the calls direct and chained, got %v", ids)
 	}
 }
+
+// A core.wait or core.signal in a concurrent branch is reported on the step,
+// and one in a block the branch calls on the call, through further calls. A
+// sequential fork, a loop body and a try handler accept them.
+func TestAWaitInAConcurrentBranchIsReportedOnTheStepOrTheCall(t *testing.T) {
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Blocks: []Block{
+			{ID: "pauses", Steps: []Step{{ID: "sleep", Use: WaitVerb}}},
+			{ID: "outer", Steps: []Step{{ID: "inner", Use: "block.pauses"}}},
+		},
+		Steps: []Step{
+			{ID: "together", Use: ForkVerb, Branches: []Branch{
+				{Label: "A", Steps: []Step{{ID: "signal", Use: SignalVerb}}},
+				{Label: "B", Steps: []Step{{ID: "chained", Use: "block.outer"}}},
+			}},
+			{ID: "in_turn", Use: ForkVerb, Concurrent: new(bool), Branches: []Branch{
+				{Label: "C", Steps: []Step{{ID: "sequential", Use: WaitVerb}}},
+			}},
+			{ID: "again", Use: RepeatVerb, Steps: []Step{{ID: "looped", Use: SignalVerb}}},
+			{ID: "guard", Use: TryVerb, Handler: []Step{{ID: "handled", Use: WaitVerb}}},
+		},
+	}
+	var ids []string
+	for _, d := range ReturnsInConcurrentBranches(doc) {
+		if d.Code != CodeWaitInConcurrentBranch {
+			t.Fatalf("unexpected diagnostic %+v", d)
+		}
+		ids = append(ids, d.StepID)
+	}
+	if len(ids) != 2 || ids[0] != "signal" || ids[1] != "chained" {
+		t.Fatalf("expected signal and chained, got %v", ids)
+	}
+}

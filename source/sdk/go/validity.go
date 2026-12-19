@@ -416,6 +416,13 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 			out = append(out, raise(CodeConcurrentOnNonFork, subject, nil))
 		}
 
+		// Exactly one of `for` and `until` says when the run resumes, and no
+		// manifest can state "one of". Both are manifest fields, so an empty
+		// string and an absent key read the same.
+		if step.Use == WaitVerb && unfilled(step.With["for"]) == unfilled(step.With["until"]) {
+			out = append(out, raise(CodeWaitDurationAmbiguous, subject, nil))
+		}
+
 		// One code for both loop verbs: the mistake is the same and so is the
 		// fix, and the message names neither.
 		if (step.Use == ForEachVerb || step.Use == RepeatVerb) && len(step.Steps) == 0 {
@@ -485,51 +492,57 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 	return out
 }
 
-// ReturnsInConcurrentBranches reports a core.return or core.end anywhere in a
-// branch of a concurrent fork, nested forks included. Both carry a value out,
-// and which branch's would win depends on timing. core.fail and core.stop stay
-// legal: the first failure cancels the siblings and fails the fork.
+// ReturnsInConcurrentBranches reports, anywhere in a branch of a concurrent
+// fork, nested forks included, a core.return or core.end
+// (CodeReturnInConcurrentBranch) and a core.wait or core.signal
+// (CodeWaitInConcurrentBranch). The first two carry a value out, and which
+// branch's would win depends on timing; a parked branch would need a resume
+// state of its own beside the others. core.fail and core.stop stay legal: the
+// first failure cancels the siblings and fails the fork.
 //
 // A core.return in a block a branch calls returns from that block, not from
-// the fork's Board, so it is not reported. A core.end in that block, or in any
-// block it calls in turn, ends the whole run, so it races exactly as one
-// written in the branch does: it is reported once, on the call, because the
-// same block may be called legally from outside a concurrent branch
-// (ADR-0039).
+// the fork's Board, so it is not reported. A core.end or a wait in that block,
+// or in any block it calls in turn, ends or parks the whole run, so it races
+// exactly as one written in the branch does: it is reported once, on the call,
+// because the same block may be called legally from outside a concurrent
+// branch (ADR-0039, ADR-0042).
 func ReturnsInConcurrentBranches(doc Definition) []Diagnostic {
 	out := []Diagnostic{}
-	// blockEnds says whether a core.end is reachable from a block, through
-	// every region and every block it calls. seen holds the blocks this search
-	// has entered, so a cycle terminates; an unknown id is CodeBlockUnknown's
-	// to report.
-	var blockEnds func(id string, seen map[string]bool) bool
-	blockEnds = func(id string, seen map[string]bool) bool {
+	// blockReaches says whether a step matching is reachable from a block,
+	// through every region and every block it calls. seen holds the blocks this
+	// search has entered, so a cycle terminates; an unknown id is
+	// CodeBlockUnknown's to report.
+	var blockReaches func(id string, matching func(string) bool, seen map[string]bool) bool
+	blockReaches = func(id string, matching func(string) bool, seen map[string]bool) bool {
 		block := BlockOf(doc, id)
 		if block == nil || seen[id] {
 			return false
 		}
 		seen[id] = true
-		ends := false
+		reached := false
 		WalkSteps(block.Steps, func(step Step) {
-			if ends {
+			if reached {
 				return
 			}
 			called, isCall := BlockIDOf(step.Use)
-			ends = step.Use == EndVerb || (isCall && blockEnds(called, seen))
+			reached = matching(step.Use) || (isCall && blockReaches(called, matching, seen))
 		})
-		return ends
+		return reached
 	}
+	ends := func(use string) bool { return use == EndVerb }
+	waits := func(use string) bool { return use == WaitVerb || use == SignalVerb }
 	var walk func(board BoardID, steps []Step, concurrent bool)
 	walk = func(board BoardID, steps []Step, concurrent bool) {
 		for _, step := range steps {
 			called, isCall := BlockIDOf(step.Use)
-			if concurrent && (step.Use == ReturnVerb || step.Use == EndVerb ||
-				(isCall && blockEnds(called, map[string]bool{}))) {
-				out = append(out, raise(
-					CodeReturnInConcurrentBranch,
-					Diagnostic{StepID: step.ID, BlockID: board},
-					nil,
-				))
+			subject := Diagnostic{StepID: step.ID, BlockID: board}
+			if concurrent && (step.Use == ReturnVerb || ends(step.Use) ||
+				(isCall && blockReaches(called, ends, map[string]bool{}))) {
+				out = append(out, raise(CodeReturnInConcurrentBranch, subject, nil))
+			}
+			if concurrent && (waits(step.Use) ||
+				(isCall && blockReaches(called, waits, map[string]bool{}))) {
+				out = append(out, raise(CodeWaitInConcurrentBranch, subject, nil))
 			}
 			// Once inside a concurrent branch, everything below is: a nested
 			// `concurrent: false` fork still runs beside its enclosing siblings.

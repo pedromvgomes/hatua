@@ -222,3 +222,67 @@ scenarios:
                 entries:
                   - { key: subject, value: "{{ steps.loop.entry }}", type: text }
     expect: []
+
+  # ---- waiting ----------------------------------------------------------------
+
+  - name: a wait with a duration and a wait until a time are each whole
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 60000 } }
+        - { id: until, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+    expect: []
+
+  - name: a wait with both a duration and a time is ambiguous
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: pause, use: core.wait, with: { for: 60000, until: "2030-01-31T09:00:00Z" } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+
+  - name: a wait with neither a duration nor a time, or only blank ones, is ambiguous
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: bare, use: core.wait }
+        - { id: blank, use: core.wait, with: { until: "  " } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: bare }
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: blank }
+
+  - name: a signal with a name, with and without a timeout, is whole
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: 3600000 } }
+        - id: shape
+          use: core.map
+          with:
+            entries:
+              - { key: data, value: "{{ steps.approval.payload }}", type: object }
+    expect: []
+
+  - name: a signal with no name is missing a required field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { timeout: 1000 } }
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, stepId: approval, fieldKey: name }
