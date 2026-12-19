@@ -138,6 +138,34 @@ const EXECUTION = {
   ],
 } as unknown as WorkflowExecution
 
+/** A run parked at a `core.signal` Step: the Steps before it ran, the one holding it is waiting. */
+const WAITING_EXECUTION = {
+  run_id: 'run_8a0',
+  status: 'waiting',
+  workflow: { id: 'wf_morning', version: 4 },
+  trigger: { id: 't1', payload: { triggered_at: '2026-08-18T06:30:00Z', folder: 'INBOX' } },
+  started_at: '2026-08-18T06:30:00.000Z',
+  steps: [
+    {
+      id: 's1',
+      status: 'succeeded',
+      duration_ms: 120,
+      resolved_input: { folder: 'INBOX', since: '2026-08-17T06:30:00Z' },
+      output: { count: 24 },
+    },
+    { id: 's4', status: 'waiting' },
+  ],
+  log: [
+    { at: '2026-08-18T06:30:00.000Z', message: 'Run started' },
+    {
+      at: '2026-08-18T06:30:00.200Z',
+      step: 's1',
+      channel: 'email',
+      message: 'Fetched 24 messages',
+    },
+  ],
+} as unknown as WorkflowExecution
+
 const token = 'tok_story' as EditToken
 const lease: Lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }
 
@@ -166,14 +194,16 @@ const catalogue = (manifests: ManifestEntry[]): ManifestSource => ({
   loadManifests: async () => manifests,
 })
 
-const runs = (options: { hang?: boolean; fail?: Error } = {}): ExecutionSource => ({
+const runs = (
+  options: { hang?: boolean; fail?: Error; execution?: WorkflowExecution } = {},
+): ExecutionSource => ({
   listExecutions(): Promise<Cursor<ExecutionSummary>> {
     return Promise.resolve({ items: [] })
   },
   loadExecution() {
     if (options.hang) return new Promise<WorkflowExecution>(() => {})
     if (options.fail) return Promise.reject(options.fail)
-    return Promise.resolve(EXECUTION)
+    return Promise.resolve(options.execution ?? EXECUTION)
   },
 })
 
@@ -271,6 +301,18 @@ export const SeveralSelected: Story = {
   render: (args) => (
     <>
       <Opened />
+      <RunStep {...args} />
+    </>
+  ),
+}
+
+/** A run parked at a Step that waits: the run and the Step both read Waiting. */
+export const ParkedRun: Story = {
+  args: { selected: { board: null, steps: ['s4'] } },
+  parameters: wired(runs({ execution: WAITING_EXECUTION })),
+  render: (args) => (
+    <>
+      <Opened runId="run_8a0" />
       <RunStep {...args} />
     </>
   ),

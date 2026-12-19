@@ -1091,6 +1091,12 @@ head the card already has. The mark says the status in ink as well as in colour,
 the one thing a reader may not have. A Step the run never reached — inside a **Branch** that was not
 taken, or after the failure that ended it — is left unmarked, which is what says so.
 
+**A run and a Step can be `waiting`.** A run parked at a Step that holds it until something outside
+the run happens (ADR-0042) is `waiting`, and so is the Step holding it. It reads "Waiting" in the run
+list and in the pane, in the accent colour rather than the warning or error colours: it is neither a
+fault nor yet a fact. On a card it is "Waiting" and an unstarted Step is "Queued", so the two never
+share a word. When a loop's passes disagree, `waiting` outranks `running` and is outranked by `failed`.
+
 **A Step under a loop shows the worst of its passes, and a count.** `iterations` exists because a
 flat `stepId → status` list cannot say *succeeded 23 times and failed once*, and a card that is one
 shape cannot say it either. `succeeded` outranks `skipped` in that ordering, deliberately: a Step

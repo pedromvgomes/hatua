@@ -54,13 +54,24 @@ describe('what a status is called', () => {
       'running',
       'skipped',
       'succeeded',
+      'waiting',
     ])
   })
 
-  it('offers a whole run only the three it can be in', () => {
+  it('offers a whole run only the four it can be in', () => {
     // A run is never `pending` or `skipped`: the Host reports it once it exists,
     // and it exists because it started.
-    expect(Object.keys(RUN_STATUS_LABEL).sort()).toEqual(['failed', 'running', 'succeeded'])
+    expect(Object.keys(RUN_STATUS_LABEL).sort()).toEqual([
+      'failed',
+      'running',
+      'succeeded',
+      'waiting',
+    ])
+  })
+
+  it('calls a parked Step and a parked run Waiting', () => {
+    expect(STATUS_LABEL.waiting).toBe('Waiting')
+    expect(RUN_STATUS_LABEL.waiting).toBe('Waiting')
   })
 
   it('says a Step that has not started in words, not as an absence', () => {

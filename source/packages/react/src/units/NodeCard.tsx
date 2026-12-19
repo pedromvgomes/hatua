@@ -373,12 +373,13 @@ const CALLS_BROKEN_BLOCK = 'The block this opens has problems inside it.'
  * A status, short enough for a 236px card.
  *
  * Shorter than the pane's wording deliberately: the card is a map and the pane
- * is the reading, so "Not started" becomes "Waiting" here and the full sentence
+ * is the reading, so "Not started" becomes "Queued" here and the full sentence
  * is one selection away.
  */
 const RUN_LABEL: Record<RunStatus, string> = {
-  pending: 'Waiting',
+  pending: 'Queued',
   running: 'Running',
+  waiting: 'Waiting',
   succeeded: 'Ran',
   failed: 'Failed',
   skipped: 'Skipped',

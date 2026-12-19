@@ -221,6 +221,22 @@ describe('the list of runs', () => {
     expect(rows[1]).toContain('Succeeded')
   })
 
+  it('labels a parked run Waiting, with a dot of its own', async () => {
+    mount(<RunList />, {
+      executions: runs({
+        pages: [
+          {
+            items: [{ runId: 'run_9d3', status: 'waiting', startedAt: '2026-08-18T08:00:00.000Z' }],
+          },
+        ],
+      }),
+    })
+    const row = await screen.findByRole('button')
+    expect(row.textContent).toContain('Waiting')
+    const dot = row.querySelector('[aria-hidden]')
+    expect(dot?.className).toMatch(/waiting/)
+  })
+
   it('reports a row that was pressed and opens nothing itself', async () => {
     const opened: string[] = []
     mount(<RunList onOpen={(id) => opened.push(id)} />)
@@ -397,6 +413,22 @@ describe('a Step that ran exactly once', () => {
     )
     await openNewest()
   }
+
+  it('labels a Step parked at a wait Waiting', async () => {
+    await openOnly(
+      {
+        ...EXECUTION,
+        status: 'waiting',
+        steps: [{ id: 's1', status: 'waiting' }],
+      } as unknown as WorkflowExecution,
+      ['s1'],
+    )
+
+    const pane = within(screen.getByRole('region', { name: 'Run' }))
+    const label = await pane.findAllByText('Waiting')
+    expect(label.length).toBeGreaterThan(0)
+    expect(label[0]?.className).toMatch(/waiting/)
+  })
 
   it('says what went wrong and the code that came with it', async () => {
     await openOnly(ONCE, ['s5'])

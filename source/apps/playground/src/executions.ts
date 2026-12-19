@@ -20,13 +20,14 @@ import { parse } from 'yaml'
  * ## What each run is for
  *
  * The list is small and each row is a different thing to look at: one that
- * failed part-way, one still running, and two that succeeded. A history where
+ * failed part-way, one still running, one parked at a Step that waits for a signal, and
+ * two that succeeded. A history where
  * every run looks the same shows none of what the view is for — which is the
  * same argument the workflow and catalogue switchers on `/host.html` make.
  */
 
 /** How a run went, which decides what its records say. */
-type Shape = 'succeeded' | 'failed' | 'running'
+type Shape = 'succeeded' | 'failed' | 'running' | 'waiting'
 
 interface Plan {
   runId: string
@@ -47,6 +48,7 @@ const PER_PAGE = 3
 const PLANS: Plan[] = [
   { runId: 'run_8f215', shape: 'failed', agoMinutes: 12, durationMs: 1470 },
   { runId: 'run_7c9d0', shape: 'running', agoMinutes: 3 },
+  { runId: 'run_7e2a9', shape: 'waiting', agoMinutes: 30 },
   { runId: 'run_6b4e1', shape: 'succeeded', agoMinutes: 74, durationMs: 920 },
   { runId: 'run_5a1c7', shape: 'succeeded', agoMinutes: 1_450, durationMs: 74_000 },
   { runId: 'run_4d8b3', shape: 'succeeded', agoMinutes: 2_890, durationMs: 1_130 },
@@ -97,13 +99,13 @@ function recordFor(
     ? 'skipped'
     : failed
       ? 'failed'
-      : shape === 'running'
-        ? 'running'
+      : shape === 'running' || shape === 'waiting'
+        ? shape
         : 'succeeded'
 
   const record: Record<string, unknown> = { id: step.id, status }
 
-  if (status !== 'skipped' && status !== 'running') {
+  if (status !== 'skipped' && status !== 'running' && status !== 'waiting') {
     record.duration_ms = jitter(step.id, 40, 2400)
   }
 
@@ -156,7 +158,11 @@ function recordFor(
       const passFailed = shape === 'failed' && lastPass
       return {
         index,
-        status: passFailed ? 'failed' : shape === 'running' && lastPass ? 'running' : 'succeeded',
+        status: passFailed
+          ? 'failed'
+          : (shape === 'running' || shape === 'waiting') && lastPass
+            ? shape
+            : 'succeeded',
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
         steps: (step.steps ?? []).map((child) =>
           recordFor(child, passFailed ? 'failed' : shape, passFailed ? child.id : null, true),
@@ -185,14 +191,18 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
   /*
    * A run still going has reached part-way and no further, which is what makes
    * `pending` a status worth having: the Steps after the one in flight have not
-   * been skipped, they have not happened yet.
+   * been skipped, they have not happened yet. A parked run is the same shape
+   * with one Step waiting where a running one has every reached Step running.
    */
-  const reachedUpTo =
-    plan.shape === 'running' ? Math.max(1, Math.floor(steps.length / 2)) : steps.length
+  const inFlight = plan.shape === 'running' || plan.shape === 'waiting'
+  const reachedUpTo = inFlight ? Math.max(1, Math.floor(steps.length / 2)) : steps.length
 
   const records = steps.map((step, index) => {
-    if (plan.shape === 'running' && index > reachedUpTo) {
+    if (inFlight && index > reachedUpTo) {
       return { id: step.id, status: 'pending' } as WorkflowExecution['steps'][number]
+    }
+    if (plan.shape === 'waiting' && index < reachedUpTo) {
+      return recordFor(step, 'succeeded', null, true)
     }
     const reached = failingId === null || index <= steps.findIndex((one) => one.id === failingId)
     return recordFor(step, plan.shape, failingId, reached)
@@ -224,7 +234,7 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
               ? 'The mailbox refused the message.'
               : `Step ${record.id} ${record.status}`,
         })),
-      ...(plan.shape === 'running' ? [] : [{ at: started, message: `Run ${plan.shape}` }]),
+      ...(inFlight ? [] : [{ at: started, message: `Run ${plan.shape}` }]),
     ],
   } as WorkflowExecution
 }

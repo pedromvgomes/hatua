@@ -77,6 +77,11 @@
     background: var(--hatua-status-warn);
   }
 
+  /* A run parked until something outside it happens: neither a fact yet nor a fault. */
+  .waiting {
+    background: var(--hatua-accent);
+  }
+
   .when {
     font-size: 0.8125rem;
     color: var(--hatua-text-primary);

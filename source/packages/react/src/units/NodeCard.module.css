@@ -237,4 +237,8 @@
   .running {
     color: var(--hatua-status-warn);
   }
+
+  .waiting {
+    color: var(--hatua-text-accent);
+  }
 }
