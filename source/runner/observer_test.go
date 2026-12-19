@@ -478,8 +478,13 @@ steps:
     use: core.end@1
 `)
 
-	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
+	result, _ := engine.Run(ctx, def, startInput())
+	if result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	done := stepRun(t, result.Execution.Steps, "done")
+	if done.Status != hatua.StepFailed || done.Error == nil || done.Error.Code != ErrorCodeCancelled {
+		t.Errorf("record of done = %s, %+v, want failed with code %s", done.Status, done.Error, ErrorCodeCancelled)
 	}
 	result, err := engine.Resume(context.Background(), def, "run_1")
 	if err != nil || result.Status != StatusSucceeded {
