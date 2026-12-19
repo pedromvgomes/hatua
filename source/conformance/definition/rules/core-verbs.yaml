@@ -361,6 +361,20 @@ scenarios:
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: for }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: until }
 
+  - name: an empty list is a supplied resume value, so it is ambiguous beside a duration and invalid on its own
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: both, use: core.wait, with: { for: 1000, until: [] } }
+        - { id: limited, use: core.signal, with: { name: approved, timeout: [] } }
+    expect:
+      - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: limited, fieldKey: timeout }
+
   - name: a signal with a name, with and without a timeout, is whole
     definition:
       id: wf

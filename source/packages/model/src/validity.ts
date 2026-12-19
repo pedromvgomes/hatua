@@ -126,6 +126,14 @@ const unfilled = (value: unknown): boolean => {
 }
 
 /**
+ * Scalar absence for the waiting verbs' resume fields: absent, null, or a
+ * whitespace-only string. Any other value, an empty list included, is supplied
+ * and has to be a valid instant or duration.
+ */
+const resumeAbsent = (value: unknown): boolean =>
+  value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+
+/**
  * Required fields with nothing in them, per Step.
  *
  * A call and a `core.return` are checked against a declaration rather than a
@@ -302,7 +310,7 @@ export function malformedContainers(
     const waitWith = step.with as Record<string, unknown> | undefined
     if (
       step.use === WAIT_VERB &&
-      unfilled(own(waitWith, 'for')) === unfilled(own(waitWith, 'until'))
+      resumeAbsent(own(waitWith, 'for')) === resumeAbsent(own(waitWith, 'until'))
     ) {
       out.push(raise('WAIT_DURATION_AMBIGUOUS', subject))
     }
@@ -311,7 +319,7 @@ export function malformedContainers(
       step.use === WAIT_VERB ? WAIT_FIELDS : step.use === SIGNAL_VERB ? SIGNAL_FIELDS : []
     for (const [key, expected] of resumeFields) {
       const value = own(waitWith, key)
-      if (!unfilled(value) && !RESUME_VALUE_VALID[expected](value)) {
+      if (!resumeAbsent(value) && !RESUME_VALUE_VALID[expected](value)) {
         out.push(
           raise(
             'WAIT_VALUE_INVALID',

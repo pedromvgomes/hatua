@@ -215,6 +215,20 @@ func unfilled(value any) bool {
 	}
 }
 
+// resumeAbsent: scalar absence for the waiting verbs' resume fields — nil or a
+// string of nothing but whitespace. Any other value, an empty list included, is
+// supplied and has to be a valid instant or duration.
+func resumeAbsent(value any) bool {
+	switch held := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(held) == ""
+	default:
+		return false
+	}
+}
+
 // MissingRequiredFields reports required fields with nothing in them.
 //
 // A call and a core.return are checked against a declaration rather than a
@@ -468,13 +482,13 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		// Exactly one of `for` and `until` says when the run resumes, and no
 		// manifest can state "one of". Both are manifest fields, so an empty
 		// string and an absent key read the same.
-		if step.Use == WaitVerb && unfilled(step.With["for"]) == unfilled(step.With["until"]) {
+		if step.Use == WaitVerb && resumeAbsent(step.With["for"]) == resumeAbsent(step.With["until"]) {
 			out = append(out, raise(CodeWaitDurationAmbiguous, subject, nil))
 		}
 
 		for _, field := range resumeFields[step.Use] {
 			value := step.With[field.key]
-			if !unfilled(value) && !field.valid(value) {
+			if !resumeAbsent(value) && !field.valid(value) {
 				subject.FieldKey = field.key
 				out = append(out, raise(CodeWaitValueInvalid, subject, map[string]string{
 					"expected": field.expected,
