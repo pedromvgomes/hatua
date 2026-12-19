@@ -3223,6 +3223,21 @@ func TestEngineRunsAScheduleWithAUTCDatetimeAndTakesExtraKeysAsGiven(t *testing.
 	}
 }
 
+func TestEngineRunsAScheduleWhoseAtIsATime(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, scheduledDefinition)
+
+	at := time.Date(2030, time.January, 31, 7, 0, 0, 0, time.UTC)
+	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": at}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"2030-01-31T07:00:00Z"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
+		t.Fatalf("sent to %v, status %q; want %v and succeeded", sentTo(rec), result.Status, want)
+	}
+}
+
 func TestEngineRefusesAScheduleWhoseAtIsNotADatetime(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

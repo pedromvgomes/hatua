@@ -45,7 +45,7 @@ func TestUnsafeIDErrorNamesTheIDItsKindAndItsBlock(t *testing.T) {
 	}{
 		"a root step":     {&UnsafeIDError{Kind: "step", ID: "do.ne"}, `runner: step "do.ne": id holds a path separator (none of ".#/" may appear in an id)`},
 		"a step in block": {&UnsafeIDError{Kind: "step", ID: "no.te", Board: "greet"}, `runner: step "no.te" on block "greet": id holds a path separator (none of ".#/" may appear in an id)`},
-		"a block":         {&UnsafeIDError{Kind: "block", ID: "gr/eet"}, `runner: block "gr/eet": id holds a path separator (none of ".#/" may appear in an id)`},
+		"a trigger":       {&UnsafeIDError{Kind: "trigger", ID: "other#1"}, `runner: trigger "other#1": id holds a path separator (none of ".#/" may appear in an id)`},
 	} {
 		if got := c.err.Error(); got != c.want {
 			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)

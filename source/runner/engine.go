@@ -135,7 +135,7 @@ func (e *UnsupportedStepError) Error() string {
 // Unwrap exposes ErrUnsupportedStep.
 func (e *UnsupportedStepError) Unwrap() error { return ErrUnsupportedStep }
 
-// ErrUnsafeID reports a Step, Block or Trigger id holding one of the
+// ErrUnsafeID reports a Step or Trigger id holding one of the
 // characters a Path joins its segments with — ".", "/" or "#" — under which
 // two positions of a run could share a Path, and with it an idempotency key, a
 // Checkpoint, a committed output and an attempt count. It is returned wrapped
@@ -147,8 +147,8 @@ var ErrUnsafeID = errors.New("id holds a path separator")
 const pathSeparators = ".#/"
 
 // UnsafeIDError names an id the engine refuses because it holds a Path
-// separator. Kind is "step", "block" or "trigger"; Board is the Block a Step
-// sits on, or hatua.RootBoard, and is empty for a Block or a Trigger.
+// separator. Kind is "step" or "trigger"; Board is the Block a Step sits on,
+// or hatua.RootBoard, and is empty for a Trigger.
 type UnsafeIDError struct {
 	Kind  string
 	ID    string
@@ -474,8 +474,8 @@ type RunInput struct {
 //
 //   - in.RunID is empty: ErrNoRunID;
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
-//   - a Trigger id, the id of a Block the root Board reaches, or the id of a
-//     Step on any of those Boards holds ".", "/" or "#": *UnsafeIDError;
+//   - a Trigger id, or the id of a Step on the root Board or on a Block it
+//     reaches, holds ".", "/" or "#": *UnsafeIDError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
 //   - a verb on the root Board, or on a Block it reaches, has no Handler:
@@ -897,10 +897,12 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 }
 
 // checkIDs refuses, with an *UnsafeIDError, the first id holding a Path
-// separator among def's Triggers, the Blocks in boards and every Step on
-// them. The SDK's loader holds every id to an identifier, but a Definition
-// built in Go reaches the engine without passing through it, and a Path is
-// only unique while no id it joins holds a separator.
+// separator among def's Triggers and every Step on boards. The SDK's loader
+// holds every id to an identifier, but a Definition built in Go reaches the
+// engine without passing through it, and a Path is only unique while no id it
+// joins holds a separator. A Block's id needs no check here: a Block is
+// reached only by a `block.<id>` call, and the validator refuses one whose id
+// is not an identifier as COMPONENT_MALFORMED.
 func checkIDs(def hatua.Definition, boards []hatua.Board) error {
 	for _, trigger := range def.Triggers {
 		if strings.ContainsAny(trigger.ID, pathSeparators) {
@@ -908,9 +910,6 @@ func checkIDs(def hatua.Definition, boards []hatua.Board) error {
 		}
 	}
 	for _, board := range boards {
-		if board.ID != hatua.RootBoard && strings.ContainsAny(board.ID, pathSeparators) {
-			return &UnsafeIDError{Kind: "block", ID: board.ID}
-		}
 		var unsafe *UnsafeIDError
 		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
 			if unsafe == nil && strings.ContainsAny(step.ID, pathSeparators) {

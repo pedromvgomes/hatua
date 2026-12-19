@@ -3,6 +3,7 @@ package hatua
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -453,17 +454,19 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 // the Component by what the user reads.
 func displayNames(byUse map[string]Manifest) map[string]string {
 	highest := map[string]int{}
-	names := map[string]string{}
 	for use, manifest := range byUse {
 		parsed, ok := ParseUse(use)
 		if !ok || parsed.Root == "block" || manifest.Name == "" {
 			continue
 		}
 		verb := DisplayVerb(use)
-		if version, seen := highest[verb]; !seen || parsed.Version > version {
-			highest[verb] = parsed.Version
-			names[verb] = manifest.Name
-		}
+		highest[verb] = max(highest[verb], parsed.Version)
+	}
+	// A versioned verb is canonical — no leading zeros — so the verb and its
+	// highest version spell the key that version is indexed under.
+	names := make(map[string]string, len(highest))
+	for verb, version := range highest {
+		names[verb] = byUse[verb+"@"+strconv.Itoa(version)].Name
 	}
 	return names
 }

@@ -1,5 +1,5 @@
 ---
-about: "A reachable Block's id is checked against the reference grammar by ValidateDefinition before the runner's checkIDs runs, so checkIDs' block-id branch is unreachable through Run or Resume and only its message is tested"
+about: "A reachable Block's id is checked against the reference grammar by ValidateDefinition before the runner's checkIDs runs, so checkIDs holds only Step-id and Trigger-id checks and a Block id with a path separator is refused as COMPONENT_MALFORMED"
 saw:
   - source/sdk/go/definition.go
   - source/sdk/go/load.go
@@ -14,8 +14,7 @@ saw:
   verb only when `<id>` matches `identifierPattern` (load.go, `[A-Za-z_][A-Za-z0-9_]*`), and
   `UnknownComponents` (validity.go) raises `COMPONENT_MALFORMED` for any other.
 - So a reachable Block id holding a path separator, such as `gr/eet`, is refused as
-  `COMPONENT_MALFORMED` during validation. `checkIDs`' block-id branch (`UnsafeIDError` with
-  `Kind: "block"`) cannot be reached through `Run` or `Resume`; only its message is tested, in
-  errors_test.go.
-- The Step-id and Trigger-id branches of `checkIDs` stay reachable, because a Go-built
-  Definition skips the loader, and are tested in engine_store_test.go.
+  `COMPONENT_MALFORMED` during validation, and `checkIDs` has no Block-id check: it covers Step
+  ids and Trigger ids only, whose `UnsafeIDError` kinds are `step` and `trigger`.
+- The Step-id and Trigger-id checks stay reachable, because a Go-built Definition skips the
+  loader, and are tested in engine_store_test.go.

@@ -903,4 +903,13 @@ describe('latestVersions', () => {
       'block.x',
     ])
   })
+
+  it('keeps the first of two entries declaring the same version', () => {
+    const entries = [
+      { use: 'component.email.send@2', from: 'first' },
+      { use: 'component.email.send@1', from: 'lower' },
+      { use: 'component.email.send@2', from: 'second' },
+    ]
+    expect(latestVersions(entries)).toEqual([{ use: 'component.email.send@2', from: 'first' }])
+  })
 })

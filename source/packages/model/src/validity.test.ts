@@ -257,6 +257,20 @@ describe('unknown components', () => {
     ])
   })
 
+  it('names the Component by its highest named version whatever order they are declared in', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
+      manifest({ use: 'component.email.send@2', name: 'Send email' }),
+    ])
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.email.send@1' }]),
+      declared,
+    )
+    expect(found.map((one) => one.message)).toEqual([
+      'This version of Send email v3 is not available.',
+    ])
+  })
+
   it('ignores a manifest name that is not a string', () => {
     const declared = indexManifests([
       manifest({ use: 'component.email.send@2', name: { en: 'Send email' } as unknown as string }),

@@ -310,18 +310,21 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
  */
 function displayNames(manifests: ManifestIndex): Map<string, string> {
   const highest = new Map<string, number>()
-  const names = new Map<string, string>()
   for (const [use, manifest] of manifests) {
     const parsed = parseUse(use)
     if (!parsed || parsed.root === 'block') continue
     if (typeof manifest.name !== 'string' || manifest.name === '') continue
     const verb = displayVerb(use)
-    if (parsed.version > (highest.get(verb) ?? -1)) {
-      highest.set(verb, parsed.version)
-      names.set(verb, manifest.name)
-    }
+    highest.set(verb, Math.max(highest.get(verb) ?? 0, parsed.version))
   }
-  return names
+  // A versioned verb is canonical — no leading zeros — so the verb and its
+  // highest version spell the key that version is indexed under.
+  return new Map(
+    [...highest].map(([verb, version]) => [
+      verb,
+      manifests.get(`${verb}@${version}`)?.name as string,
+    ]),
+  )
 }
 
 /**

@@ -801,6 +801,33 @@ func TestRunRefusesAnIDHoldingAPathSeparator(t *testing.T) {
 	}
 }
 
+// A Block is reached only by a call naming its id, so a Block id holding a
+// Path separator is refused by the validator, as a call it cannot parse,
+// before any id is checked.
+func TestRunRefusesABlockIDHoldingAPathSeparatorAsAMalformedCall(t *testing.T) {
+	def := loadDefinition(t, resumeDefinition)
+	def.Blocks[0].ID = "gr/eet"
+	hello := slices.IndexFunc(def.Steps, func(s hatua.Step) bool { return s.ID == "hello" })
+	def.Steps[hello].Use = "block.gr/eet"
+
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), nil)
+	_, err := engine.Run(context.Background(), def, startInput())
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) || errors.Is(err, ErrUnsafeID) {
+		t.Fatalf("err = %v, want an *InvalidDefinitionError and no *UnsafeIDError", err)
+	}
+	malformed := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
+		return d.Code == hatua.CodeComponentMalformed && d.StepID == "hello"
+	})
+	if !malformed {
+		t.Errorf("diagnostics = %+v, want COMPONENT_MALFORMED on hello", invalid.Diagnostics)
+	}
+	if got := rec.verbs(); len(got) != 0 {
+		t.Errorf("handlers called = %v, want none", got)
+	}
+}
+
 func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T) {
 	cases := map[string]error{
 		"unmarked": &SessionLostError{RunID: "other", Err: errors.New("the child's backend")},

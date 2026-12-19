@@ -1,8 +1,11 @@
 /** biome-ignore-all lint/correctness/noNodejsModules: Node-side tooling, never bundled for a browser — the built-ins are the point. */
+import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 import {
+  COMPILED_PATTERNS,
   coreManifestsToGo,
   coreManifestsToTs,
   readCoreManifests,
@@ -160,14 +163,59 @@ describe('validate', () => {
   })
 
   it('reports a string that does not match a pattern', () => {
-    const pattern = { type: 'string', pattern: '^core\\.[a-z]+@[1-9][0-9]*$' }
+    const [source] = COMPILED_PATTERNS.keys()
+    const pattern = { type: 'string', pattern: source }
     expect(validate('core.try@1', pattern, pattern)).toEqual([])
-    expect(validate('core.try', pattern, pattern)).toHaveLength(1)
-    expect(validate('core.try@01', pattern, pattern)).toHaveLength(1)
+    expect(validate('core.try', pattern, pattern)).toEqual([
+      `/: "core.try" does not match ${source}`,
+    ])
+  })
+
+  it('refuses a pattern it has no compiled form for', () => {
+    const pattern = { type: 'string', pattern: '^x$' }
+    expect(() => validate('x', pattern, pattern)).toThrow('no compiled form for pattern "^x$"')
   })
 
   it('refuses a keyword it does not check rather than passing it silently', () => {
     expect(() => validate('x', { type: 'string', format: 'x' }, {})).toThrow(/format/)
+  })
+})
+
+describe('the compiled patterns', () => {
+  /** Every `pattern` keyword's value anywhere under `node`. */
+  const patternsIn = (node) =>
+    node === null || typeof node !== 'object'
+      ? []
+      : Object.entries(node).flatMap(([key, value]) =>
+          key === 'pattern' && typeof value === 'string' ? [value] : patternsIn(value),
+        )
+  const schema = parse(
+    fs.readFileSync(path.join(SCHEMAS, 'component-manifest.schema.yaml'), 'utf8'),
+  )
+
+  it('compiles every pattern the manifest schema declares', () => {
+    const declared = patternsIn(schema)
+    expect(declared.length).toBeGreaterThan(0)
+    for (const pattern of declared) expect(COMPILED_PATTERNS.has(pattern), pattern).toBe(true)
+  })
+
+  it('holds a verb to the grammar the SDK parsers accept', () => {
+    const use = schema.$defs.manifest.properties.use.pattern
+    const expression = COMPILED_PATTERNS.get(use)
+    for (const verb of ['core.wait@1', 'component.email.send@10', 'core.wait@999999999']) {
+      expect(expression.test(verb), verb).toBe(true)
+    }
+    for (const verb of [
+      'core.wait',
+      'core.wait@0',
+      'core.wait@01',
+      'core.wait@1234567890',
+      'block.greet',
+      'acme.send@1',
+      'component.Email@1',
+    ]) {
+      expect(expression.test(verb), verb).toBe(false)
+    }
   })
 })
 
