@@ -114,12 +114,12 @@ type Variable struct {
 // (loops); they are never an arbitrary graph. There is no position data, by
 // design — layout is derived on every render.
 type Step struct {
-	ID       string         `yaml:"id"`
-	Use      string         `yaml:"use"`
-	Name     string         `yaml:"name,omitempty"`
-	With     map[string]any `yaml:"with,omitempty"`
-	Branches []Branch       `yaml:"branches,omitempty"`
-	Steps    []Step         `yaml:"steps,omitempty"`
+	ID       string   `yaml:"id"`
+	Use      string   `yaml:"use"`
+	Name     string   `yaml:"name,omitempty"`
+	With     With     `yaml:"with,omitempty"`
+	Branches []Branch `yaml:"branches,omitempty"`
+	Steps    []Step   `yaml:"steps,omitempty"`
 	// Handler is a core.try's fallback region, and only meaningful there. The
 	// body under Steps runs; if it fails, this runs instead of the rest of it.
 	//
@@ -153,6 +153,42 @@ type Step struct {
 	// mappable boolean. Any other Step carrying it is CodeConcurrentOnNonFork
 	// (ADR-0039).
 	Concurrent *bool `yaml:"concurrent,omitempty"`
+}
+
+// With is a Step's field values, keyed by field.
+type With map[string]any
+
+// UnmarshalYAML reads every plain scalar under `with:` that yaml.v3 resolves to
+// a timestamp as its source text. The builder parses with the YAML 1.2 core
+// schema, which has no timestamp type, so without this an unquoted
+// `until: 2030-01-31T09:00:00Z` is a time.Time here and a string there, and a
+// field judged by its text is judged two ways. A date-only `2030-01-31` keeps
+// its text too, so it is refused as the builder refuses it.
+func (w *With) UnmarshalYAML(node *yaml.Node) error {
+	timestampsAsText(node, map[*yaml.Node]bool{})
+	var values map[string]any
+	if err := node.Decode(&values); err != nil {
+		return err
+	}
+	*w = values
+	return nil
+}
+
+// timestampsAsText retags each untagged plain scalar resolved to !!timestamp
+// as !!str. An alias is followed because it decodes to its anchor's value, and
+// seen stops a walk that would otherwise revisit a shared anchor once per alias.
+func timestampsAsText(node *yaml.Node, seen map[*yaml.Node]bool) {
+	node = deref(node)
+	if node == nil || seen[node] {
+		return
+	}
+	seen[node] = true
+	if node.Kind == yaml.ScalarNode && node.Style&yaml.TaggedStyle == 0 && node.ShortTag() == "!!timestamp" {
+		node.Tag = "!!str"
+	}
+	for _, child := range node.Content {
+		timestampsAsText(child, seen)
+	}
 }
 
 // RunsConcurrently reports whether a core.fork runs its selected branches at
