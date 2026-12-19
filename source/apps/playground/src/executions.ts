@@ -1,6 +1,7 @@
 import { alwaysEnds, RUN_TERMINATORS } from '@hatua/model'
 import type { Cursor, ExecutionSource, ExecutionSummary, WorkflowStore } from '@hatua/react'
 import type { Step, WorkflowDefinition, WorkflowExecution } from '@hatua/schema'
+import { workflowDefinition } from '@hatua/schema'
 import { parse } from 'yaml'
 
 /**
@@ -161,8 +162,13 @@ function recordFor(
      * failed run has no failed pass.
      */
     // Only the outermost loop gets three passes; a nested one gets one, so the
-    // records grow linearly with nesting depth rather than as 3^depth.
-    const passes = depth === 0 ? 3 : 1
+    // records grow linearly with nesting depth rather than as 3^depth. A body
+    // that always ends the run is passed through once: a second pass never starts.
+    const bodyEnds = alwaysEnds(step.steps ?? [], RUN_TERMINATORS)
+    const passes = bodyEnds ? 1 : depth === 0 ? 3 : 1
+    const children = step.steps ?? []
+    const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
+    const reachable = end < 0 ? children.length : end + 1
     record.iterations = Array.from({ length: passes }, (_, index) => {
       const lastPass = index === passes - 1
       const passFailed = status === 'failed' && lastPass
@@ -173,15 +179,22 @@ function recordFor(
         index,
         status: passFailed ? 'failed' : passShape,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
-        steps: (step.steps ?? []).map((child, position, children) =>
+        steps: children.map((child, position) => {
+          // A child after the one that ends the run never happens: pending while
+          // the pass is live, skipped once it has finished.
+          if (position >= reachable) {
+            return passShape === 'running' || passShape === 'waiting'
+              ? ({ id: child.id, status: 'pending' } as WorkflowExecution['steps'][number])
+              : recordFor(child, passShape, null, false, depth + 1)
+          }
           // A body stops at its first unhandled failure, so the pass fails on one
-          // child: the last, with every child before it succeeded.
-          passFailed
-            ? position === children.length - 1
+          // child: the last reachable, with every child before it succeeded.
+          return passFailed
+            ? position === reachable - 1
               ? recordFor(child, 'failed', child.id, true, depth + 1)
               : recordFor(child, 'succeeded', null, true, depth + 1)
-            : recordFor(child, passShape, null, true, depth + 1),
-        ),
+            : recordFor(child, passShape, null, true, depth + 1)
+        }),
       }
     })
   }
@@ -206,9 +219,34 @@ const reachableSteps = (definition: WorkflowDefinition): Step[] => {
 const waitingIndex = (definition: WorkflowDefinition): number =>
   reachableSteps(definition).findIndex(isWaiting)
 
-/** The runs this workflow can show: a parked run needs a Step to be parked at. */
+/** The verbs that end a run as failed rather than succeeded. */
+const FAILS_RUN = new Set(['core.fail', 'core.stop'])
+
+/** Whether the run's reachable end is an uncaught `core.fail` or `core.stop`. */
+const failsRun = (definition: WorkflowDefinition): boolean => {
+  const last = reachableSteps(definition).at(-1)
+  return last !== undefined && alwaysEnds([last], FAILS_RUN)
+}
+
+/**
+ * The runs this workflow can show: a parked run needs a Step to be parked at,
+ * and a run that always ends in a failure never succeeds.
+ */
 const plansFor = (definition: WorkflowDefinition): Plan[] =>
-  PLANS.filter((plan) => plan.shape !== 'waiting' || waitingIndex(definition) >= 0)
+  PLANS.filter(
+    (plan) =>
+      (plan.shape !== 'waiting' || waitingIndex(definition) >= 0) &&
+      (plan.shape !== 'succeeded' || !failsRun(definition)),
+  )
+
+/** Reads a stored document as a definition; a document that is not one cannot be walked. */
+const definitionOf = (yaml: string): WorkflowDefinition => {
+  try {
+    return workflowDefinition.parse(parse(yaml))
+  } catch {
+    throw new Error('This workflow cannot be read right now, so its runs cannot be shown.')
+  }
+}
 
 function build(plan: Plan, version: number, definition: WorkflowDefinition): WorkflowExecution {
   const steps = rootSteps(definition)
@@ -315,7 +353,7 @@ export function createLocalExecutionSource(
     async listExecutions(workflowId, cursor): Promise<Cursor<ExecutionSummary>> {
       await wait()
       const version = await versionToDrawAgainst(workflowId)
-      const plans = plansFor(parse(await workflows.loadVersion(workflowId, version)))
+      const plans = plansFor(definitionOf(await workflows.loadVersion(workflowId, version)))
       /*
        * A cursor carries the version and the run ids its list was drawn from. The
        * plans depend on the definition, which an edit to the Draft changes without
@@ -365,7 +403,7 @@ export function createLocalExecutionSource(
       const workflowId = [...lastVersion.keys()][0] ?? 'wf_morning'
       const version = lastVersion.get(workflowId) ?? (await versionToDrawAgainst(workflowId))
       const yaml = await workflows.loadVersion(workflowId, version)
-      const definition = parse(yaml) as WorkflowDefinition
+      const definition = definitionOf(yaml)
       const plan = plansFor(definition).find((one) => one.runId === runId)
       if (!plan) throw new Error('No such run.')
 

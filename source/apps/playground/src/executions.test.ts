@@ -196,8 +196,11 @@ describe('the fake run history', () => {
 
   it('draws against the published version rather than a newer draft', async () => {
     const store = createMemoryWorkflowStore()
+    const versioned = (id: string) => workflowOf([PLAIN]).replace('id: s0', `id: ${id}`)
     const runs = createLocalExecutionSource({
       ...store,
+      loadVersion: async (_id, version) =>
+        versioned(version === 1 ? 'published_step' : 'draft_step'),
       listVersions: async () => ({
         items: [
           { version: 2, status: 'draft', updatedAt: new Date().toISOString() },
@@ -209,6 +212,7 @@ describe('the fake run history', () => {
     const page = await runs.listExecutions('wf_morning')
     const run = await runs.loadExecution(page.items[0]?.runId ?? '')
     expect(run.workflow.version).toBe(1)
+    expect(run.steps.map((one) => one.id)).toEqual(['published_step'])
   })
 
   it('reports the total and offers a next page only while runs remain', async () => {
@@ -418,12 +422,64 @@ describe('the shape of each run', () => {
           '    steps:',
           '      - id: e',
           '        use: core.end',
+          '      - id: x',
+          `        use: ${PLAIN}`,
           '  - id: w',
           '    use: core.wait',
         ]),
       )
       expect(byShape.waiting).toBeUndefined()
       expect(statuses(byShape.succeeded)).toEqual(['succeeded', 'skipped'])
+    })
+
+    it('runs a repeat whose body always ends through one pass, with nothing after the end', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf([
+          '  - id: r',
+          `    use: ${REPEAT}`,
+          '    steps:',
+          '      - id: e',
+          '        use: core.end',
+          '      - id: x',
+          `        use: ${PLAIN}`,
+        ]),
+      )
+      const pass = (shape: string) => {
+        const iterations = byShape[shape]?.steps[0]?.iterations
+        expect(iterations).toHaveLength(1)
+        return iterations?.[0]?.steps
+      }
+      expect(pass('succeeded')?.map((one) => one.status)).toEqual(['succeeded', 'skipped'])
+      expect(pass('failed')?.map((one) => one.status)).toEqual(['failed', 'skipped'])
+      expect(pass('running')?.map((one) => one.status)).toEqual(['running', 'pending'])
+    })
+
+    it('offers no succeeded run when the root ends in core.fail', async () => {
+      const byShape = await runsOfYaml(yamlOf(['  - id: f', '    use: core.fail']))
+      expect(byShape.succeeded).toBeUndefined()
+      expect(statuses(byShape.failed)).toEqual(['failed'])
+      expect(statuses(byShape.running)).toEqual(['running'])
+    })
+
+    it('offers no waiting or succeeded run when the root ends in core.stop', async () => {
+      const byShape = await runsOfYaml(
+        yamlOf(['  - id: a', `    use: ${PLAIN}`, '  - id: s', '    use: core.stop']),
+      )
+      expect(Object.keys(byShape).sort()).toEqual(['failed', 'running'])
+      expect(statuses(byShape.failed)).toEqual(['succeeded', 'failed'])
+    })
+
+    it('still offers the succeeded run when the root ends in core.end', async () => {
+      const byShape = await runsOfYaml(yamlOf(['  - id: a', '    use: core.end']))
+      expect(statuses(byShape.succeeded)).toEqual(['succeeded'])
+    })
+
+    it('refuses to list runs for a document whose Steps cannot be walked', async () => {
+      const yaml = yamlOf(['  - id: f', '    use: core.fork', '    branches: nope'])
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(yaml))
+      await expect(runs.listExecutions('wf_morning')).rejects.toThrow(
+        'This workflow cannot be read right now, so its runs cannot be shown.',
+      )
     })
   })
 
