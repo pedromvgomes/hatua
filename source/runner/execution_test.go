@@ -101,14 +101,14 @@ func TestEachConcurrentBranchSeesItsOwnStepAndTheRunsIdentity(t *testing.T) {
 	})))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
-        steps: [{ id: a, use: mail.send, with: { to: a } }]
+        steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]
       - label: B
-        steps: [{ id: b, use: mail.send, with: { to: b } }]
+        steps: [{ id: b, use: component.mail.send@1, with: { to: b } }]
       - label: C
-        steps: [{ id: c, use: mail.send, with: { to: c } }]`))
+        steps: [{ id: c, use: component.mail.send@1, with: { to: c } }]`))
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -131,8 +131,8 @@ func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) 
 	obs := &observer{}
 	failures := 1
 	handlers := obs.handlers(standardHandlers(&recorder{}))
-	inner := handlers["crm.lookup"]
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	inner := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		out, err := inner(ctx, f)
 		if failures > 0 {
 			failures--
@@ -150,20 +150,20 @@ func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) 
       - { k: line, label: Line, t: text }
     steps:
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{params.who}}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "{{steps.send.sent}}" }`, `
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: { attempts: 2 }
     with: { name: Ada }
   - id: hello
     use: block.greet
     with: { who: "{{steps.lookup.customer}}" }
   - id: done
-    use: core.end`))
+    use: core.end@1`))
 
 	if result, err := engine.Run(context.Background(), def, startInput()); err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Run = %s, %v", result.Status, err)
@@ -181,8 +181,8 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 	t.Run("failure", func(t *testing.T) {
 		obs := &observer{}
 		handlers := obs.handlers(standardHandlers(&recorder{}))
-		inner := handlers["mail.send"]
-		handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		inner := handlers["component.mail.send@1"]
+		handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 			_, _ = inner(ctx, f)
 			return nil, errors.New("refused")
 		}
@@ -198,8 +198,8 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		handlers := obs.handlers(standardHandlers(&recorder{}))
-		inner := handlers["mail.send"]
-		handlers["mail.send"] = func(c context.Context, f map[string]any) (map[string]any, error) {
+		inner := handlers["component.mail.send@1"]
+		handlers["component.mail.send@1"] = func(c context.Context, f map[string]any) (map[string]any, error) {
 			_, _ = inner(c, f)
 			cancel()
 			return nil, c.Err()
@@ -219,8 +219,8 @@ func TestAResumeStartsNodesOnlyForTheStepsItRuns(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	interrupted := true
-	inner := handlers["mail.send"]
-	handlers["mail.send"] = func(c context.Context, f map[string]any) (map[string]any, error) {
+	inner := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(c context.Context, f map[string]any) (map[string]any, error) {
 		if interrupted {
 			interrupted = false
 			cancel()

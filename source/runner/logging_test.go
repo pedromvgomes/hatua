@@ -117,13 +117,13 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: refuse
-    use: core.fail
+    use: core.fail@1
     with:
       message: "refused {{steps.lookup.customer}}"
       outcome:
@@ -146,7 +146,7 @@ func TestASucceededRunLogsItsStartAndEndAndEachStepWithoutData(t *testing.T) {
 
 func TestARetryIsLoggedWithTheFailuresCodeAndNotItsText(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = (&policyHandler{answer: func(_ context.Context, attempt int) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = (&policyHandler{answer: func(_ context.Context, attempt int) (map[string]any, error) {
 		if attempt < 2 {
 			return nil, errors.New("busy for " + sentinel)
 		}
@@ -174,7 +174,7 @@ func TestARetryIsLoggedWithTheFailuresCodeAndNotItsText(t *testing.T) {
 
 func TestAFailedRunLogsAtErrorLevelWithoutTheHandlersErrorText(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(_ context.Context, in map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(_ context.Context, in map[string]any) (map[string]any, error) {
 		return nil, fmt.Errorf("lookup of %v failed", in["name"])
 	}
 	engine, rec, events, _ := loggedEngine(t, handlers, nil)
@@ -203,7 +203,7 @@ func TestALostSessionLogsAFailedRunWithoutTheStoresText(t *testing.T) {
 	store, storeClock := newSpyStore()
 	handlers := standardHandlers(&recorder{})
 	var clock *tickerClock
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		storeClock.Advance(testTTL + 1)
 		clock.ticker(t).tick()
 		<-ctx.Done()

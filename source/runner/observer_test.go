@@ -314,7 +314,7 @@ func TestObserversAreToldEachAttemptOfARetriedStepWithTheFailureBeforeIt(t *test
 		return map[string]any{"customer": "c"}, nil
 	}}
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = h.handle
+	handlers["component.crm.lookup@1"] = h.handle
 	log := &eventLog{}
 	engine, _ := observedEngine(t, handlers, nil, log)
 
@@ -356,7 +356,7 @@ func TestObserversAreToldTheStepsInsideABlock(t *testing.T) {
     outputs: []
     steps:
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{params.who}}" }`, `
   - id: hello
     use: block.greet
@@ -380,8 +380,8 @@ func TestAResumedRunTellsObserversNothingOfTheStepsItReplays(t *testing.T) {
 	var fail atomic.Bool
 	fail.Store(true)
 	handlers := standardHandlers(&recorder{})
-	send := handlers["mail.send"]
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		if fail.Load() {
 			return nil, errors.New("mail is down")
 		}
@@ -422,7 +422,7 @@ func TestACancelledRunFinishesEverythingItStarted(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		cancel()
 		<-ctx.Done()
 		return nil, errors.New("secret input: Ada")
@@ -449,7 +449,7 @@ func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing
 	store, storeClock := newSpyStore()
 	handlers := standardHandlers(&recorder{})
 	var clock *tickerClock
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		storeClock.Advance(testTTL + 1)
 		clock.ticker(t).tick()
 		<-ctx.Done()
@@ -478,7 +478,7 @@ func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing
 
 func TestAHandlerPanicFinishesEverythingItStarted(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		panic("the handler broke")
 	}
 	store, _ := newTestStore()
@@ -515,12 +515,12 @@ func TestABlockedObserverOnOneBranchLeavesItsSiblingRunning(t *testing.T) {
 	engine, _ := observedEngine(t, sendHandlers(func(context.Context, string) error { return nil }), store, log)
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
-        steps: [{ id: a, use: mail.send, with: { to: a } }]
+        steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]
       - label: B
-        steps: [{ id: b, use: mail.send, with: { to: b } }]`))
+        steps: [{ id: b, use: component.mail.send@1, with: { to: b } }]`))
 
 	// An Observer's panic is recovered, so a timed-out wait shows as a missing
 	// step- b before step- a, not as a crash.
@@ -614,9 +614,9 @@ func TestTheStoresContextsDeriveFromTheContextRunStartedReturned(t *testing.T) {
 	inner, _ := newTestStore()
 	store := &valueStore{MemoryStore: inner, renewed: make(chan struct{}, 1)}
 	handlers := standardHandlers(&recorder{})
-	lookup := handlers["crm.lookup"]
+	lookup := handlers["component.crm.lookup@1"]
 	var clock *tickerClock
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		clock.ticker(t).tick()
 		if err := await(asClosed(store.renewed), "the keepalive's Renew"); err != nil {
 			return nil, err
@@ -656,8 +656,8 @@ func asClosed(ch <-chan struct{}) <-chan struct{} {
 
 func TestObserversAreToldOfACheckpointAHandlerSaves(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	lookup := handlers["crm.lookup"]
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	lookup := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		if err := SaveCheckpoint(ctx, map[string]string{"secret": "Ada"}); err != nil {
 			return nil, err
 		}
@@ -674,7 +674,7 @@ func TestObserversAreToldOfACheckpointAHandlerSaves(t *testing.T) {
 	if at := slices.Index(lines, "checkpoint lookup"); at < 0 || lines[at-1] != "attempt+ lookup 1" || lines[at+1] != "attempt- lookup 1" {
 		t.Fatalf("events = %v, want the checkpoint inside lookup's attempt", lines)
 	}
-	if got := log.checkpoints[0]; got.RunID != "run_1" || got.StepID != "lookup" || got.Use != "crm.lookup" {
+	if got := log.checkpoints[0]; got.RunID != "run_1" || got.StepID != "lookup" || got.Use != "component.crm.lookup@1" {
 		t.Errorf("CheckpointInfo = %+v, want lookup of run_1", got)
 	}
 	requireBalanced(t, log)
