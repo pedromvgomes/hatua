@@ -434,3 +434,24 @@ scenarios:
         - { id: pause, use: core.wait, with: { until: "\u00A0" } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
+
+  - name: a signal timeout of U+FEFF is blank, so it is absent and no type is checked
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved, timeout: "\uFEFF" } }
+    expect: []
+
+  - name: a signal timeout of U+0085 is not blank, so it is typed as text against the number slot
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: approval, use: core.signal, with: { name: approved, timeout: "\N" } }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: approval, fieldKey: timeout }

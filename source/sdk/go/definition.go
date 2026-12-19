@@ -368,7 +368,7 @@ type Branch struct {
 // read as an absent one: a blank Template is never checked, so treating it as a
 // condition would make the branch's running depend on text nothing validated.
 func (b Branch) Conditional() bool {
-	return strings.TrimSpace(b.When) != ""
+	return !blank(b.When)
 }
 
 // BoardID says which Board a step sits on: a block's id, or "" for the root.

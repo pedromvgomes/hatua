@@ -160,6 +160,16 @@ steps:
 	}
 }
 
+// requireInstant fails unless held is the datetime 2030-01-31T09:00:00Z, so a
+// loader that drops a datetime variable's value, or reads it as text, is caught.
+func requireInstant(t *testing.T, label string, held any) {
+	t.Helper()
+	at, ok := held.(time.Time)
+	if !ok || !at.Equal(time.Date(2030, time.January, 31, 9, 0, 0, 0, time.UTC)) {
+		t.Fatalf("%s: expected the variable to hold the instant 2030-01-31T09:00:00Z, got %#v", label, held)
+	}
+}
+
 // A timestamp a Step's `with` reads as text stays a timestamp for every other
 // alias to the same anchor, whichever top-level key yaml.v3 decodes first.
 func TestAnAnchoredTimestampDecodesTheSameWhicheverKeyComesFirst(t *testing.T) {
@@ -195,6 +205,7 @@ steps:
 		if until, ok := doc.Steps[0].With["until"].(string); !ok || until != "2030-01-31T09:00:00Z" {
 			t.Fatalf("%s: expected the wait's until as its text, got %#v", name, doc.Steps[0].With["until"])
 		}
+		requireInstant(t, name, doc.Vars[0].Value)
 		values = append(values, doc.Vars[0].Value)
 	}
 	if !reflect.DeepEqual(values[0], values[1]) {
@@ -218,5 +229,6 @@ steps:
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireInstant(t, "loaded", doc.Vars[0].Value)
 	roundTrips(t, *doc)
 }

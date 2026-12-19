@@ -515,7 +515,7 @@ func MalformedContainers(doc Definition, manifests []Manifest) []Diagnostic {
 		// Read from the tree rather than from With, because that is where it
 		// lives: FieldKindTypes has no mappable boolean, so a condition under
 		// With would type-check as text — see RepeatSlot.
-		if step.Use == RepeatVerb && strings.TrimSpace(step.Until) == "" {
+		if step.Use == RepeatVerb && blank(step.Until) {
 			out = append(out, raise(CodeRepeatHasNoCondition, subject, nil))
 		}
 
@@ -898,7 +898,7 @@ func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix str
 	for _, item := range items {
 		fields, _ := item.(map[string]any)
 		key, _ := fields["k"].(string)
-		if strings.TrimSpace(key) == "" {
+		if blank(key) {
 			out = append(out, raise(CodeTriggerInputKeyMissing, subject, nil))
 			continue
 		}
@@ -1007,7 +1007,7 @@ func ExpressionRules(
 			// condition is RepeatHasNoCondition's — both already say so.
 			// Checking it too reports "blank is not a boolean" beside "this has
 			// no condition", which is one gap described twice.
-			if strings.TrimSpace(slot.Template) == "" {
+			if blank(slot.Template) {
 				return
 			}
 			if !built {
