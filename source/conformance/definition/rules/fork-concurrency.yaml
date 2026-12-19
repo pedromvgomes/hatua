@@ -30,12 +30,12 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.note
+    use: component.note@1
     name: Note
     fields: []
     outputs: []
   - kind: component
-    use: component.lookup
+    use: component.lookup@1
     name: Look up
     fields: []
     outputs:
@@ -52,16 +52,16 @@ scenarios:
       status: draft
       steps:
         - id: together
-          use: core.fork
+          use: core.fork@1
           branches:
-            - { label: A, steps: [{ id: a, use: component.note }] }
-            - { label: B, when: "{{ true }}", steps: [{ id: b, use: component.note }] }
+            - { label: A, steps: [{ id: a, use: component.note@1 }] }
+            - { label: B, when: "{{ true }}", steps: [{ id: b, use: component.note@1 }] }
         - id: in_turn
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
-            - { label: C, steps: [{ id: c, use: component.note }] }
-            - { label: D, when: "{{ true }}", steps: [{ id: d, use: component.note }] }
+            - { label: C, steps: [{ id: c, use: component.note@1 }] }
+            - { label: D, when: "{{ true }}", steps: [{ id: d, use: component.note@1 }] }
     expect: []
 
   - name: concurrent on a step that is not a fork is reported on that step
@@ -71,12 +71,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: note, use: component.note, concurrent: false }
+        - { id: note, use: component.note@1, concurrent: false }
         - id: each
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ true }}"
           concurrent: true
-          steps: [{ id: inner, use: component.note }]
+          steps: [{ id: inner, use: component.note@1 }]
     expect:
       - { code: CONCURRENT_ON_NON_FORK, blocks: publish, stepId: note }
       - { code: CONCURRENT_ON_NON_FORK, blocks: publish, stepId: each }
@@ -93,10 +93,10 @@ scenarios:
         - id: archive
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               branches:
-                - { label: A, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
-                - { label: B, steps: [{ id: other, use: component.note }] }
+                - { label: A, when: "{{ true }}", steps: [{ id: ret, use: core.return@1 }] }
+                - { label: B, steps: [{ id: other, use: component.note@1 }] }
       steps: []
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
@@ -109,11 +109,11 @@ scenarios:
       status: draft
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           concurrent: true
           branches:
-            - { label: A, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
-            - { label: B, steps: [{ id: other, use: component.note }] }
+            - { label: A, when: "{{ true }}", steps: [{ id: done, use: core.end@1 }] }
+            - { label: B, steps: [{ id: other, use: component.note@1 }] }
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done }
 
@@ -129,24 +129,24 @@ scenarios:
         - id: archive
           steps:
             - id: outer
-              use: core.fork
+              use: core.fork@1
               branches:
                 - label: A
                   when: "{{ true }}"
                   steps:
                     - id: inner
-                      use: core.fork
+                      use: core.fork@1
                       concurrent: false
                       branches:
-                        - { label: C, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
-                        - { label: D, steps: [{ id: other, use: component.note }] }
+                        - { label: C, when: "{{ true }}", steps: [{ id: ret, use: core.return@1 }] }
+                        - { label: D, steps: [{ id: other, use: component.note@1 }] }
                 - label: B
                   when: "{{ true }}"
                   steps:
                     - id: again
-                      use: core.repeat
+                      use: core.repeat@1
                       until: "{{ true }}"
-                      steps: [{ id: done, use: core.end }]
+                      steps: [{ id: done, use: core.end@1 }]
       steps: []
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
@@ -162,15 +162,15 @@ scenarios:
         - id: archive
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               branches:
                 - label: A
                   steps:
                     - id: guard
-                      use: core.try
-                      steps: [{ id: work, use: component.note }]
-                      handler: [{ id: ret, use: core.return }]
-                - { label: B, steps: [{ id: other, use: component.note }] }
+                      use: core.try@1
+                      steps: [{ id: work, use: component.note@1 }]
+                      handler: [{ id: ret, use: core.return@1 }]
+                - { label: B, steps: [{ id: other, use: component.note@1 }] }
       steps: []
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: ret, blockId: archive }
@@ -183,17 +183,17 @@ scenarios:
       status: draft
       steps:
         - id: outer
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: A
               steps:
                 - id: inner
-                  use: core.fork
+                  use: core.fork@1
                   branches:
-                    - { label: C, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
-                    - { label: D, steps: [{ id: other, use: component.note }] }
-            - { label: B, when: "{{ true }}", steps: [{ id: last, use: core.end }] }
+                    - { label: C, when: "{{ true }}", steps: [{ id: done, use: core.end@1 }] }
+                    - { label: D, steps: [{ id: other, use: component.note@1 }] }
+            - { label: B, when: "{{ true }}", steps: [{ id: last, use: core.end@1 }] }
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: done }
 
@@ -207,13 +207,13 @@ scenarios:
         - id: archive
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: ret, use: core.return, with: { url: "x" } }
+            - { id: ret, use: core.return@1, with: { url: "x" } }
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - { label: A, steps: [{ id: call, use: block.archive }] }
-            - { label: B, steps: [{ id: other, use: component.note }] }
+            - { label: B, steps: [{ id: other, use: component.note@1 }] }
     expect: []
 
   - name: an end in a block a concurrent branch calls is reported on the call
@@ -225,13 +225,13 @@ scenarios:
       blocks:
         - id: finish
           steps:
-            - { id: done, use: core.end }
+            - { id: done, use: core.end@1 }
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - { label: A, steps: [{ id: call, use: block.finish }] }
-            - { label: B, steps: [{ id: other, use: component.note }] }
+            - { label: B, steps: [{ id: other, use: component.note@1 }] }
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
 
@@ -248,15 +248,15 @@ scenarios:
         - id: finish
           steps:
             - id: guard
-              use: core.try
-              steps: [{ id: work, use: component.note }]
-              handler: [{ id: done, use: core.end }]
+              use: core.try@1
+              steps: [{ id: work, use: component.note@1 }]
+              handler: [{ id: done, use: core.end@1 }]
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - { label: A, steps: [{ id: call, use: block.outer }] }
-            - { label: B, steps: [{ id: other, use: component.note }] }
+            - { label: B, steps: [{ id: other, use: component.note@1 }] }
     expect:
       - { code: RETURN_IN_CONCURRENT_BRANCH, blocks: publish, stepId: call }
 
@@ -269,14 +269,14 @@ scenarios:
       blocks:
         - id: finish
           steps:
-            - { id: done, use: core.end }
+            - { id: done, use: core.end@1 }
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - { label: A, steps: [{ id: call, use: block.finish }] }
-            - { label: B, steps: [{ id: other, use: component.note }] }
+            - { label: B, steps: [{ id: other, use: component.note@1 }] }
     expect: []
 
   - name: a fail and a stop are legal in a concurrent branch
@@ -287,15 +287,15 @@ scenarios:
       status: draft
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: Bad
               when: "{{ true }}"
-              steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+              steps: [{ id: broken, use: core.fail@1, with: { message: "Broken" } }]
             - label: Halt
               when: "{{ true }}"
-              steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
-            - { label: Other, steps: [{ id: other, use: component.note }] }
+              steps: [{ id: halt, use: core.stop@1, with: { message: "Halted" } }]
+            - { label: Other, steps: [{ id: other, use: component.note@1 }] }
     expect: []
 
   - name: all four terminators are legal in a fork that is not concurrent
@@ -308,17 +308,17 @@ scenarios:
         - id: archive
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
-                - { label: Return, when: "{{ true }}", steps: [{ id: ret, use: core.return }] }
-                - { label: End, when: "{{ true }}", steps: [{ id: done, use: core.end }] }
+                - { label: Return, when: "{{ true }}", steps: [{ id: ret, use: core.return@1 }] }
+                - { label: End, when: "{{ true }}", steps: [{ id: done, use: core.end@1 }] }
                 - label: Fail
                   when: "{{ true }}"
-                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+                  steps: [{ id: broken, use: core.fail@1, with: { message: "Broken" } }]
                 - label: Stop
                   when: "{{ true }}"
-                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+                  steps: [{ id: halt, use: core.stop@1, with: { message: "Halted" } }]
       steps: []
     expect: []
 
@@ -332,19 +332,19 @@ scenarios:
       status: draft
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - {
                 label: A,
                 when: "{{ true }}",
-                steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+                steps: [{ id: pause, use: core.wait@1, with: { for: 1000 } }],
               }
             - {
                 label: B,
                 when: "{{ true }}",
-                steps: [{ id: approval, use: core.signal, with: { name: go } }],
+                steps: [{ id: approval, use: core.signal@1, with: { name: go } }],
               }
-            - { label: C, steps: [{ id: other, use: component.note }] }
+            - { label: C, steps: [{ id: other, use: component.note@1 }] }
     expect:
       - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: pause }
       - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: approval }
@@ -357,32 +357,32 @@ scenarios:
       status: draft
       steps:
         - id: outer
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: A
               when: "{{ true }}"
               steps:
                 - id: inner
-                  use: core.fork
+                  use: core.fork@1
                   concurrent: false
                   branches:
                     - {
                         label: C,
                         when: "{{ true }}",
-                        steps: [{ id: pause, use: core.wait, with: { for: 1000 } }],
+                        steps: [{ id: pause, use: core.wait@1, with: { for: 1000 } }],
                       }
-                    - { label: D, steps: [{ id: other, use: component.note }] }
+                    - { label: D, steps: [{ id: other, use: component.note@1 }] }
             - label: B
               when: "{{ true }}"
               steps:
                 - id: again
-                  use: core.repeat
+                  use: core.repeat@1
                   until: "{{ true }}"
                   steps:
                     - id: guard
-                      use: core.try
-                      steps: [{ id: work, use: component.note }]
-                      handler: [{ id: approval, use: core.signal, with: { name: go } }]
+                      use: core.try@1
+                      steps: [{ id: work, use: component.note@1 }]
+                      handler: [{ id: approval, use: core.signal@1, with: { name: go } }]
     expect:
       - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: pause }
       - { code: WAIT_IN_CONCURRENT_BRANCH, blocks: publish, stepId: approval }
@@ -396,14 +396,14 @@ scenarios:
       blocks:
         - id: pause
           steps:
-            - { id: sleep, use: core.wait, with: { for: 1000 } }
-            - { id: approval, use: core.signal, with: { name: go } }
+            - { id: sleep, use: core.wait@1, with: { for: 1000 } }
+            - { id: approval, use: core.signal@1, with: { name: go } }
         - id: outer
           steps:
             - { id: inner, use: block.pause }
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - { label: A, steps: [{ id: direct, use: block.pause }] }
             - { label: B, steps: [{ id: chained, use: block.outer }] }
@@ -420,26 +420,26 @@ scenarios:
       blocks:
         - id: pause
           steps:
-            - { id: sleep, use: core.wait, with: { for: 1000 } }
+            - { id: sleep, use: core.wait@1, with: { for: 1000 } }
       steps:
         - id: in_turn
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - {
                 label: A,
                 when: "{{ true }}",
-                steps: [{ id: pause_a, use: core.wait, with: { for: 1000 } }],
+                steps: [{ id: pause_a, use: core.wait@1, with: { for: 1000 } }],
               }
             - { label: B, when: "{{ true }}", steps: [{ id: call, use: block.pause }] }
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ true }}"
-          steps: [{ id: approval, use: core.signal, with: { name: go } }]
+          steps: [{ id: approval, use: core.signal@1, with: { name: go } }]
         - id: guard
-          use: core.try
-          steps: [{ id: work, use: component.note }]
-          handler: [{ id: pause_b, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }]
+          use: core.try@1
+          steps: [{ id: work, use: component.note@1 }]
+          handler: [{ id: pause_b, use: core.wait@1, with: { until: "2030-01-31T09:00:00Z" } }]
     expect: []
 
   # ---- whether a fork ends the path --------------------------------------------
@@ -455,11 +455,11 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               branches:
-                - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+                - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note@1 }] }
                 - label: B
-                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+                  steps: [{ id: broken, use: core.fail@1, with: { message: "Broken" } }]
       steps: []
     expect: []
 
@@ -474,12 +474,12 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               branches:
-                - { label: A, steps: [{ id: other, use: component.note }] }
+                - { label: A, steps: [{ id: other, use: component.note@1 }] }
                 - label: B
                   when: "{{ true }}"
-                  steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+                  steps: [{ id: broken, use: core.fail@1, with: { message: "Broken" } }]
       steps: []
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
@@ -492,13 +492,13 @@ scenarios:
       status: draft
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
-            - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+            - { label: A, when: "{{ true }}", steps: [{ id: other, use: component.note@1 }] }
             - label: B
               when: ""
-              steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
-        - { id: later, use: component.note }
+              steps: [{ id: halt, use: core.stop@1, with: { message: "Halted" } }]
+        - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -514,15 +514,15 @@ scenarios:
         - { key: count, t: number, value: 0 }
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: A
-              steps: [{ id: one, use: core.set_var, with: { key: count, value: "{{ 1 }}" } }]
+              steps: [{ id: one, use: core.set_var@1, with: { key: count, value: "{{ 1 }}" } }]
             - label: B
               when: "{{ true }}"
-              steps: [{ id: two, use: core.set_var, with: { key: count, value: "{{ 2 }}" } }]
+              steps: [{ id: two, use: core.set_var@1, with: { key: count, value: "{{ 2 }}" } }]
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: count, value: "{{ var.count }}", type: number }
@@ -536,19 +536,19 @@ scenarios:
       status: draft
       steps:
         - id: split
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: A
               steps:
-                - { id: look, use: component.lookup }
+                - { id: look, use: component.lookup@1 }
                 - id: inside
-                  use: core.map
+                  use: core.map@1
                   with:
                     entries:
                       - { key: name, value: "{{ steps.look.name }}", type: text }
-            - { label: B, when: "{{ true }}", steps: [{ id: other, use: component.note }] }
+            - { label: B, when: "{{ true }}", steps: [{ id: other, use: component.note@1 }] }
         - id: after
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: name, value: "{{ steps.look.name }}", type: text }

@@ -1,4 +1,14 @@
-import { type BoardId, blockOf, boardScope, type Diagnostic, type ScopeEntry } from '@hatua/model'
+import {
+  type BoardId,
+  blockOf,
+  boardScope,
+  CORE_TRIGGER_VERBS,
+  type Diagnostic,
+  displayVerb,
+  latestVersions,
+  parseUse,
+  type ScopeEntry,
+} from '@hatua/model'
 import {
   type Block,
   type Connection,
@@ -373,7 +383,7 @@ export function Workflow({ className, board = null, onBoardRename, ...rest }: Wo
                   manifests={served}
                   problems={problems}
                   onAdd={(manifest) =>
-                    store?.apply(addTrigger({ use: manifest.use, name: manifest.name }))
+                    store?.apply(addTrigger({ use: manifest.use, name: declaredName(manifest) }))
                   }
                   onRemove={(id) => store?.apply(removeTrigger(id))}
                   connections={definition.connections ?? []}
@@ -797,8 +807,27 @@ function Triggers({
   onField: (id: string, key: string, value: string | number | boolean) => void
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
 }) {
-  const byUse = new Map(manifests.map((manifest) => [manifest.use, manifest]))
-  const addable = manifests.filter((manifest) => manifest.kind === 'trigger')
+  const byUse = useMemo(
+    () => new Map(manifests.map((manifest) => [manifest.use, manifest])),
+    [manifests],
+  )
+  // A Trigger whose verb is not a versioned core or component verb would be
+  // added as a Step-less malformed Trigger, so it is not offered. A core Trigger
+  // the runner does not implement is dropped before the highest version is
+  // picked, so it cannot hide the implemented one.
+  const addable = useMemo(
+    () =>
+      latestVersions(
+        manifests.filter(
+          (manifest) =>
+            manifest.kind === 'trigger' &&
+            typeof manifest.use === 'string' &&
+            (parseUse(manifest.use)?.root === 'component' ||
+              (parseUse(manifest.use)?.root === 'core' && CORE_TRIGGER_VERBS.has(manifest.use))),
+        ),
+      ),
+    [manifests],
+  )
 
   return (
     <Section heading="Triggers">
@@ -829,6 +858,13 @@ function Triggers({
     </Section>
   )
 }
+
+/** A Host's manifest entries are not validated: a name counts only when it is a non-empty string. */
+const declaredName = (manifest: Manifest): string | undefined =>
+  typeof manifest.name === 'string' && manifest.name !== '' ? manifest.name : undefined
+
+const triggerLabel = (manifest: Manifest): string =>
+  declaredName(manifest) ?? displayVerb(manifest.use)
 
 /**
  * Adding one needs the catalogue, so this control has three states the list
@@ -888,7 +924,7 @@ function AddTrigger({
       >
         {addable.map((manifest) => (
           <option key={manifest.use} value={manifest.use}>
-            {manifest.name}
+            {triggerLabel(manifest)}
           </option>
         ))}
       </Select>
@@ -953,7 +989,7 @@ function TriggerCard({
           label={`Name of ${trigger.name || trigger.id}`}
           value={trigger.name ?? ''}
           disabled={readOnly}
-          placeholder={manifest?.name ?? trigger.use}
+          placeholder={manifest ? triggerLabel(manifest) : displayVerb(trigger.use)}
           onCommit={(next) => onName(trigger.id, next)}
         />
       }
@@ -983,7 +1019,7 @@ function TriggerCard({
       {/* The verb and the id, mono, because both are what a Template writes:
           `{{ triggers.t1.… }}` addresses this row by the id shown here. */}
       <p className={styles.meta}>
-        {trigger.use} · {trigger.id}
+        {displayVerb(trigger.use)} · {trigger.id}
       </p>
 
       {manifest ? (
@@ -1001,7 +1037,10 @@ function TriggerCard({
         // Only when the checker has not already said it. Without a catalogue
         // wired there is no checker at all, and the card would otherwise be a
         // name box with no account of why it has nothing else on it.
-        !aboutTheTrigger.some((problem) => problem.code === 'COMPONENT_UNKNOWN') && (
+        !aboutTheTrigger.some(
+          (problem) =>
+            problem.code === 'COMPONENT_UNKNOWN' || problem.code === 'COMPONENT_MALFORMED',
+        ) && (
           <p className={styles.empty}>Nothing declares this trigger type, so it has no settings.</p>
         )
       )}

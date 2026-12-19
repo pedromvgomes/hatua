@@ -6,6 +6,9 @@ import {
   callSlots,
   contractSummary,
   cyclicBlocks,
+  displayVerb,
+  latestVersions,
+  parseUse,
   returnSlots,
   troubledBlocks,
 } from './blocks'
@@ -27,22 +30,22 @@ import { validateDefinition } from './validity'
 const MANIFESTS: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.s3.upload',
+    use: 'component.s3.upload@1',
     name: 'Upload',
     fields: [{ k: 'body', label: 'Body', kind: 'text', req: true }],
     outputs: [{ k: 'location', label: 'Location', t: 'text' }],
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch emails',
     fields: [],
     outputs: [{ k: 'count', label: 'Count', t: 'number' }],
   },
-  { kind: 'component', use: 'core.return', name: 'Return', fields: [], outputs: [] },
-  { kind: 'component', use: 'core.fork', name: 'Branch', fields: [], outputs: [] },
-  { kind: 'component', use: 'core.for_each', name: 'For each', fields: [], outputs: [] },
-  { kind: 'trigger', use: 'core.schedule', name: 'Schedule', fields: [], outputs: [] },
+  { kind: 'component', use: 'core.return@1', name: 'Return', fields: [], outputs: [] },
+  { kind: 'component', use: 'core.fork@1', name: 'Branch', fields: [], outputs: [] },
+  { kind: 'component', use: 'core.for_each@1', name: 'For each', fields: [], outputs: [] },
+  { kind: 'trigger', use: 'core.schedule@1', name: 'Schedule', fields: [], outputs: [] },
 ]
 
 const CATALOGUE = indexManifests(MANIFESTS)
@@ -52,7 +55,7 @@ const doc = (overrides: Partial<WorkflowDefinition> = {}): WorkflowDefinition =>
   name: 'W',
   version: 1,
   status: 'draft',
-  triggers: [{ id: 'nightly', use: 'core.schedule' }],
+  triggers: [{ id: 'nightly', use: 'core.schedule@1' }],
   vars: [{ key: 'digest_to', t: 'text', value: 'me@dane.dev' }],
   steps: [],
   ...overrides,
@@ -77,10 +80,10 @@ const ARCHIVE: WorkflowDefinition = doc({
       steps: [
         {
           id: 'put',
-          use: 'component.s3.upload',
+          use: 'component.s3.upload@1',
           with: { body: '{{ params.entry.headline }}' },
         },
-        { id: 'ret', use: 'core.return', with: { url: '{{ steps.put.location }}' } },
+        { id: 'ret', use: 'core.return@1', with: { url: '{{ steps.put.location }}' } },
       ],
     },
     {
@@ -90,16 +93,16 @@ const ARCHIVE: WorkflowDefinition = doc({
       outputs: [{ k: 'url', label: 'Archive URL', t: 'text' }],
       steps: [
         { id: 'kept', use: 'block.archive_entry', with: { entry: '{{ params.entry }}' } },
-        { id: 'ret', use: 'core.return', with: { url: '{{ steps.kept.url }}' } },
+        { id: 'ret', use: 'core.return@1', with: { url: '{{ steps.kept.url }}' } },
       ],
     },
   ],
   steps: [
-    { id: 's2', use: 'component.email.fetch' },
+    { id: 's2', use: 'component.email.fetch@1' },
     { id: 'send_1', use: 'block.notify_and_archive', with: { entry: '{{ steps.s2 }}' } },
     { id: 'audit_1', use: 'block.archive_entry', with: { entry: '{{ steps.s2 }}' } },
     { id: 'audit_2', use: 'block.archive_entry', with: { entry: '{{ steps.s2 }}' } },
-    { id: 's9', use: 'component.email.fetch' },
+    { id: 's9', use: 'component.email.fetch@1' },
   ],
 })
 
@@ -278,7 +281,7 @@ describe('recursion', () => {
           steps: [
             {
               id: 'fork',
-              use: 'core.fork',
+              use: 'core.fork@1',
               branches: [
                 { label: 'A', steps: [{ id: 'again', use: 'block.loop' }] },
                 { label: 'B', steps: [] },
@@ -323,7 +326,7 @@ describe('what a document gets wrong', () => {
   })
 
   it('refuses a return outside a block, where there is nothing to bind', () => {
-    const stray = doc({ steps: [{ id: 'ret', use: 'core.return' }] })
+    const stray = doc({ steps: [{ id: 'ret', use: 'core.return@1' }] })
     expect(codes(validateDefinition(stray, CATALOGUE).all)).toContain('RETURN_OUTSIDE_BLOCK')
   })
 
@@ -347,7 +350,7 @@ describe('what a document gets wrong', () => {
     const twice = doc({
       blocks: [
         { id: 'archive', steps: [] },
-        { id: 'archive', steps: [{ id: 'x', use: 'component.email.fetch' }] },
+        { id: 'archive', steps: [{ id: 'x', use: 'component.email.fetch@1' }] },
       ],
     })
     const found = validateDefinition(twice, CATALOGUE).all.filter(
@@ -373,10 +376,10 @@ describe('what a document gets wrong', () => {
 
   it('reports two steps on one board sharing an id, and allows one per board', () => {
     const twice = doc({
-      blocks: [{ id: 'a', steps: [{ id: 'ret', use: 'core.return' }] }],
+      blocks: [{ id: 'a', steps: [{ id: 'ret', use: 'core.return@1' }] }],
       steps: [
-        { id: 'x', use: 'component.email.fetch' },
-        { id: 'x', use: 'component.email.fetch' },
+        { id: 'x', use: 'component.email.fetch@1' },
+        { id: 'x', use: 'component.email.fetch@1' },
       ],
     })
     const found = validateDefinition(twice, CATALOGUE).all.filter(
@@ -424,7 +427,7 @@ describe('a name that would resolve two ways', () => {
             { k: 'url', label: 'First', t: 'text' },
             { k: 'url', label: 'Second', t: 'text' },
           ],
-          steps: [{ id: 'ret', use: 'core.return', with: { url: 'x' } }],
+          steps: [{ id: 'ret', use: 'core.return@1', with: { url: 'x' } }],
         },
       ],
     })
@@ -448,7 +451,7 @@ describe('every path returns', () => {
     !codes(validateDefinition(withBody(steps), CATALOGUE).all).includes('BLOCK_PATH_WITHOUT_RETURN')
 
   it('accepts a return at the board’s root level', () => {
-    expect(returned([{ id: 'ret', use: 'core.return', with: { url: 'x' } }])).toBe(true)
+    expect(returned([{ id: 'ret', use: 'core.return@1', with: { url: 'x' } }])).toBe(true)
   })
 
   /*
@@ -461,7 +464,7 @@ describe('every path returns', () => {
     branches: { when?: string; steps: WorkflowDefinition['steps'] }[],
   ): WorkflowDefinition['steps'][number] => ({
     id: 'fork',
-    use: 'core.fork',
+    use: 'core.fork@1',
     concurrent: false,
     branches: branches.map((branch, index) => ({ label: `B${index}`, ...branch })),
   })
@@ -471,7 +474,7 @@ describe('every path returns', () => {
       returned([
         pick([
           { when: '{{ params.a }}', steps: [] },
-          { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
         ]),
       ]),
     ).toBe(true)
@@ -487,8 +490,14 @@ describe('every path returns', () => {
     expect(
       returned([
         pick([
-          { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
-          { when: '{{ params.b }}', steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }] },
+          {
+            when: '{{ params.a }}',
+            steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }],
+          },
+          {
+            when: '{{ params.b }}',
+            steps: [{ id: 'r2', use: 'core.return@1', with: { url: 'y' } }],
+          },
         ]),
       ]),
     ).toBe(false)
@@ -498,8 +507,11 @@ describe('every path returns', () => {
     expect(
       returned([
         pick([
-          { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
-          { steps: [{ id: 's1', use: 'component.email.send' }] },
+          {
+            when: '{{ params.a }}',
+            steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }],
+          },
+          { steps: [{ id: 's1', use: 'component.email.send@1' }] },
         ]),
       ]),
     ).toBe(false)
@@ -508,10 +520,10 @@ describe('every path returns', () => {
   it('calls a Step after one unreachable, which is the same claim said twice', () => {
     const after = withBody([
       pick([
-        { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
-        { steps: [{ id: 's1', use: 'component.email.send' }] },
+        { steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
+        { steps: [{ id: 's1', use: 'component.email.send@1' }] },
       ]),
-      { id: 'later', use: 'component.email.send' },
+      { id: 'later', use: 'component.email.send@1' },
     ])
     expect(
       validateDefinition(after, CATALOGUE).all.filter((d) => d.code === 'STEP_AFTER_RETURN'),
@@ -522,8 +534,8 @@ describe('every path returns', () => {
     expect(
       returned([
         pick([
-          { steps: [{ id: 's1', use: 'component.email.send' }] },
-          { steps: [{ id: 's2', use: 'component.email.send' }] },
+          { steps: [{ id: 's1', use: 'component.email.send@1' }] },
+          { steps: [{ id: 's2', use: 'component.email.send@1' }] },
         ]),
       ]),
     ).toBe(false)
@@ -532,10 +544,10 @@ describe('every path returns', () => {
   it('does not call a Step after a fork whose returning branches all carry a `when` unreachable', () => {
     const after = withBody([
       pick([
-        { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
-        { when: '{{ params.b }}', steps: [{ id: 'r2', use: 'core.return', with: { url: 'y' } }] },
+        { when: '{{ params.a }}', steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
+        { when: '{{ params.b }}', steps: [{ id: 'r2', use: 'core.return@1', with: { url: 'y' } }] },
       ]),
-      { id: 'ret', use: 'core.return', with: { url: 'z' } },
+      { id: 'ret', use: 'core.return@1', with: { url: 'z' } },
     ])
     expect(codes(validateDefinition(after, CATALOGUE).all)).not.toContain('STEP_AFTER_RETURN')
   })
@@ -549,7 +561,7 @@ describe('every path returns', () => {
     expect(
       returned([
         pick([
-          { when: '', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { when: '', steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
           { steps: [] },
         ]),
       ]),
@@ -557,7 +569,7 @@ describe('every path returns', () => {
     expect(
       returned([
         pick([
-          { when: '  ', steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { when: '  ', steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
           { steps: [] },
         ]),
       ]),
@@ -574,16 +586,16 @@ describe('every path returns', () => {
       returned([
         {
           id: 'each',
-          use: 'core.for_each',
+          use: 'core.for_each@1',
           with: { list: '{{ params.xs }}' },
-          steps: [{ id: 'r', use: 'core.return', with: { url: 'x' } }],
+          steps: [{ id: 'r', use: 'core.return@1', with: { url: 'x' } }],
         },
       ]),
     ).toBe(false)
   })
 
   it('asks nothing of a block that declares no outputs', () => {
-    const effects = doc({ blocks: [{ id: 'b', steps: [{ id: 's', use: 'core.fork' }] }] })
+    const effects = doc({ blocks: [{ id: 'b', steps: [{ id: 's', use: 'core.fork@1' }] }] })
     expect(codes(validateDefinition(effects, CATALOGUE).all)).not.toContain(
       'BLOCK_PATH_WITHOUT_RETURN',
     )
@@ -591,8 +603,8 @@ describe('every path returns', () => {
 
   it('reports what sits after a return, which can never run', () => {
     const after = withBody([
-      { id: 'ret', use: 'core.return', with: { url: 'x' } },
-      { id: 'later', use: 'component.email.fetch' },
+      { id: 'ret', use: 'core.return@1', with: { url: 'x' } },
+      { id: 'later', use: 'component.email.fetch@1' },
     ])
     const found = validateDefinition(after, CATALOGUE).all.filter(
       (d) => d.code === 'STEP_AFTER_RETURN',
@@ -614,9 +626,9 @@ describe('every path returns', () => {
   it('names every Step after a return, a run terminator among them, as after the return', () => {
     expect(
       afterStop([
-        { id: 'ret', use: 'core.return', with: { url: 'x' } },
-        { id: 'end', use: 'core.end' },
-        { id: 'later', use: 'component.email.fetch' },
+        { id: 'ret', use: 'core.return@1', with: { url: 'x' } },
+        { id: 'end', use: 'core.end@1' },
+        { id: 'later', use: 'component.email.fetch@1' },
       ]),
     ).toEqual([
       ['end', 'STEP_AFTER_RETURN'],
@@ -627,10 +639,10 @@ describe('every path returns', () => {
   it('names every Step after a run terminator that is not first in its list as after the end', () => {
     expect(
       afterStop([
-        { id: 'fetch', use: 'component.email.fetch' },
-        { id: 'end', use: 'core.end' },
-        { id: 'later', use: 'component.email.fetch' },
-        { id: 'last', use: 'component.email.fetch' },
+        { id: 'fetch', use: 'component.email.fetch@1' },
+        { id: 'end', use: 'core.end@1' },
+        { id: 'later', use: 'component.email.fetch@1' },
+        { id: 'last', use: 'component.email.fetch@1' },
       ]),
     ).toEqual([
       ['later', 'STEP_AFTER_END'],
@@ -641,13 +653,13 @@ describe('every path returns', () => {
   it('names every Step after a fork whose unconditional branch returns as after the return', () => {
     expect(
       afterStop([
-        { id: 'fetch', use: 'component.email.fetch' },
+        { id: 'fetch', use: 'component.email.fetch@1' },
         pick([
-          { when: '{{ params.a }}', steps: [{ id: 'e1', use: 'core.end' }] },
-          { steps: [{ id: 'r1', use: 'core.return', with: { url: 'x' } }] },
+          { when: '{{ params.a }}', steps: [{ id: 'e1', use: 'core.end@1' }] },
+          { steps: [{ id: 'r1', use: 'core.return@1', with: { url: 'x' } }] },
         ]),
-        { id: 'later', use: 'component.email.fetch' },
-        { id: 'last', use: 'core.end' },
+        { id: 'later', use: 'component.email.fetch@1' },
+        { id: 'last', use: 'core.end@1' },
       ]),
     ).toEqual([
       ['later', 'STEP_AFTER_RETURN'],
@@ -733,7 +745,7 @@ describe('who calls a block', () => {
       steps: [
         {
           id: 'fork',
-          use: 'core.fork',
+          use: 'core.fork@1',
           branches: [
             { label: 'A', when: '{{ true }}', steps: [{ id: 'deep', use: 'block.inner' }] },
           ],
@@ -831,5 +843,73 @@ describe('troubledBlocks', () => {
     const tree = doc([{ id: 'caller', calls: ['a'] }, { id: 'a' }])
     const own = { code: 'X', message: '', blocks: 'publish', blockId: 'a' } as Diagnostic
     expect([...troubledBlocks(tree, [own])].sort()).toEqual(['a', 'caller'])
+  })
+})
+
+describe('parseUse', () => {
+  it.each([
+    ['core.try@1', { root: 'core', name: 'try', version: 1 }],
+    ['core.for_each@12', { root: 'core', name: 'for_each', version: 12 }],
+    ['component.email.send@3', { root: 'component', name: 'email.send', version: 3 }],
+    ['component.x@999999999', { root: 'component', name: 'x', version: 999999999 }],
+    ['block.fetch_all', { root: 'block', name: 'fetch_all', version: 0 }],
+  ])('reads %s', (use, expected) => {
+    expect(parseUse(use)).toEqual(expected)
+  })
+
+  it.each([
+    'core.try',
+    'ghost.act@1',
+    'component.email.send',
+    'block.x@1',
+    'core.try@0',
+    'core.try@01',
+    'component.x@1000000000',
+    'core.try@1x',
+    'component.@1',
+    'component.x@1@2',
+    '@1',
+    'block.',
+    'block.1x',
+    '',
+  ])('refuses %j', (use) => {
+    expect(parseUse(use)).toBeNull()
+  })
+})
+
+describe('displayVerb', () => {
+  it('drops the version suffix and leaves anything else alone', () => {
+    expect(displayVerb('component.email.send@3')).toBe('component.email.send')
+    expect(displayVerb('block.fetch_all')).toBe('block.fetch_all')
+    expect(displayVerb('core.try')).toBe('core.try')
+    expect(displayVerb('@3')).toBe('')
+  })
+})
+
+describe('latestVersions', () => {
+  it('keeps the highest version of each verb, in order of first appearance, and passes non-uses through', () => {
+    const uses = [
+      'component.email.send@1',
+      'core.wait@1',
+      'component.email.send@10',
+      'component.email.send@2',
+      'bare',
+      'block.x',
+    ].map((use) => ({ use }))
+    expect(latestVersions(uses).map((entry) => entry.use)).toEqual([
+      'component.email.send@10',
+      'core.wait@1',
+      'bare',
+      'block.x',
+    ])
+  })
+
+  it('keeps the first of two entries declaring the same version', () => {
+    const entries = [
+      { use: 'component.email.send@2', from: 'first' },
+      { use: 'component.email.send@1', from: 'lower' },
+      { use: 'component.email.send@2', from: 'second' },
+    ]
+    expect(latestVersions(entries)).toEqual([{ use: 'component.email.send@2', from: 'first' }])
   })
 })

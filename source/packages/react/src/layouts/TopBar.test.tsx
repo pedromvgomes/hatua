@@ -34,7 +34,7 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "ops@example.com"
 `
@@ -47,7 +47,7 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
 `
 
 /** Parses as YAML, is not a Workflow Definition. The floor's case. */
@@ -56,7 +56,7 @@ const UNREADABLE = 'name: half written\n'
 const CATALOGUE: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     fields: [{ k: 'to', label: 'To', kind: 'text', req: true }],
     outputs: [],
@@ -323,8 +323,8 @@ describe('publishing', () => {
 
   it('lists every problem rather than the first one', async () => {
     const twice = BROKEN.replace(
-      '  - id: s1\n    use: component.email.send\n',
-      '  - id: s1\n    use: component.email.send\n  - id: s2\n    use: component.email.send\n',
+      '  - id: s1\n    use: component.email.send@1\n',
+      '  - id: s1\n    use: component.email.send@1\n  - id: s2\n    use: component.email.send@1\n',
     )
     mount(host(twice))
     fireEvent.click(await screen.findByRole('button', { name: 'Publish' }))
@@ -674,7 +674,7 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ nope }} and {{ alsoNope }}"
 `
@@ -1205,7 +1205,7 @@ status: published
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "ops@example.com"
 `

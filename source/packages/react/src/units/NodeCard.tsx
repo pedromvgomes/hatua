@@ -1,5 +1,12 @@
 import type { Rect } from '@hatua/layout'
-import { type Diagnostic, isContainer, nameOf, type RunStatus, slotsFor } from '@hatua/model'
+import {
+  type Diagnostic,
+  displayVerb,
+  isContainer,
+  nameOf,
+  type RunStatus,
+  slotsFor,
+} from '@hatua/model'
 import type { Manifest, Step } from '@hatua/schema'
 import { cx } from '../primitives/classNames'
 import { boxOf } from './box'
@@ -224,7 +231,7 @@ export function NodeCard({
             }}
           >
             <span className={styles.name}>{name}</span>
-            <span className={styles.verb}>{step.use}</span>
+            <span className={styles.verb}>{displayVerb(step.use)}</span>
           </button>
 
           {run ? (

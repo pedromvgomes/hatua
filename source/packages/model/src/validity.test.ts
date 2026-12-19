@@ -38,7 +38,7 @@ const manifest = (over: Partial<Manifest> & Pick<Manifest, 'use'>): Manifest => 
 
 const CATALOGUE = indexManifests([
   manifest({
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     fields: [
       { k: 'to', label: 'To', kind: 'text', req: true },
       { k: 'subject', label: 'Subject', kind: 'text', req: true },
@@ -46,7 +46,7 @@ const CATALOGUE = indexManifests([
     ],
   }),
   manifest({
-    use: 'notify',
+    use: 'component.notify@1',
     fields: [
       { k: 'mode', label: 'Mode', kind: 'enum', options: [{ value: 'now', label: 'Now' }] },
       // Shown only while `mode` is `later`, so it is not missing while it is
@@ -54,10 +54,16 @@ const CATALOGUE = indexManifests([
       { k: 'at', label: 'At', kind: 'text', req: true, when: ['mode', 'later'] },
     ],
   }),
-  manifest({ use: 'flag', fields: [{ k: 'on', label: 'On', kind: 'bool', req: true }] }),
-  manifest({ use: 'headers', fields: [{ k: 'rows', label: 'Rows', kind: 'map', req: true }] }),
-  manifest({ use: 'core.fork' }),
-  manifest({ use: 'core.for_each' }),
+  manifest({
+    use: 'component.flag@1',
+    fields: [{ k: 'on', label: 'On', kind: 'bool', req: true }],
+  }),
+  manifest({
+    use: 'component.headers@1',
+    fields: [{ k: 'rows', label: 'Rows', kind: 'map', req: true }],
+  }),
+  manifest({ use: 'core.fork@1' }),
+  manifest({ use: 'core.for_each@1' }),
 ])
 
 const workflow = (steps: WorkflowDefinition['steps']): WorkflowDefinition => ({
@@ -71,7 +77,7 @@ const workflow = (steps: WorkflowDefinition['steps']): WorkflowDefinition => ({
 describe('missing required fields', () => {
   it('reports a required field with nothing in it', () => {
     const found = missingRequiredFields(
-      workflow([{ id: 's1', use: 'component.email.send', with: { to: 'a@b.c' } }]),
+      workflow([{ id: 's1', use: 'component.email.send@1', with: { to: 'a@b.c' } }]),
       CATALOGUE,
     )
     expect(found.map((d) => d.fieldKey)).toEqual(['subject'])
@@ -81,7 +87,7 @@ describe('missing required fields', () => {
 
   it('says nothing about an optional field', () => {
     const found = missingRequiredFields(
-      workflow([{ id: 's1', use: 'component.email.send', with: { to: 'a', subject: 'b' } }]),
+      workflow([{ id: 's1', use: 'component.email.send@1', with: { to: 'a', subject: 'b' } }]),
       CATALOGUE,
     )
     expect(found).toEqual([])
@@ -89,7 +95,7 @@ describe('missing required fields', () => {
 
   it('treats whitespace as empty, because a space is not an answer', () => {
     const found = missingRequiredFields(
-      workflow([{ id: 's1', use: 'component.email.send', with: { to: '   ', subject: 'b' } }]),
+      workflow([{ id: 's1', use: 'component.email.send@1', with: { to: '   ', subject: 'b' } }]),
       CATALOGUE,
     )
     expect(found.map((d) => d.fieldKey)).toEqual(['to'])
@@ -99,12 +105,16 @@ describe('missing required fields', () => {
     // A bool left off is genuinely unset; a bool set to false is answered, and
     // a falsy check would make "no" impossible to say.
     expect(
-      missingRequiredFields(workflow([{ id: 's1', use: 'flag', with: { on: false } }]), CATALOGUE),
+      missingRequiredFields(
+        workflow([{ id: 's1', use: 'component.flag@1', with: { on: false } }]),
+        CATALOGUE,
+      ),
     ).toEqual([])
     expect(
-      missingRequiredFields(workflow([{ id: 's1', use: 'flag', with: {} }]), CATALOGUE).map(
-        (d) => d.fieldKey,
-      ),
+      missingRequiredFields(
+        workflow([{ id: 's1', use: 'component.flag@1', with: {} }]),
+        CATALOGUE,
+      ).map((d) => d.fieldKey),
     ).toEqual(['on'])
   })
 
@@ -113,14 +123,14 @@ describe('missing required fields', () => {
     // is a marker nobody can act on.
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'notify', with: { mode: 'now' } }]),
+        workflow([{ id: 's1', use: 'component.notify@1', with: { mode: 'now' } }]),
         CATALOGUE,
       ),
     ).toEqual([])
 
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'notify', with: { mode: 'later' } }]),
+        workflow([{ id: 's1', use: 'component.notify@1', with: { mode: 'later' } }]),
         CATALOGUE,
       ).map((d) => d.fieldKey),
     ).toEqual(['at'])
@@ -129,7 +139,7 @@ describe('missing required fields', () => {
   it('treats an empty list as unfilled, because a map field with no entries says nothing', () => {
     expect(
       missingRequiredFields(
-        workflow([{ id: 's1', use: 'headers', with: { rows: [] } }]),
+        workflow([{ id: 's1', use: 'component.headers@1', with: { rows: [] } }]),
         CATALOGUE,
       ).map((d) => d.fieldKey),
     ).toEqual(['rows'])
@@ -137,7 +147,11 @@ describe('missing required fields', () => {
     expect(
       missingRequiredFields(
         workflow([
-          { id: 's1', use: 'headers', with: { rows: [{ key: 'a', value: 'b', type: 'text' }] } },
+          {
+            id: 's1',
+            use: 'component.headers@1',
+            with: { rows: [{ key: 'a', value: 'b', type: 'text' }] },
+          },
         ]),
         CATALOGUE,
       ),
@@ -147,7 +161,9 @@ describe('missing required fields', () => {
   it('hides a `when` field whose gating key is not set at all', () => {
     // `with: {}` means `mode` is absent rather than wrong. The field it gates
     // is not on screen, so it is not missing.
-    expect(missingRequiredFields(workflow([{ id: 's1', use: 'notify' }]), CATALOGUE)).toEqual([])
+    expect(
+      missingRequiredFields(workflow([{ id: 's1', use: 'component.notify@1' }]), CATALOGUE),
+    ).toEqual([])
   })
 
   it('reaches Steps nested in Branches and loops', () => {
@@ -155,16 +171,16 @@ describe('missing required fields', () => {
       workflow([
         {
           id: 's1',
-          use: 'core.fork',
+          use: 'core.fork@1',
           branches: [
-            { label: 'L', steps: [{ id: 's2', use: 'component.email.send' }] },
+            { label: 'L', steps: [{ id: 's2', use: 'component.email.send@1' }] },
             {
               label: 'R',
               steps: [
                 {
                   id: 's3',
-                  use: 'core.for_each',
-                  steps: [{ id: 's4', use: 'component.email.send' }],
+                  use: 'core.for_each@1',
+                  steps: [{ id: 's4', use: 'component.email.send@1' }],
                 },
               ],
             },
@@ -178,7 +194,7 @@ describe('missing required fields', () => {
 
   it('checks Triggers too, because their fields are required the same way', () => {
     const doc = workflow([])
-    doc.triggers = [{ id: 't1', use: 'component.email.send' }]
+    doc.triggers = [{ id: 't1', use: 'component.email.send@1' }]
     const found = missingRequiredFields(doc, CATALOGUE)
 
     // Under `triggerId`, not `stepId`: a Trigger is not a Step, and the region
@@ -190,7 +206,9 @@ describe('missing required fields', () => {
   it('says nothing about a Step whose Component is unknown', () => {
     // Its own rule reports that once. Guessing that every field is missing
     // would bury the one diagnostic that explains the rest.
-    expect(missingRequiredFields(workflow([{ id: 's1', use: 'nope' }]), CATALOGUE)).toEqual([])
+    expect(
+      missingRequiredFields(workflow([{ id: 's1', use: 'component.nope@1' }]), CATALOGUE),
+    ).toEqual([])
   })
 })
 
@@ -198,14 +216,75 @@ describe('unknown components', () => {
   it('reports a verb no manifest declares, and blocks editing', () => {
     // Unreachable by building — the Library only offers what the catalogue
     // declares — so it means a hand-edit or a Host that dropped a component.
-    const found = unknownComponents(workflow([{ id: 's1', use: 'ghost.act' }]), CATALOGUE)
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.ghost.act@1' }]),
+      CATALOGUE,
+    )
     expect(found[0]).toMatchObject({ code: 'COMPONENT_UNKNOWN', blocks: 'edit', stepId: 's1' })
     expect(found[0]?.message).toMatch(/ghost\.act/)
   })
 
+  it('reports a verb outside the grammar as malformed, quoting what was written', () => {
+    const found = unknownComponents(
+      workflow([
+        { id: 's1', use: 'component.email.send' },
+        { id: 's2', use: 'component.gone@2' },
+      ]),
+      CATALOGUE,
+    )
+    expect(found[0]).toMatchObject({ code: 'COMPONENT_MALFORMED', blocks: 'edit', stepId: 's1' })
+    expect(found[0]?.message).toContain('"component.email.send"')
+    expect(found[1]).toMatchObject({ code: 'COMPONENT_UNKNOWN', stepId: 's2' })
+    expect(found[1]?.message).toBe('This version of component.gone is not available.')
+  })
+
+  it('names the Component by the display name of another declared version', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@2', name: 'Send email' }),
+      manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
+      manifest({ use: 'component.email.send@4', name: '' }),
+    ])
+    const found = unknownComponents(
+      {
+        ...workflow([{ id: 's1', use: 'component.email.send@1' }]),
+        triggers: [{ id: 't1', use: 'component.email.send@9' }],
+      },
+      declared,
+    )
+    expect(found.map((one) => one.message)).toEqual([
+      'This version of Send email v3 is not available.',
+      'This version of Send email v3 is not available.',
+    ])
+  })
+
+  it('names the Component by its highest named version whatever order they are declared in', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@3', name: 'Send email v3' }),
+      manifest({ use: 'component.email.send@2', name: 'Send email' }),
+    ])
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.email.send@1' }]),
+      declared,
+    )
+    expect(found.map((one) => one.message)).toEqual([
+      'This version of Send email v3 is not available.',
+    ])
+  })
+
+  it('ignores a manifest name that is not a string', () => {
+    const declared = indexManifests([
+      manifest({ use: 'component.email.send@2', name: { en: 'Send email' } as unknown as string }),
+    ])
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.email.send@1' }]),
+      declared,
+    )
+    expect(found[0]?.message).toBe('This version of component.email.send is not available.')
+  })
+
   it('says nothing when every verb is declared', () => {
     expect(
-      unknownComponents(workflow([{ id: 's1', use: 'component.email.send' }]), CATALOGUE),
+      unknownComponents(workflow([{ id: 's1', use: 'component.email.send@1' }]), CATALOGUE),
     ).toEqual([])
   })
 })
@@ -213,14 +292,14 @@ describe('unknown components', () => {
 describe('the two structural verbs', () => {
   it('wants two Branches on a fork, because one is not a choice', () => {
     const found = malformedContainers(
-      workflow([{ id: 's1', use: 'core.fork', branches: [{ label: 'only', steps: [] }] }]),
+      workflow([{ id: 's1', use: 'core.fork@1', branches: [{ label: 'only', steps: [] }] }]),
     )
     expect(found[0]).toMatchObject({ code: 'FORK_NEEDS_TWO_BRANCHES', blocks: 'publish' })
     expect(found[0]?.message).toMatch(/at least two branches/)
   })
 
   it('says something different when a fork has no Branches at all', () => {
-    const found = malformedContainers(workflow([{ id: 's1', use: 'core.fork' }]))
+    const found = malformedContainers(workflow([{ id: 's1', use: 'core.fork@1' }]))
     expect(found[0]).toMatchObject({ code: 'FORK_HAS_NO_BRANCHES', blocks: 'publish' })
     expect(found[0]?.message).toMatch(/no branches/)
   })
@@ -231,7 +310,7 @@ describe('the two structural verbs', () => {
         workflow([
           {
             id: 's1',
-            use: 'core.fork',
+            use: 'core.fork@1',
             branches: [
               { label: 'A', when: '{{ x }}', steps: [] },
               { label: 'B', steps: [] },
@@ -250,7 +329,7 @@ describe('the two structural verbs', () => {
         workflow([
           {
             id: 's1',
-            use: 'core.fork',
+            use: 'core.fork@1',
             branches: [
               { label: 'A', when: '{{ x }}', steps: [] },
               { label: 'always', steps: [] },
@@ -269,7 +348,7 @@ describe('the two structural verbs', () => {
           workflow([
             {
               id: 's1',
-              use: 'core.fork',
+              use: 'core.fork@1',
               concurrent,
               branches: [
                 { label: 'A', steps: [] },
@@ -287,9 +366,9 @@ describe('the two structural verbs', () => {
       workflow([
         {
           id: 's1',
-          use: 'core.for_each',
+          use: 'core.for_each@1',
           concurrent: false,
-          steps: [{ id: 's2', use: 'component.email.send' }],
+          steps: [{ id: 's2', use: 'component.email.send@1' }],
         },
       ]),
     )
@@ -299,7 +378,7 @@ describe('the two structural verbs', () => {
   })
 
   it('reports a loop with nothing inside it', () => {
-    const found = malformedContainers(workflow([{ id: 's1', use: 'core.for_each', steps: [] }]))
+    const found = malformedContainers(workflow([{ id: 's1', use: 'core.for_each@1', steps: [] }]))
     expect(found[0]).toMatchObject({ code: 'LOOP_HAS_NO_BODY', blocks: 'publish' })
   })
 
@@ -307,7 +386,11 @@ describe('the two structural verbs', () => {
     expect(
       malformedContainers(
         workflow([
-          { id: 's1', use: 'core.for_each', steps: [{ id: 's2', use: 'component.email.send' }] },
+          {
+            id: 's1',
+            use: 'core.for_each@1',
+            steps: [{ id: 's2', use: 'component.email.send@1' }],
+          },
         ]),
       ),
     ).toEqual([])
@@ -322,9 +405,9 @@ describe('the two structural verbs', () => {
         workflow([
           {
             id: 's1',
-            use: 'core.fork',
+            use: 'core.fork@1',
             branches: [
-              { label: 'A', when: '{{ x }}', steps: [{ id: 's2', use: 'component.email.send' }] },
+              { label: 'A', when: '{{ x }}', steps: [{ id: 's2', use: 'component.email.send@1' }] },
               { label: 'otherwise', steps: [] },
             ],
           },
@@ -343,7 +426,7 @@ describe('a return or an end in a concurrent branch', () => {
     concurrent?: boolean,
   ): WorkflowDefinition['steps'][number] => ({
     id: 'f',
-    use: 'core.fork',
+    use: 'core.fork@1',
     ...(concurrent === undefined ? {} : { concurrent }),
     branches: branches.map((steps, index) => ({ label: `B${index}`, steps })),
   })
@@ -353,17 +436,17 @@ describe('a return or an end in a concurrent branch', () => {
       reported(
         workflow([
           fork([
-            [{ id: 'end', use: 'core.end' }],
+            [{ id: 'end', use: 'core.end@1' }],
             [
               {
                 id: 'each',
-                use: 'core.for_each',
+                use: 'core.for_each@1',
                 steps: [
                   {
                     id: 'guard',
-                    use: 'core.try',
+                    use: 'core.try@1',
                     steps: [],
-                    handler: [{ id: 'ret', use: 'core.return' }],
+                    handler: [{ id: 'ret', use: 'core.return@1' }],
                   },
                 ],
               },
@@ -378,7 +461,7 @@ describe('a return or an end in a concurrent branch', () => {
   })
 
   it('reports one under a nested `concurrent: false` fork, which still runs beside its siblings', () => {
-    const inner = { ...fork([[{ id: 'end', use: 'core.end' }], []], false), id: 'inner' }
+    const inner = { ...fork([[{ id: 'end', use: 'core.end@1' }], []], false), id: 'inner' }
     expect(reported(workflow([fork([[inner], []])]))).toEqual([
       ['RETURN_IN_CONCURRENT_BRANCH', 'end', undefined],
     ])
@@ -387,7 +470,9 @@ describe('a return or an end in a concurrent branch', () => {
   it('leaves a fail and a stop alone, which cancel the siblings and fail the fork', () => {
     expect(
       reported(
-        workflow([fork([[{ id: 'fail', use: 'core.fail' }], [{ id: 'stop', use: 'core.stop' }]])]),
+        workflow([
+          fork([[{ id: 'fail', use: 'core.fail@1' }], [{ id: 'stop', use: 'core.stop@1' }]]),
+        ]),
       ),
     ).toEqual([])
   })
@@ -398,10 +483,10 @@ describe('a return or an end in a concurrent branch', () => {
         workflow([
           fork(
             [
-              [{ id: 'end', use: 'core.end' }],
-              [{ id: 'ret', use: 'core.return' }],
-              [{ id: 'fail', use: 'core.fail' }],
-              [{ id: 'stop', use: 'core.stop' }],
+              [{ id: 'end', use: 'core.end@1' }],
+              [{ id: 'ret', use: 'core.return@1' }],
+              [{ id: 'fail', use: 'core.fail@1' }],
+              [{ id: 'stop', use: 'core.stop@1' }],
             ],
             false,
           ),
@@ -413,8 +498,8 @@ describe('a return or an end in a concurrent branch', () => {
   it('leaves a return in a Block a branch calls alone, and names the Board of one inside it', () => {
     const doc = workflow([fork([[{ id: 'call', use: 'block.b' }], []])])
     doc.blocks = [
-      { id: 'b', steps: [{ id: 'ret', use: 'core.return' }] },
-      { id: 'c', steps: [fork([[{ id: 'ret', use: 'core.return' }], []])] },
+      { id: 'b', steps: [{ id: 'ret', use: 'core.return@1' }] },
+      { id: 'c', steps: [fork([[{ id: 'ret', use: 'core.return@1' }], []])] },
     ]
     expect(reported(doc)).toEqual([['RETURN_IN_CONCURRENT_BRANCH', 'ret', 'c']])
   })
@@ -429,11 +514,11 @@ describe('a return or an end in a concurrent branch', () => {
         steps: [
           {
             id: 'guard',
-            use: 'core.try',
+            use: 'core.try@1',
             steps: [],
             handler: [
-              { id: 'end', use: 'core.end' },
-              { id: 'again', use: 'core.end' },
+              { id: 'end', use: 'core.end@1' },
+              { id: 'again', use: 'core.end@1' },
             ],
           },
         ],
@@ -452,7 +537,7 @@ describe('a return or an end in a concurrent branch', () => {
       fork([[{ id: 'missing', use: 'block.nope' }], [{ id: 'loop', use: 'block.a' }]]),
     ])
     doc.blocks = [
-      { id: 'ends', steps: [{ id: 'end', use: 'core.end' }] },
+      { id: 'ends', steps: [{ id: 'end', use: 'core.end@1' }] },
       { id: 'a', steps: [{ id: 'toB', use: 'block.b' }] },
       { id: 'b', steps: [{ id: 'toA', use: 'block.a' }] },
     ]
@@ -460,7 +545,7 @@ describe('a return or an end in a concurrent branch', () => {
   })
 
   it('leaves a return outside any branch alone', () => {
-    expect(reported(workflow([{ id: 'end', use: 'core.end' }]))).toEqual([])
+    expect(reported(workflow([{ id: 'end', use: 'core.end@1' }]))).toEqual([])
   })
 })
 
@@ -468,8 +553,8 @@ describe('a Step’s policy', () => {
   it('belongs only to a Step that makes a handler call, read from the verb’s root', () => {
     const found = misplacedPolicies(
       workflow([
-        { id: 's1', use: 'component.email.send', policy: { attempts: 3 } },
-        { id: 's2', use: 'core.end', policy: { attempts: 2 } },
+        { id: 's1', use: 'component.email.send@1', policy: { attempts: 3 } },
+        { id: 's2', use: 'core.end@1', policy: { attempts: 2 } },
         { id: 's3', use: 'block.notify', policy: { timeout_ms: 100 } },
       ]),
     )
@@ -484,10 +569,10 @@ describe('validateDefinition', () => {
   it('indexes every rule by the Step it belongs to', () => {
     const { byStep } = validateDefinition(
       workflow([
-        { id: 's1', use: 'component.email.send', with: { to: 'a' } },
-        { id: 's2', use: 'core.fork', branches: [{ label: 'only', steps: [] }] },
-        { id: 's3', use: 'ghost.act' },
-        { id: 's4', use: 'component.email.send', with: { to: 'a', subject: 'b' } },
+        { id: 's1', use: 'component.email.send@1', with: { to: 'a' } },
+        { id: 's2', use: 'core.fork@1', branches: [{ label: 'only', steps: [] }] },
+        { id: 's3', use: 'component.ghost.act@1' },
+        { id: 's4', use: 'component.email.send@1', with: { to: 'a', subject: 'b' } },
       ]),
       CATALOGUE,
     )
@@ -501,7 +586,7 @@ describe('validateDefinition', () => {
 
   it('collects several problems on one Step', () => {
     const { byStep } = validateDefinition(
-      workflow([{ id: 's1', use: 'component.email.send' }]),
+      workflow([{ id: 's1', use: 'component.email.send@1' }]),
       CATALOGUE,
     )
     expect(byStep.get('s1')).toHaveLength(2)
@@ -509,12 +594,59 @@ describe('validateDefinition', () => {
 
   it('is empty for a workflow with nothing wrong', () => {
     const validity = validateDefinition(
-      workflow([{ id: 's1', use: 'component.email.send', with: { to: 'a', subject: 'b' } }]),
+      workflow([{ id: 's1', use: 'component.email.send@1', with: { to: 'a', subject: 'b' } }]),
       CATALOGUE,
     )
     expect(validity.byStep.size).toBe(0)
     expect(validity.byTrigger.size).toBe(0)
     expect(validity.all).toEqual([])
+  })
+
+  it('raises COMPONENT_UNKNOWN for a declared core Step version nothing implements', () => {
+    const catalogue = indexManifests([manifest({ use: 'core.repeat@2', name: 'Repeat' })])
+
+    const found = unknownComponents(workflow([{ id: 's1', use: 'core.repeat@2' }]), catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ stepId: 's1' })
+  })
+
+  it('raises COMPONENT_UNKNOWN for a Step whose manifest is a trigger', () => {
+    const catalogue = indexManifests([
+      manifest({ kind: 'trigger', use: 'component.mail.received@1', name: 'Mail received' }),
+    ])
+
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.mail.received@1' }]),
+      catalogue,
+    )
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ stepId: 's1' })
+  })
+
+  it('raises COMPONENT_UNKNOWN for a Trigger whose manifest is a component', () => {
+    const catalogue = indexManifests([
+      manifest({ use: 'component.mail.send@1', name: 'Send mail' }),
+    ])
+    const doc = { ...workflow([]), triggers: [{ id: 'start', use: 'component.mail.send@1' }] }
+
+    const found = unknownComponents(doc, catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ triggerId: 'start' })
+  })
+
+  it('raises COMPONENT_UNKNOWN for a declared core Trigger version nothing implements', () => {
+    const catalogue = indexManifests([
+      manifest({ kind: 'trigger', use: 'core.manual@2', name: 'Manual' }),
+    ])
+    const doc = { ...workflow([]), triggers: [{ id: 't1', use: 'core.manual@2' }] }
+
+    const found = unknownComponents(doc, catalogue)
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ triggerId: 't1' })
   })
 
   /*
@@ -525,10 +657,10 @@ describe('validateDefinition', () => {
    */
   it('keeps Trigger diagnostics out of the Step map', () => {
     const doc = {
-      ...workflow([{ id: 's1', use: 'component.email.send', with: { to: 'a', subject: 'b' } }]),
+      ...workflow([{ id: 's1', use: 'component.email.send@1', with: { to: 'a', subject: 'b' } }]),
       triggers: [
-        { id: 't1', use: 'ghost.received' },
-        { id: 's1', use: 'ghost.received' },
+        { id: 't1', use: 'component.ghost.received@1' },
+        { id: 's1', use: 'component.ghost.received@1' },
       ],
     }
 
@@ -544,20 +676,20 @@ describe('validateDefinition', () => {
 
 describe('the core verbs’ manifests', () => {
   const CORE_VERBS = [
-    'core.fork',
-    'core.repeat',
-    'core.for_each',
-    'core.try',
-    'core.end',
-    'core.fail',
-    'core.stop',
-    'core.wait',
-    'core.signal',
-    'core.map',
-    'core.set_var',
-    'core.return',
-    'core.manual',
-    'core.schedule',
+    'core.fork@1',
+    'core.repeat@1',
+    'core.for_each@1',
+    'core.try@1',
+    'core.end@1',
+    'core.fail@1',
+    'core.stop@1',
+    'core.wait@1',
+    'core.signal@1',
+    'core.map@1',
+    'core.set_var@1',
+    'core.return@1',
+    'core.manual@1',
+    'core.schedule@1',
   ]
 
   it('declare exactly the fourteen core verbs, each once', () => {
@@ -578,8 +710,8 @@ describe('the core verbs’ manifests', () => {
     version: 1,
     status: 'draft',
     triggers: [
-      { id: 'by_hand', use: 'core.manual' },
-      { id: 'nightly', use: 'core.schedule', with: { cron: '0 7 * * 1-5' } },
+      { id: 'by_hand', use: 'core.manual@1' },
+      { id: 'nightly', use: 'core.schedule@1', with: { cron: '0 7 * * 1-5' } },
     ],
     vars: [
       { key: 'count', t: 'number', value: 0 },
@@ -589,19 +721,23 @@ describe('the core verbs’ manifests', () => {
       {
         id: 'archive',
         outputs: [{ k: 'url', label: 'URL', t: 'text' }],
-        steps: [{ id: 'ret', use: 'core.return', with: { url: 'archive/latest' } }],
+        steps: [{ id: 'ret', use: 'core.return@1', with: { url: 'archive/latest' } }],
       },
     ],
     steps: [
       {
         id: 'loop',
-        use: 'core.for_each',
+        use: 'core.for_each@1',
         with: { list: '{{ var.inbox }}' },
         steps: [
-          { id: 'bump', use: 'core.set_var', with: { key: 'count', value: '{{ var.count + 1 }}' } },
+          {
+            id: 'bump',
+            use: 'core.set_var@1',
+            with: { key: 'count', value: '{{ var.count + 1 }}' },
+          },
           {
             id: 'shape',
-            use: 'core.map',
+            use: 'core.map@1',
             with: {
               entries: [{ key: 'subject', value: '{{ steps.loop.item.subject }}', type: 'text' }],
             },
@@ -610,18 +746,18 @@ describe('the core verbs’ manifests', () => {
       },
       {
         id: 'again',
-        use: 'core.repeat',
+        use: 'core.repeat@1',
         until: '{{ var.count > 3 }}',
         steps: [
           {
             id: 'attempt',
-            use: 'core.try',
+            use: 'core.try@1',
             with: { attempts: 2 },
             steps: [{ id: 'call', use: 'block.archive' }],
             handler: [
               {
                 id: 'why',
-                use: 'core.map',
+                use: 'core.map@1',
                 with: {
                   entries: [
                     { key: 'reason', value: '{{ steps.attempt.error.message }}', type: 'text' },
@@ -634,17 +770,21 @@ describe('the core verbs’ manifests', () => {
       },
       {
         id: 'decide',
-        use: 'core.fork',
+        use: 'core.fork@1',
         concurrent: false,
         branches: [
-          { label: 'Busy', when: '{{ var.count > 1 }}', steps: [{ id: 'stop', use: 'core.end' }] },
+          {
+            label: 'Busy',
+            when: '{{ var.count > 1 }}',
+            steps: [{ id: 'stop', use: 'core.end@1' }],
+          },
           {
             label: 'Broken',
             when: '{{ var.count < 0 }}',
             steps: [
               {
                 id: 'broken',
-                use: 'core.fail',
+                use: 'core.fail@1',
                 with: {
                   message: 'The count went negative',
                   outcome: [{ key: 'count', value: '{{ var.count }}', type: 'number' }],
@@ -655,7 +795,7 @@ describe('the core verbs’ manifests', () => {
           {
             label: 'Runaway',
             when: '{{ var.count > 100 }}',
-            steps: [{ id: 'runaway', use: 'core.stop', with: { message: 'The count ran away' } }],
+            steps: [{ id: 'runaway', use: 'core.stop@1', with: { message: 'The count ran away' } }],
           },
           { label: 'Otherwise', steps: [] },
         ],
@@ -673,10 +813,10 @@ describe('the core verbs’ manifests', () => {
 
   it('puts a core.signal payload in scope for later steps with no Host manifests', () => {
     const doc = workflow([
-      { id: 'wait_for_it', use: 'core.signal', with: { name: 'approved' } },
+      { id: 'wait_for_it', use: 'core.signal@1', with: { name: 'approved' } },
       {
         id: 'shape',
-        use: 'core.map',
+        use: 'core.map@1',
         with: {
           entries: [{ key: 'who', value: '{{ steps.wait_for_it.payload.who }}', type: 'text' }],
         },
@@ -693,9 +833,9 @@ describe('the core verbs’ manifests', () => {
       ...workflow([
         {
           id: 'attempt',
-          use: 'core.try',
+          use: 'core.try@1',
           with: { attempts: '{{ var.label }}' },
-          steps: [{ id: 'stop', use: 'core.end' }],
+          steps: [{ id: 'stop', use: 'core.end@1' }],
         },
       ]),
       vars: [{ key: 'label', t: 'text', value: 'three' }],
@@ -725,7 +865,7 @@ describe('the core verbs’ manifests', () => {
     // where the core set names them `list` and `item`.
     const host = indexManifests([
       manifest({
-        use: 'core.for_each',
+        use: 'core.for_each@1',
         name: 'For each',
         fields: [{ k: 'over', label: 'Over', kind: 'ref' }],
         outputs: [{ k: 'entry', label: 'Entry', t: 'text' }],
@@ -734,11 +874,11 @@ describe('the core verbs’ manifests', () => {
     const doc = workflow([
       {
         id: 'loop',
-        use: 'core.for_each',
+        use: 'core.for_each@1',
         steps: [
           {
             id: 'shape',
-            use: 'core.map',
+            use: 'core.map@1',
             with: { entries: [{ key: 'subject', value: '{{ steps.loop.entry }}', type: 'text' }] },
           },
         ],
@@ -752,17 +892,17 @@ describe('the core verbs’ manifests', () => {
   })
 
   it('leave the caller’s index as the caller built it', () => {
-    const host = indexManifests([manifest({ use: 'component.email.send' })])
+    const host = indexManifests([manifest({ use: 'component.email.send@1' })])
     validateDefinition(everyCoreVerb(), host)
-    expect([...host.keys()]).toEqual(['component.email.send'])
+    expect([...host.keys()]).toEqual(['component.email.send@1'])
   })
 
   // Each verb that ends the run ends the path it sits on, so a Step after one
   // in the same list is unreachable and refuses publish.
-  it.each(['core.end', 'core.fail', 'core.stop'])('end the path at %s', (verb) => {
+  it.each(['core.end@1', 'core.fail@1', 'core.stop@1'])('end the path at %s', (verb) => {
     const doc = workflow([
       { id: 'last', use: verb, with: { message: 'Done' } },
-      { id: 'later', use: 'core.set_var' },
+      { id: 'later', use: 'core.set_var@1' },
     ])
     const after = validateDefinition(doc, new Map()).all.filter((d) => d.code === 'STEP_AFTER_END')
     expect(after).toHaveLength(1)
@@ -796,14 +936,14 @@ describe('a core.manual trigger’s inputs', () => {
     name: 'Manual inputs',
     version: 1,
     status: 'draft',
-    triggers: [{ id: 'by_hand', use: 'core.manual', with: { inputs } }],
+    triggers: [{ id: 'by_hand', use: 'core.manual@1', with: { inputs } }],
     steps: [
       {
         id: 'shape',
-        use: 'core.map',
+        use: 'core.map@1',
         with: { entries: [{ key: 'out', value: entry, type: entryType }] },
       },
-      { id: 'again', use: 'core.repeat', until, steps: [{ id: 'stop', use: 'core.end' }] },
+      { id: 'again', use: 'core.repeat@1', until, steps: [{ id: 'stop', use: 'core.end@1' }] },
     ],
   })
 
@@ -878,7 +1018,7 @@ describe('a core.manual trigger’s inputs', () => {
       triggers: [
         {
           id: 'by_hand',
-          use: 'core.manual',
+          use: 'core.manual@1',
           with: {
             inputs: [
               { k: 'a', label: 'A', t: 'text' },
@@ -969,7 +1109,7 @@ describe('a Host’s functions', () => {
 
   /** A `core.map` whose one entry is the Template given, held to the type given. */
   const mapsOneEntry = (value: string, type: string): WorkflowDefinition =>
-    workflow([{ id: 'shape', use: 'core.map', with: { entries: [{ key: 'out', value, type }] } }])
+    workflow([{ id: 'shape', use: 'core.map@1', with: { entries: [{ key: 'out', value, type }] } }])
 
   const found = (doc: WorkflowDefinition, functions?: readonly FunctionSpec[]) =>
     validateDefinition(doc, new Map(), functions ? { functions } : {}).all

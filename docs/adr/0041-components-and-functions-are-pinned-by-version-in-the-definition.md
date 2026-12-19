@@ -29,7 +29,9 @@ pattern on the definition, so the document still projects and the canvas marks t
 message quotes the `use` exactly as written, suffix and all — the one problem message that does:
 a malformed `use` is not a versioned verb, and what was typed is the only thing that finds it.
 
-**A version is an immutable positive integer.** Any change to a Component's **Contract** or to
+**A version is an immutable positive integer of at most nine digits** — a bound every
+language holds exactly, which the grammar states as a pattern rather than a range check each
+parser has to agree on. Any change to a Component's **Contract** or to
 behaviour a run could observe is a new `@N+1`, declared beside the old one; the old one stays
 declared and handled for as long as a run or a **Published Version** uses it. A change nothing can
 observe is not a version.

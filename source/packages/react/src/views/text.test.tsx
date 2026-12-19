@@ -33,7 +33,7 @@ version: 4
 status: draft
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
 `
 

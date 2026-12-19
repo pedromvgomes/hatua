@@ -76,7 +76,7 @@ func (e *events) all() []string {
 // receives the resolved `to`.
 func sendHandlers(send func(ctx context.Context, to string) error) map[string]Handler {
 	handlers := standardHandlers(&recorder{})
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		to, _ := f["to"].(string)
 		if err := send(ctx, to); err != nil {
 			return nil, err
@@ -96,7 +96,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: x, t: text, value: base }
   - { key: y, t: text, value: base }
@@ -128,15 +128,15 @@ func TestConcurrentForkRunsItsBranchesAtOnceAndJoinsWhenAllHaveEnded(t *testing.
 	}))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
-        steps: [{ id: a, use: mail.send, with: { to: a } }]
+        steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]
       - label: B
-        steps: [{ id: b, use: mail.send, with: { to: b } }]
+        steps: [{ id: b, use: component.mail.send@1, with: { to: b } }]
       - label: C
-        steps: [{ id: c, use: mail.send, with: { to: c } }]
-  - { id: after, use: mail.send, with: { to: after } }`))
+        steps: [{ id: c, use: component.mail.send@1, with: { to: c } }]
+  - { id: after, use: component.mail.send@1, with: { to: after } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -202,11 +202,11 @@ func TestConcurrentForkRunsNoMoreBranchesAtOnceThanItsBound(t *testing.T) {
 	for i := range total {
 		fmt.Fprintf(&branches, `
       - label: B%[1]d
-        steps: [{ id: b%[1]d, use: mail.send, with: { to: b%[1]d } }]`, i)
+        steps: [{ id: b%[1]d, use: component.mail.send@1, with: { to: b%[1]d } }]`, i)
 	}
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:`+branches.String()))
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
@@ -221,19 +221,19 @@ func TestNestedConcurrentForkTakesSlotsOfItsOwn(t *testing.T) {
 	engine, _ := storeEngine(t, sendHandlers(func(context.Context, string) error { return nil }), nil, WithMaxConcurrentBranches(1))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: outer
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Nests
         steps:
           - id: inner
-            use: core.fork
+            use: core.fork@1
             branches:
               - label: One
-                steps: [{ id: one, use: mail.send, with: { to: one } }]
+                steps: [{ id: one, use: component.mail.send@1, with: { to: one } }]
               - label: Two
-                steps: [{ id: two, use: mail.send, with: { to: two } }]
+                steps: [{ id: two, use: component.mail.send@1, with: { to: two } }]
       - label: Plain
-        steps: [{ id: plain, use: mail.send, with: { to: plain } }]`))
+        steps: [{ id: plain, use: component.mail.send@1, with: { to: plain } }]`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -268,16 +268,16 @@ func TestConcurrentForkFailureStopsItsSiblingsWithoutCancellingTheRun(t *testing
 	}), store, WithMaxConcurrentBranches(2))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Fails
-        steps: [{ id: doomed, use: mail.send, with: { to: doomed } }]
+        steps: [{ id: doomed, use: component.mail.send@1, with: { to: doomed } }]
       - label: Waits
         steps:
-          - { id: waiting, use: mail.send, with: { to: waiting } }
-          - { id: never, use: mail.send, with: { to: never } }
+          - { id: waiting, use: component.mail.send@1, with: { to: waiting } }
+          - { id: never, use: component.mail.send@1, with: { to: never } }
       - label: Queued
-        steps: [{ id: queued, use: mail.send, with: { to: queued } }]`))
+        steps: [{ id: queued, use: component.mail.send@1, with: { to: queued } }]`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var stepErr *StepError
@@ -353,20 +353,20 @@ func TestForkFailureCaughtByATryKeepsWhatEachTimingMerges(t *testing.T) {
 			}))
 			def := loadDefinition(t, twoVarDefinition(`
   - id: guard
-    use: core.try
+    use: core.try@1
     steps:
       - id: split
-        use: core.fork`+tc.concurrent+`
+        use: core.fork@1`+tc.concurrent+`
         branches:
           - label: Writes
             steps:
-              - { id: write, use: core.set_var, with: { key: x, value: written } }
-              - { id: wrote, use: mail.send, with: { to: wrote } }
+              - { id: write, use: core.set_var@1, with: { key: x, value: written } }
+              - { id: wrote, use: component.mail.send@1, with: { to: wrote } }
           - label: Fails
-            steps: [{ id: doomed, use: mail.send, with: { to: doomed } }]
+            steps: [{ id: doomed, use: component.mail.send@1, with: { to: doomed } }]
     handler:
-      - { id: caught, use: mail.send, with: { to: caught } }
-  - { id: after, use: mail.send, with: { to: "after {{var.x}}" } }`))
+      - { id: caught, use: component.mail.send@1, with: { to: caught } }
+  - { id: after, use: component.mail.send@1, with: { to: "after {{var.x}}" } }`))
 
 			result, err := engine.Run(context.Background(), def, startInput())
 			if err != nil || result.Status != StatusSucceeded {
@@ -395,18 +395,18 @@ func TestConcurrentForkMergesInDeclarationOrderAndHidesSiblingWrites(t *testing.
 	}))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: First
         steps:
-          - { id: wait_last, use: mail.send, with: { to: first } }
-          - { id: read, use: mail.send, with: { to: "read {{var.x}}" } }
-          - { id: set_first, use: core.set_var, with: { key: x, value: first } }
-          - { id: set_y, use: core.set_var, with: { key: y, value: first } }
+          - { id: wait_last, use: component.mail.send@1, with: { to: first } }
+          - { id: read, use: component.mail.send@1, with: { to: "read {{var.x}}" } }
+          - { id: set_first, use: core.set_var@1, with: { key: x, value: first } }
+          - { id: set_y, use: core.set_var@1, with: { key: y, value: first } }
       - label: Last
         steps:
-          - { id: set_last, use: core.set_var, with: { key: x, value: last } }
-          - { id: done_last, use: mail.send, with: { to: last-done } }`))
+          - { id: set_last, use: core.set_var@1, with: { key: x, value: last } }
+          - { id: done_last, use: component.mail.send@1, with: { to: last-done } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -437,16 +437,16 @@ func TestConcurrentForkPersistsItsBaseAndMergesNothingOnFailure(t *testing.T) {
 	}), store)
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: First
         steps:
-          - { id: set_x, use: core.set_var, with: { key: x, value: first } }
-          - { id: first_done, use: mail.send, with: { to: first-done } }
+          - { id: set_x, use: core.set_var@1, with: { key: x, value: first } }
+          - { id: first_done, use: component.mail.send@1, with: { to: first-done } }
       - label: Second
         steps:
-          - { id: set_y, use: core.set_var, with: { key: y, value: second } }
-          - { id: doomed, use: mail.send, with: { to: doomed } }`))
+          - { id: set_y, use: core.set_var@1, with: { key: y, value: second } }
+          - { id: doomed, use: component.mail.send@1, with: { to: doomed } }`))
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
 		t.Fatal("Run succeeded, want the fork's failure")
@@ -500,12 +500,12 @@ func TestBranchPanicReachesTheCallerOnceItsSiblingsHaveReturned(t *testing.T) {
 	}), store)
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Breaks
-        steps: [{ id: breaks, use: mail.send, with: { to: breaks } }]
+        steps: [{ id: breaks, use: component.mail.send@1, with: { to: breaks } }]
       - label: Waits
-        steps: [{ id: waiting, use: mail.send, with: { to: waiting } }]`))
+        steps: [{ id: waiting, use: component.mail.send@1, with: { to: waiting } }]`))
 
 	got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) })
 	if got != "the branch broke" {
@@ -528,16 +528,16 @@ func TestSequentialForkRunsOneBranchAtATime(t *testing.T) {
 	}))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: A
         steps:
-          - { id: a1, use: mail.send, with: { to: a1 } }
-          - { id: a2, use: mail.send, with: { to: a2 } }
+          - { id: a1, use: component.mail.send@1, with: { to: a1 } }
+          - { id: a2, use: component.mail.send@1, with: { to: a2 } }
       - label: B
         steps:
-          - { id: b1, use: mail.send, with: { to: b1 } }`))
+          - { id: b1, use: component.mail.send@1, with: { to: b1 } }`))
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -551,12 +551,12 @@ func TestConcurrentBranchReachingAnEndFailsTheForkRatherThanPanicking(t *testing
 	engine := newEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Ends
-        steps: [{ id: finish, use: core.end }]
+        steps: [{ id: finish, use: core.end@1 }]
       - label: Sends
-        steps: [{ id: send, use: mail.send, with: { to: x } }]`))
+        steps: [{ id: send, use: component.mail.send@1, with: { to: x } }]`))
 
 	var invalid *InvalidDefinitionError
 	if _, err := engine.Run(context.Background(), def, startInput()); !errors.As(err, &invalid) {
@@ -584,24 +584,24 @@ func TestRunBranchBudgetBoundsHandlersAcrossForksNestedThroughBlocks(t *testing.
     name: Leaf
     steps:
       - id: split
-        use: core.fork
+        use: core.fork@1
         branches:
           - label: One
-            steps: [{ id: one, use: mail.send, with: { to: one } }]
+            steps: [{ id: one, use: component.mail.send@1, with: { to: one } }]
           - label: Two
-            steps: [{ id: two, use: mail.send, with: { to: two } }]
+            steps: [{ id: two, use: component.mail.send@1, with: { to: two } }]
   - id: mid
     name: Mid
     steps:
       - id: split
-        use: core.fork
+        use: core.fork@1
         branches:
           - label: One
             steps: [{ id: one, use: block.leaf }]
           - label: Two
             steps: [{ id: two, use: block.leaf }]`, `
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: One
         steps: [{ id: one, use: block.mid }]
@@ -632,28 +632,28 @@ func TestNestedForkUnderASpentRunBudgetRunsItsBranchesOnItsWalk(t *testing.T) {
 	}), nil, WithMaxRunBranches(1))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: outer
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
         steps:
           - id: inner_a
-            use: core.fork
+            use: core.fork@1
             branches:
               - label: A1
                 steps:
-                  - { id: set_a1, use: core.set_var, with: { key: x, value: a1 } }
-                  - { id: a, use: mail.send, with: { to: a } }
+                  - { id: set_a1, use: core.set_var@1, with: { key: x, value: a1 } }
+                  - { id: a, use: component.mail.send@1, with: { to: a } }
               - label: A2
-                steps: [{ id: set_a2, use: core.set_var, with: { key: y, value: a2 } }]
+                steps: [{ id: set_a2, use: core.set_var@1, with: { key: y, value: a2 } }]
       - label: B
         steps:
           - id: inner_b
-            use: core.fork
+            use: core.fork@1
             branches:
               - label: B1
-                steps: [{ id: b, use: mail.send, with: { to: b } }]
+                steps: [{ id: b, use: component.mail.send@1, with: { to: b } }]
               - label: B2
-                steps: [{ id: set_b2, use: core.set_var, with: { key: y, value: b2 } }]`))
+                steps: [{ id: set_b2, use: core.set_var@1, with: { key: y, value: b2 } }]`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -677,21 +677,21 @@ func TestInlineBranchFreesItsForkSlotForTheBranchesAfterIt(t *testing.T) {
 		WithMaxRunBranches(1), WithMaxConcurrentBranches(1))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: outer
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Nests
         steps:
           - id: inner
-            use: core.fork
+            use: core.fork@1
             branches:
               - label: One
-                steps: [{ id: one, use: mail.send, with: { to: one } }]
+                steps: [{ id: one, use: component.mail.send@1, with: { to: one } }]
               - label: Two
-                steps: [{ id: two, use: mail.send, with: { to: two } }]
+                steps: [{ id: two, use: component.mail.send@1, with: { to: two } }]
               - label: Three
-                steps: [{ id: three, use: mail.send, with: { to: three } }]
+                steps: [{ id: three, use: component.mail.send@1, with: { to: three } }]
       - label: Plain
-        steps: [{ id: plain, use: mail.send, with: { to: plain } }]`))
+        steps: [{ id: plain, use: component.mail.send@1, with: { to: plain } }]`))
 
 	result, err := engine.Run(ctx, def, startInput())
 	if err != nil {
@@ -715,19 +715,19 @@ func TestRunBudgetReturnsEachBranchTokenForTheForksAfterIt(t *testing.T) {
 	}), nil, WithMaxRunBranches(1))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: first
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
-        steps: [{ id: first_a, use: mail.send, with: { to: first-a } }]
+        steps: [{ id: first_a, use: component.mail.send@1, with: { to: first-a } }]
       - label: B
-        steps: [{ id: first_b, use: mail.send, with: { to: first-b } }]
+        steps: [{ id: first_b, use: component.mail.send@1, with: { to: first-b } }]
   - id: second
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: A
-        steps: [{ id: second_a, use: mail.send, with: { to: second-a } }]
+        steps: [{ id: second_a, use: component.mail.send@1, with: { to: second-a } }]
       - label: B
-        steps: [{ id: second_b, use: mail.send, with: { to: second-b } }]`))
+        steps: [{ id: second_b, use: component.mail.send@1, with: { to: second-b } }]`))
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("Run: %v", err)

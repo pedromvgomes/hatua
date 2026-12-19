@@ -8,5 +8,5 @@ version: 1
 status: draft
 triggers:
   - id: on-mail
-    use: component.email.received
+    use: component.email.received@1
 steps: []

@@ -35,31 +35,31 @@ status: draft
 
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     with: {}
 
 steps:
   - id: fetch
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: sort
-    use: core.fork
+    use: core.fork@1
     name: "How urgent?"
     branches:
       - label: Urgent
         when: "{{ steps.fetch.count }} > 0"
         steps:
           - id: guarded
-            use: core.try
+            use: core.try@1
             name: "Publish the digest"
             with: { attempts: 2 }
             steps:
               - id: triage
-                use: component.agent.act
+                use: component.agent.act@1
                 name: "Triage"
             handler:
               - id: shelve
-                use: component.email.send
+                use: component.email.send@1
                 name: "Shelve it"
       - label: Regardless
         steps: []
@@ -79,7 +79,7 @@ blocks:
       - { k: url, label: URL, t: text }
     steps:
       - id: ret
-        use: core.return
+        use: core.return@1
         name: "Alpha returns"
         with: { url: a }
   - id: beta
@@ -88,7 +88,7 @@ blocks:
       - { k: url, label: URL, t: text }
     steps:
       - id: ret
-        use: core.return
+        use: core.return@1
         name: "Beta returns"
         with: { url: b }
 `
@@ -99,24 +99,24 @@ version: 1
 status: draft
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     name: "Each message"
     with: {}
     steps:
       - id: inner
-        use: component.email.send
+        use: component.email.send@1
         name: "On the root"
 blocks:
   - id: alpha
     name: "A block"
     steps:
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         name: "Each entry"
         with: {}
         steps:
           - id: inner
-            use: component.email.send
+            use: component.email.send@1
             name: "In the block"
 `
 
@@ -350,7 +350,7 @@ describe('building on the canvas', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       blurb: 'Send a message.',
       icon: '/icons/mail.svg',
@@ -426,14 +426,14 @@ describe('building on the canvas', () => {
       .parentElement as HTMLElement
     const data = transfer({
       'application/x-hatua-component': JSON.stringify({
-        use: 'component.email.send',
+        use: 'component.email.send@1',
         name: 'Send email',
       }),
     })
     fireEvent.drop(dot, { dataTransfer: data })
 
     expect(onDropComponent).toHaveBeenCalledWith(
-      { use: 'component.email.send', name: 'Send email' },
+      { use: 'component.email.send@1', name: 'Send email' },
       { board: null, index: 1 },
     )
   })
@@ -715,7 +715,7 @@ describe('building on the canvas', () => {
   })
 
   it('shows a filled Slot as a chip, and shows none before the catalogue lands', async () => {
-    const WITH_ARGS = `id: wf_args\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send\n    name: "Send it"\n    with: { to: "me@example.com" }\n`
+    const WITH_ARGS = `id: wf_args\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.send@1\n    name: "Send it"\n    with: { to: "me@example.com" }\n`
     const { unmount } = mount(WITH_ARGS)
     await canvas().findByText('Send it')
     // No catalogue: nothing declares `to` a Slot, so there is nothing to show.
@@ -921,7 +921,7 @@ describe('a Board is what the canvas draws one of', () => {
   it('reports the fallback again when the same Block is deleted a second time', async () => {
     const onBoardChange = vi.fn()
     let store: EditingStore | undefined
-    const WITH_ALPHA = `id: wf_map\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: call\n    use: block.alpha\n    name: "Call alpha"\n    with: {}\nblocks:\n  - id: alpha\n    name: "Alpha"\n    steps:\n      - id: deep\n        use: component.email.send\n        name: "Deep"\n`
+    const WITH_ALPHA = `id: wf_map\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: call\n    use: block.alpha\n    name: "Call alpha"\n    with: {}\nblocks:\n  - id: alpha\n    name: "Alpha"\n    steps:\n      - id: deep\n        use: component.email.send@1\n        name: "Deep"\n`
 
     render(
       <HatuaProvider ports={{ workflows: serving(WITH_ALPHA) }} workflowId="wf_map">
@@ -1417,7 +1417,7 @@ describe('FlowMap, panning and zooming', () => {
    */
   it('says so, rather than drawing nothing, when the Host’s document does not project', async () => {
     const HALF =
-      'id: wf_map\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - use: component.email.send\n'
+      'id: wf_map\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - use: component.email.send@1\n'
     render(
       <HatuaProvider ports={{ workflows: serving(HALF) }} workflowId="wf_map">
         <FlowMap />
@@ -1846,7 +1846,7 @@ describe('a call into a Block that will not run', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       fields: [{ k: 'to', label: 'To', kind: 'text' }],
       outputs: [],
@@ -1860,12 +1860,12 @@ version: 1
 status: draft
 steps:
   - { id: call, use: block.broken, name: "Go through" }
-  - { id: fine, use: component.email.send, name: "Stays fine", with: { to: "a@b.c" } }
+  - { id: fine, use: component.email.send@1, name: "Stays fine", with: { to: "a@b.c" } }
 blocks:
   - id: broken
     name: "Broken block"
     steps:
-      - { id: inside, use: component.email.send, name: "Inside", with: { to: "{{ var.nope }}" } }
+      - { id: inside, use: component.email.send@1, name: "Inside", with: { to: "{{ var.nope }}" } }
 `
 
   const withCatalogue = (yaml: string) =>
@@ -1921,7 +1921,7 @@ connections:
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     name: "Send the digest"
     with:
       connection: mailbox
@@ -1930,7 +1930,7 @@ steps:
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send email',
       fields: [{ k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email' }],
       outputs: [],

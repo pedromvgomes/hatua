@@ -1,8 +1,12 @@
 import {
   BLOCK_PREFIX,
+  CORE_STEP_VERBS,
   callSitesOf,
   contractSummary,
   type Diagnostic,
+  displayVerb,
+  latestVersions,
+  parseUse,
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
@@ -213,7 +217,19 @@ export function Components({
 
   const manifests = state.status === 'ready' ? state.manifests : NONE
   const components = useMemo(
-    () => manifests.filter((entry): entry is Manifest => kindOf(entry) === 'component'),
+    () =>
+      latestVersions(
+        manifests
+          .filter((entry): entry is Manifest => kindOf(entry) === 'component')
+          // A core verb the runner does not implement is no Component, and a higher
+          // version of one must not hide the implemented version beneath it.
+          .filter(
+            (entry) =>
+              typeof entry.use !== 'string' ||
+              parseUse(entry.use)?.root !== 'core' ||
+              CORE_STEP_VERBS.has(entry.use),
+          ),
+      ),
     [manifests],
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])
@@ -499,17 +515,20 @@ function Card({
   // document as the Step's own name, and "Unnamed component" is a sentence
   // about a broken manifest rather than something to call a Step.
   const declared = textOf(manifest.name)
-  const name = declared ?? use ?? 'Unnamed component'
+  const name = declared ?? (use ? displayVerb(use) : 'Unnamed component')
+  const parsed = use ? parseUse(use) : null
+  const actionable = use !== undefined && parsed !== null && parsed.root !== 'block'
 
   return (
     <CatalogueCard
       icon={<IconCoin manifest={manifest} />}
       name={name}
       blurb={textOf(manifest.blurb)}
-      // An entry the Host malformed badly enough to have no verb is a row to
-      // read, never a control: there is nothing to write a Step with, so a
-      // button here would take a tab stop and answer a click by doing nothing.
-      drag={use ? { use, ...(declared ? { name: declared } : {}) } : undefined}
+      // An entry whose verb is missing or is not a versioned core or component
+      // verb is a row to read, never a control: a Step written from it is
+      // malformed, so a button here would add something the checker blocks
+      // editing over.
+      drag={actionable ? { use, ...(declared ? { name: declared } : {}) } : undefined}
       onSelect={onSelect}
     />
   )
@@ -660,7 +679,7 @@ function CatalogueCard({
         event.dataTransfer.setData('text/plain', drag.use)
         // The same chip a Step dragged across the canvas carries, so the two
         // gestures look alike and neither covers the gap it is aimed at.
-        setDragChip(event.dataTransfer, event.currentTarget, name || drag.use)
+        setDragChip(event.dataTransfer, event.currentTarget, name || displayVerb(drag.use))
       }}
     >
       {body}
@@ -739,9 +758,12 @@ interface Group {
 const UNGROUPED = 'Other'
 
 const matches = (manifest: Manifest, needle: string) =>
-  [manifest.name, manifest.blurb, manifest.group, manifest.use].some((field) =>
+  [manifest.name, manifest.blurb, manifest.group].some((field) =>
     textOf(field)?.toLowerCase().includes(needle),
-  )
+  ) ||
+  displayVerb(textOf(manifest.use) ?? '')
+    .toLowerCase()
+    .includes(needle)
 
 /**
  * Groups are kept in the order the Host declared them rather than sorted. The

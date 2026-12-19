@@ -44,9 +44,9 @@ func run(t *testing.T, r *runner.Registry, verb string) any {
 
 func TestApplyRegistersCollectedHandlers(t *testing.T) {
 	reset(t)
-	Add("a", constant("A"))
+	Add("component.a@1", constant("A"))
 	type empty struct{}
-	AddNode("b", runner.Node[empty, map[string]any](func(context.Context, empty) (map[string]any, error) {
+	AddNode("component.b@1", runner.Node[empty, map[string]any](func(context.Context, empty) (map[string]any, error) {
 		return map[string]any{"out": "B"}, nil
 	}))
 
@@ -54,25 +54,25 @@ func TestApplyRegistersCollectedHandlers(t *testing.T) {
 	if err := Apply(r); err != nil {
 		t.Fatalf("Apply: %v", err)
 	}
-	if got := run(t, r, "a"); got != "A" {
+	if got := run(t, r, "component.a@1"); got != "A" {
 		t.Errorf("a = %v, want A", got)
 	}
-	if got := run(t, r, "b"); got != "B" {
+	if got := run(t, r, "component.b@1"); got != "B" {
 		t.Errorf("b = %v, want B", got)
 	}
 }
 
 func TestApplyGivesEveryRegistryTheFullSet(t *testing.T) {
 	reset(t)
-	Add("a", constant("A"))
-	Add("b", constant("B"))
+	Add("component.a@1", constant("A"))
+	Add("component.b@1", constant("B"))
 
 	r1, r2 := runner.NewRegistry(), runner.NewRegistry()
 	for i, r := range []*runner.Registry{r1, r2} {
 		if err := Apply(r); err != nil {
 			t.Fatalf("Apply #%d: %v", i, err)
 		}
-		if got := fmt.Sprint(r.Verbs()); got != "[a b]" {
+		if got := fmt.Sprint(r.Verbs()); got != "[component.a@1 component.b@1]" {
 			t.Errorf("registry %d verbs = %s, want [a b]", i, got)
 		}
 	}
@@ -80,15 +80,15 @@ func TestApplyGivesEveryRegistryTheFullSet(t *testing.T) {
 
 func TestApplyReportsDuplicateVerbAcrossAdds(t *testing.T) {
 	reset(t)
-	Add("a", constant("first"))
-	Add("a", constant("second"))
+	Add("component.a@1", constant("first"))
+	Add("component.a@1", constant("second"))
 
 	r := runner.NewRegistry()
 	err := Apply(r)
 	if !errors.Is(err, runner.ErrDuplicateVerb) {
 		t.Fatalf("Apply = %v, want ErrDuplicateVerb", err)
 	}
-	if got := run(t, r, "a"); got != "first" {
+	if got := run(t, r, "component.a@1"); got != "first" {
 		t.Errorf("a = %v, want the first registration to stand", got)
 	}
 }
@@ -96,22 +96,22 @@ func TestApplyReportsDuplicateVerbAcrossAdds(t *testing.T) {
 func TestApplyReportsEveryFailureJoined(t *testing.T) {
 	reset(t)
 	Add("", constant("x"))
-	Add("nil", nil)
-	Add("ok", constant("ok"))
+	Add("component.nil@1", nil)
+	Add("component.ok@1", constant("ok"))
 
 	r := runner.NewRegistry()
 	err := Apply(r)
 	if !errors.Is(err, runner.ErrEmptyVerb) || !errors.Is(err, runner.ErrNilHandler) {
 		t.Fatalf("Apply = %v, want ErrEmptyVerb and ErrNilHandler", err)
 	}
-	if got := run(t, r, "ok"); got != "ok" {
+	if got := run(t, r, "component.ok@1"); got != "ok" {
 		t.Errorf("ok = %v, want the valid handler registered despite the others", got)
 	}
 }
 
 func TestApplyReportsInvalidNodeType(t *testing.T) {
 	reset(t)
-	AddNode("bad", runner.Node[int, map[string]any](func(context.Context, int) (map[string]any, error) {
+	AddNode("component.bad@1", runner.Node[int, map[string]any](func(context.Context, int) (map[string]any, error) {
 		return nil, nil
 	}))
 
@@ -120,23 +120,23 @@ func TestApplyReportsInvalidNodeType(t *testing.T) {
 		t.Fatalf("Apply = %v, want ErrInputType", err)
 	}
 	var ve *runner.VerbError
-	if !errors.As(err, &ve) || ve.Verb != "bad" {
+	if !errors.As(err, &ve) || ve.Verb != "component.bad@1" {
 		t.Errorf("Apply = %v, want a VerbError naming bad", err)
 	}
 }
 
 func TestApplyReportsVerbAlreadyInRegistry(t *testing.T) {
 	reset(t)
-	Add("a", constant("collected"))
+	Add("component.a@1", constant("collected"))
 
 	r := runner.NewRegistry()
-	if err := r.Register("a", constant("held")); err != nil {
+	if err := r.Register("component.a@1", constant("held")); err != nil {
 		t.Fatal(err)
 	}
 	if err := Apply(r); !errors.Is(err, runner.ErrDuplicateVerb) {
 		t.Fatalf("Apply = %v, want ErrDuplicateVerb", err)
 	}
-	if got := run(t, r, "a"); got != "held" {
+	if got := run(t, r, "component.a@1"); got != "held" {
 		t.Errorf("a = %v, want the held handler to stand", got)
 	}
 }
@@ -149,7 +149,7 @@ func TestAddIsSafeForConcurrentUse(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			Add(fmt.Sprintf("verb-%d", i), constant("x"))
+			Add(fmt.Sprintf("component.verb_%d@1", i), constant("x"))
 		}()
 	}
 	wg.Wait()

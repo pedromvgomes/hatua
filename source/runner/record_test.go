@@ -99,26 +99,26 @@ version: 4
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
   - id: decide
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Found
         when: "{{steps.lookup.customer == 'cust-Ada'}}"
         steps:
           - id: stop
-            use: core.end
+            use: core.end@1
       - label: Otherwise
         when: "{{steps.lookup.customer != 'cust-Ada'}}"
         steps: []
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{steps.lookup.customer}}"
 `
@@ -196,9 +196,9 @@ func TestRecordCarriesTheOutcomeOfTheCoreEndThatStoppedTheRun(t *testing.T) {
 	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
 	def := loadDefinition(t, strings.Replace(endEarlyDefinition, `
           - id: stop
-            use: core.end`, `
+            use: core.end@1`, `
           - id: stop
-            use: core.end
+            use: core.end@1
             with:
               outcome:
                 - { key: customer, value: "{{steps.lookup.customer}}", type: text }
@@ -277,7 +277,7 @@ func TestRecordRefusesARunWithoutARunID(t *testing.T) {
 
 func TestRecordMarksAFailedStepWithItsErrorAndCode(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, &typedTestError{kind: "unavailable"}
 	}
 	engine := recordEngine(t, handlers)
@@ -337,27 +337,27 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{triggers.start.items}}" }
     steps:
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}}" }
       - id: find
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{steps.each.item}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: done }
 `
 
 func TestRecordGivesEachLoopPassItsOwnIteration(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	send := handlers["mail.send"]
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		if f["to"] == "b" {
 			return nil, errors.New("mailbox b is full")
 		}
@@ -397,8 +397,8 @@ func TestRecordGivesEachLoopPassItsOwnIteration(t *testing.T) {
 
 func TestRecordEmitsEachLoopPassAsItStartsAndEnds(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	send := handlers["mail.send"]
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		if f["to"] == "b" {
 			return nil, errors.New("mailbox b is full")
 		}
@@ -469,24 +469,24 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: %d }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
       - id: notify
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.lookup.customer}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.step}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: done }
 `, attempts)
 }
@@ -548,25 +548,25 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         with: { list: "{{triggers.start.items}}" }
         steps:
           - id: send
-            use: mail.send
+            use: component.mail.send@1
             with: { to: "{{steps.each.item}}" }
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.step}}" }
 `
 
@@ -604,28 +604,28 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: first
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         with: { list: "{{triggers.start.items}}" }
         steps:
           - id: send
-            use: mail.send
+            use: component.mail.send@1
             with: { to: "{{steps.each.item}}" }
       - id: second
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.step}}" }
 `
 
@@ -666,7 +666,7 @@ func TestRecordDropsTheLoopPassesOfAnAttemptThatIsNotTheLast(t *testing.T) {
 const vaultManifest = `
 components:
   - kind: component
-    use: vault.call
+    use: component.vault.call@1
     name: Call the vault
     fields:
       - { k: url, label: URL, kind: text, req: true }
@@ -685,20 +685,20 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: call
-    use: vault.call
+    use: component.vault.call@1
     with:
       url: "https://vault.example/{{triggers.start.name}}"
       token: s3cr3t-token
       extra: { nested: s3cr3t-nested }
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{triggers.start.items}}" }
     steps:
       - id: again
-        use: vault.call
+        use: component.vault.call@1
         with:
           url: "{{steps.each.item}}"
           token: s3cr3t-token
@@ -713,7 +713,7 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	var mu sync.Mutex
 	var received []map[string]any
 	reg := NewRegistry()
-	err = reg.Register("vault.call", func(_ context.Context, f map[string]any) (map[string]any, error) {
+	err = reg.Register("component.vault.call@1", func(_ context.Context, f map[string]any) (map[string]any, error) {
 		mu.Lock()
 		defer mu.Unlock()
 		received = append(received, f)
@@ -774,10 +774,10 @@ const greetBlock = `
       - { k: line, label: Line, t: text }
     steps:
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{params.who}}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "{{steps.send.sent}}" }`
 
 func TestRecordListsABlockCallAsOneStep(t *testing.T) {
@@ -787,7 +787,7 @@ func TestRecordListsABlockCallAsOneStep(t *testing.T) {
     use: block.greet
     with: { who: "{{triggers.start.name}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{steps.hello.line}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -808,7 +808,7 @@ func TestRecordListsABlockCallAsOneStep(t *testing.T) {
 
 func TestRecordNamesTheStepInsideABlockThatFailedTheCall(t *testing.T) {
 	handlers := standardHandlers(&recorder{})
-	handlers["mail.send"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, errors.New("mail is down")
 	}
 	engine := recordEngine(t, handlers)
@@ -834,7 +834,7 @@ func TestRecordMarksTheStepACancelledRunInterruptedFailed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		cancel()
 		return nil, ctx.Err()
 	}
@@ -858,7 +858,7 @@ func TestRecordMarksTheStepACancelledRunStoppedBeforeFailed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		cancel()
 		return map[string]any{"customer": "cust-Ada"}, nil
 	}
@@ -889,7 +889,7 @@ func TestRecordMarksTheContainersAroundACancelledStepFailed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		cancel()
 		return map[string]any{"customer": "cust-Ada"}, nil
 	}
@@ -901,19 +901,19 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - when: "{{true}}"
         steps:
-          - { id: lookup, use: crm.lookup, with: { name: Ada } }
-          - { id: notify, use: mail.send, with: { to: Ada } }
+          - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
+          - { id: notify, use: component.mail.send@1, with: { to: Ada } }
       - when: "{{false}}"
         steps:
-          - { id: other, use: mail.send, with: { to: nobody } }
+          - { id: other, use: component.mail.send@1, with: { to: nobody } }
 `)
 
 	result, err := engine.Run(ctx, def, startInput())
@@ -1051,12 +1051,12 @@ func scribble(output map[string]any) {
 func TestRecordHoldsADeepCopyOfAHandlersOutput(t *testing.T) {
 	var returned map[string]any
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		returned = typedOutput()
 		return returned, nil
 	}
-	send := handlers["mail.send"]
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		scribble(returned)
 		return send(ctx, f)
 	}
@@ -1091,7 +1091,7 @@ func TestRecordIsNotChangedByAHostEditingTypedValuesInItsCopy(t *testing.T) {
 		}
 	}
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		return typedOutput(), nil
 	}
 	engine := recordEngine(t, handlers, WithRecorder(emit))
@@ -1116,9 +1116,9 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
-  - { id: send, use: mail.send, with: { to: Ada } }
+  - { id: send, use: component.mail.send@1, with: { to: Ada } }
 `)
 	in := startInput()
 	in.Payload = nil
@@ -1138,8 +1138,8 @@ func TestRecordListsOnlyTheCallWhenARunIsCancelledInsideABlock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	send := handlers["mail.send"]
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		cancel()
 		return send(ctx, f)
 	}
@@ -1150,7 +1150,7 @@ func TestRecordListsOnlyTheCallWhenARunIsCancelledInsideABlock(t *testing.T) {
     use: block.greet
     with: { who: "{{triggers.start.name}}" }
   - id: after
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: Ada }`))
 
 	result, _ := engine.Run(ctx, def, startInput())
@@ -1186,29 +1186,29 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{true}}"
     steps:
       - id: split
-        use: core.fork
+        use: core.fork@1
         concurrent: false
         branches:
           - when: "{{true}}"
             steps:
-              - { id: lookup, use: crm.lookup, with: { name: Ada } }
+              - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
               - id: guard
-                use: core.try
+                use: core.try@1
                 with: { attempts: 2, backoff_ms: 3600000 }
                 steps:
-                  - { id: notify, use: mail.send, with: { to: Ada } }
+                  - { id: notify, use: component.mail.send@1, with: { to: Ada } }
                 handler:
-                  - { id: warn, use: mail.send, with: { to: ops } }
+                  - { id: warn, use: component.mail.send@1, with: { to: ops } }
           - when: "{{false}}"
             steps:
-              - { id: other, use: mail.send, with: { to: nobody } }
+              - { id: other, use: component.mail.send@1, with: { to: nobody } }
 `
 
 // recordedErrors is every RunError in steps, at any depth, the iterations of
@@ -1308,12 +1308,12 @@ func TestTheRecordOfACancelledRunCarriesNoneOfTheCancelCause(t *testing.T) {
 			armed := false
 			handlers := standardHandlers(&recorder{})
 			if tc.lookup != nil {
-				handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+				handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 					return tc.lookup(ctx, cancel)
 				}
 			}
 			if tc.send != nil {
-				handlers["mail.send"] = func(context.Context, map[string]any) (map[string]any, error) {
+				handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 					return tc.send(func() { armed = true })
 				}
 			}
@@ -1458,7 +1458,7 @@ func TestRecordCarriesTheErrorOfAHostStepThatFailedTheRun(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			handlers := standardHandlers(&recorder{})
-			handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+			handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 				return nil, c.err
 			}
 			engine := recordEngine(t, handlers)
@@ -1491,13 +1491,13 @@ func TestRecordCarriesTheErrorOfACoreFailInsideAContainerAndABlock(t *testing.T)
     outputs: []
     steps:
       - id: refuse
-        use: core.fail
+        use: core.fail@1
         with:
           message: refused
           outcome:
             - { key: why, value: closed, type: text }`, `
   - id: each
-    use: core.repeat
+    use: core.repeat@1
     until: "{{true}}"
     steps:
       - { id: call, use: block.refusing }`))
@@ -1598,16 +1598,16 @@ func TestRecordOfARunThatSucceededButWhoseFinalCommitFailsNamesTheLostSession(t 
 func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 	def := hatua.Definition{ID: "wf", Version: 1, Steps: []hatua.Step{
 		{ID: "split", Use: hatua.ForkVerb, Branches: branches},
-		{ID: "after", Use: "crm.lookup"},
+		{ID: "after", Use: "component.crm.lookup@1"},
 	}}
 	engine := &Engine{clock: tickingClock(), emit: emit}
 	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 
 func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
-	inner := hatua.Step{ID: "inner", Use: "crm.lookup"}
+	inner := hatua.Step{ID: "inner", Use: "component.crm.lookup@1"}
 	spin := hatua.Step{ID: "spin", Use: hatua.RepeatVerb, Steps: []hatua.Step{inner}}
-	plain := hatua.Step{ID: "plain", Use: "crm.lookup"}
+	plain := hatua.Step{ID: "plain", Use: "component.crm.lookup@1"}
 	r := branchRecord([]hatua.Branch{{Steps: []hatua.Step{spin}}, {Steps: []hatua.Step{plain}}}, nil)
 	split := hatua.Step{ID: "split", Use: hatua.ForkVerb}
 	a, b := (*walk)(nil).branch("split"), (*walk)(nil).branch("split")
@@ -1638,9 +1638,9 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 	var branches []hatua.Branch
 	var loops []hatua.Step
 	for i := range concurrentWalks {
-		body := hatua.Step{ID: fmt.Sprintf("s%d", i), Use: "crm.lookup"}
+		body := hatua.Step{ID: fmt.Sprintf("s%d", i), Use: "component.crm.lookup@1"}
 		loop := hatua.Step{ID: fmt.Sprintf("loop%d", i), Use: hatua.RepeatVerb, Steps: []hatua.Step{body}}
-		plain := hatua.Step{ID: fmt.Sprintf("plain%d", i), Use: "crm.lookup"}
+		plain := hatua.Step{ID: fmt.Sprintf("plain%d", i), Use: "component.crm.lookup@1"}
 		loops = append(loops, loop)
 		branches = append(branches, hatua.Branch{Steps: []hatua.Step{loop, plain}})
 	}

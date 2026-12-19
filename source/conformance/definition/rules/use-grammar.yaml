@@ -1,0 +1,65 @@
+about: >-
+  The grammar of a `use`, as both languages must report it.
+
+  A verb is `core.<verb>@N`, `component.<dotted path>@N` or `block.<slug>`: N is
+  a positive integer of at most nine digits with no leading zero, and a Block carries no version
+  because it is declared in the document it is called from. Anything else is
+  COMPONENT_MALFORMED, quoting what was written, and is never looked up in a
+  catalogue or among the document's Blocks. A well-formed `block.` naming no
+  declared Block is the different code BLOCK_UNKNOWN.
+
+  One scenario holds the whole table, a malformed shape per Step, so that a
+  shape both languages disagree on names itself in the diagnostics.
+
+manifests:
+  - kind: component
+    use: component.email.send@1
+    name: Send email
+    fields: []
+    outputs: []
+  - kind: component
+    use: component.x@999999999
+    name: Largest version
+    fields: []
+    outputs: []
+
+scenarios:
+  - name: every shape outside the grammar is malformed, and a well-formed call to no Block is unknown
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers: [{ id: bare_trigger, use: core.manual }]
+      steps:
+        - { id: bare_verb, use: send }
+        - { id: root_less_single, use: b }
+        - { id: root_less_dotted, use: mail.send }
+        - { id: versioned_block, use: "block.x@1" }
+        - { id: block_without_slug, use: "block." }
+        - { id: block_dotted, use: "block.a.b" }
+        - { id: version_zero, use: "core.try@0" }
+        - { id: version_leading_zero, use: "core.try@01" }
+        - { id: version_trailing_text, use: "core.try@1x" }
+        - { id: component_without_path, use: "component.@1" }
+        - { id: two_versions, use: "component.x@1@2" }
+        - { id: upper_case_verb, use: "component.Email.send@1" }
+        - { id: version_nine_digits, use: "component.x@999999999" }
+        - { id: version_ten_digits, use: "component.x@1000000000" }
+        - { id: undeclared_block, use: block.y }
+    expect:
+      - { code: COMPONENT_MALFORMED, blocks: edit, triggerId: bare_trigger }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: bare_verb }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: root_less_single }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: root_less_dotted }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: versioned_block }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: block_without_slug }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: block_dotted }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: version_zero }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: version_leading_zero }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: version_trailing_text }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: component_without_path }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: two_versions }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: upper_case_verb }
+      - { code: COMPONENT_MALFORMED, blocks: edit, stepId: version_ten_digits }
+      - { code: BLOCK_UNKNOWN, blocks: publish, stepId: undeclared_block }

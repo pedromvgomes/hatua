@@ -6,7 +6,7 @@ description: a try retries its body until an attempt succeeds
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -22,26 +22,26 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       with: { attempts: 3 }
       steps:
-        - { id: first, use: crm.lookup, with: { name: Ada } }
-        - { id: second, use: crm.lookup, with: { name: "{{steps.first.customer}}" } }
+        - { id: first, use: component.crm.lookup@1, with: { name: Ada } }
+        - { id: second, use: component.crm.lookup@1, with: { name: "{{steps.first.customer}}" } }
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with:
             key: caught
             value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
-    - { id: after, use: crm.lookup, with: { name: done } }
+    - { id: after, use: component.crm.lookup@1, with: { name: done } }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - error: { message: crm is busy }
     - output: { customer: cust-Ada }
     - error: { message: crm is busy }

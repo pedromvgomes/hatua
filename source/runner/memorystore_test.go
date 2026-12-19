@@ -58,11 +58,11 @@ func testState(version int64) RunState {
 }
 
 func succeeded(path Path) JournalEntry {
-	return JournalEntry{Path: path, StepID: string(path), Use: "core.set", Status: hatua.StepSucceeded}
+	return JournalEntry{Path: path, StepID: string(path), Use: "core.set@1", Status: hatua.StepSucceeded}
 }
 
 func failed(path Path) JournalEntry {
-	return JournalEntry{Path: path, StepID: string(path), Use: "core.set", Status: hatua.StepFailed}
+	return JournalEntry{Path: path, StepID: string(path), Use: "core.set@1", Status: hatua.StepFailed}
 }
 
 func journalOf(store *MemoryStore, runID string) []JournalEntry {

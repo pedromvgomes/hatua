@@ -16,29 +16,29 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text, req: true }
       - { k: subject, label: Subject, kind: text }
     outputs: []
   - kind: component
-    use: core.fork
+    use: core.fork@1
     name: Branch
     fields: []
     outputs: []
   - kind: component
-    use: core.for_each
+    use: core.for_each@1
     name: For each
     fields: []
     outputs: []
   - kind: component
-    use: core.return
+    use: core.return@1
     name: Return
     fields: []
     outputs: []
   - kind: trigger
-    use: core.schedule
+    use: core.schedule@1
     name: Schedule
     fields: []
     outputs: []
@@ -50,9 +50,9 @@ scenarios:
       name: W
       version: 1
       status: draft
-      triggers: [{ id: nightly, use: core.schedule }]
+      triggers: [{ id: nightly, use: core.schedule@1 }]
       steps:
-        - { id: s1, use: component.email.send, with: { to: "me@dane.dev" } }
+        - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect: []
 
   # ---- a step against its manifest ------------------------------------------
@@ -64,7 +64,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: component.email.send, with: {} }
+        - { id: s1, use: component.email.send@1, with: {} }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: s1, fieldKey: to }
 
@@ -75,7 +75,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: component.email.send, with: { to: "   " } }
+        - { id: s1, use: component.email.send@1, with: { to: "   " } }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: s1, fieldKey: to }
 
@@ -86,7 +86,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: component.nothing.here }
+        - { id: s1, use: component.nothing.here@1 }
     expect:
       - { code: COMPONENT_UNKNOWN, blocks: edit, stepId: s1 }
 
@@ -96,7 +96,7 @@ scenarios:
       name: W
       version: 1
       status: draft
-      triggers: [{ id: nightly, use: component.nothing.here }]
+      triggers: [{ id: nightly, use: component.nothing.here@1 }]
       steps: []
     expect:
       - { code: COMPONENT_UNKNOWN, blocks: edit, triggerId: nightly }
@@ -110,9 +110,9 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: core.fork }
+        - { id: s1, use: core.fork@1 }
         - id: s2
-          use: core.fork
+          use: core.fork@1
           branches: [{ label: Only, steps: [] }]
     expect:
       - { code: FORK_HAS_NO_BRANCHES, blocks: publish, stepId: s1 }
@@ -128,7 +128,7 @@ scenarios:
       status: draft
       steps:
         - id: s1
-          use: core.fork
+          use: core.fork@1
           branches:
             - { label: Always, steps: [] }
             - { label: Sometimes, when: "{{ true }}", steps: [] }
@@ -141,7 +141,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: core.for_each }
+        - { id: s1, use: core.for_each@1 }
     expect:
       - { code: LOOP_HAS_NO_BODY, blocks: publish, stepId: s1 }
 
@@ -218,7 +218,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: ret, use: core.return }
+        - { id: ret, use: core.return@1 }
     expect:
       - { code: RETURN_OUTSIDE_BLOCK, blocks: publish, stepId: ret }
 
@@ -231,7 +231,7 @@ scenarios:
       blocks:
         - id: archive
           outputs: [{ k: url, label: URL, t: text }]
-          steps: [{ id: s1, use: component.email.send, with: { to: "x" } }]
+          steps: [{ id: s1, use: component.email.send@1, with: { to: "x" } }]
       steps: []
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
@@ -249,13 +249,13 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: split
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: A
-                  steps: [{ id: ret, use: core.return, with: { url: "x" } }]
+                  steps: [{ id: ret, use: core.return@1, with: { url: "x" } }]
                 - label: B
-                  steps: [{ id: other, use: component.email.send, with: { to: "x" } }]
+                  steps: [{ id: other, use: component.email.send@1, with: { to: "x" } }]
       steps: []
     expect: []
 
@@ -272,14 +272,14 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: pick
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: A
                   when: "{{ true }}"
-                  steps: [{ id: ret, use: core.return, with: { url: "x" } }]
+                  steps: [{ id: ret, use: core.return@1, with: { url: "x" } }]
                 - label: B
-                  steps: [{ id: other, use: component.email.send, with: { to: "x" } }]
+                  steps: [{ id: other, use: component.email.send@1, with: { to: "x" } }]
       steps: []
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
@@ -297,8 +297,8 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: each
-              use: core.for_each
-              steps: [{ id: ret, use: core.return, with: { url: "x" } }]
+              use: core.for_each@1
+              steps: [{ id: ret, use: core.return@1, with: { url: "x" } }]
       steps: []
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
@@ -319,18 +319,18 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: fork
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - {
                     label: A,
                     when: "{{ params.a }}",
-                    steps: [{ id: r1, use: core.return, with: { url: "x" } }],
+                    steps: [{ id: r1, use: core.return@1, with: { url: "x" } }],
                   }
                 - {
                     label: B,
                     when: "{{ params.b }}",
-                    steps: [{ id: r2, use: core.return, with: { url: "y" } }],
+                    steps: [{ id: r2, use: core.return@1, with: { url: "y" } }],
                   }
       steps: []
     expect:
@@ -348,15 +348,15 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: fork
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - {
                     label: A,
                     when: "{{ params.a }}",
-                    steps: [{ id: r1, use: core.return, with: { url: "x" } }],
+                    steps: [{ id: r1, use: core.return@1, with: { url: "x" } }],
                   }
-                - { label: B, steps: [{ id: r2, use: core.return, with: { url: "y" } }] }
+                - { label: B, steps: [{ id: r2, use: core.return@1, with: { url: "y" } }] }
       steps: []
     expect: []
 
@@ -370,8 +370,8 @@ scenarios:
         - id: archive
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: ret, use: core.return, with: { url: "x" } }
-            - { id: later, use: component.email.send, with: { to: "x" } }
+            - { id: ret, use: core.return@1, with: { url: "x" } }
+            - { id: later, use: component.email.send@1, with: { to: "x" } }
       steps: []
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
@@ -400,7 +400,7 @@ scenarios:
       blocks:
         - id: archive
           outputs: [{ k: url, label: Archive URL, t: text }]
-          steps: [{ id: ret, use: core.return, with: {} }]
+          steps: [{ id: ret, use: core.return@1, with: {} }]
       steps: []
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: ret, blockId: archive, fieldKey: url }
@@ -431,8 +431,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: s1, use: component.email.send, with: { to: "x" } }
-        - { id: s1, use: component.email.send, with: { to: "y" } }
+        - { id: s1, use: component.email.send@1, with: { to: "x" } }
+        - { id: s1, use: component.email.send@1, with: { to: "y" } }
     expect:
       - { code: STEP_ID_DUPLICATE, blocks: publish, stepId: s1 }
 
@@ -443,8 +443,8 @@ scenarios:
       version: 1
       status: draft
       blocks:
-        - { id: a, steps: [{ id: ret, use: core.return }] }
-        - { id: b, steps: [{ id: ret, use: core.return }] }
+        - { id: a, steps: [{ id: ret, use: core.return@1 }] }
+        - { id: b, steps: [{ id: ret, use: core.return@1 }] }
       steps: []
     expect: []
 

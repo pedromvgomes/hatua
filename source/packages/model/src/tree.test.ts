@@ -13,7 +13,7 @@ import { isContainer, nameOf, regionKey, regionsOf, summaryOf } from './tree'
 
 const fork = (branches: { label: string; when?: string }[]): Step => ({
   id: 'sort',
-  use: 'core.fork',
+  use: 'core.fork@1',
   branches: branches.map((branch) => ({ ...branch, steps: [] })),
 })
 
@@ -51,22 +51,22 @@ describe('the word over a region', () => {
   it('says `attempt` over a try’s body and `loop` over everything else’s', () => {
     // `steps:` is one key holding two ideas. Reading "loop" over the Steps a
     // try is protecting would name the wrong control flow.
-    expect(keywords({ id: 't', use: 'core.try', steps: [] })).toEqual(['attempt'])
-    expect(keywords({ id: 'e', use: 'core.for_each', steps: [] })).toEqual(['loop'])
-    expect(keywords({ id: 'r', use: 'core.repeat', steps: [] })).toEqual(['loop'])
+    expect(keywords({ id: 't', use: 'core.try@1', steps: [] })).toEqual(['attempt'])
+    expect(keywords({ id: 'e', use: 'core.for_each@1', steps: [] })).toEqual(['loop'])
+    expect(keywords({ id: 'r', use: 'core.repeat@1', steps: [] })).toEqual(['loop'])
   })
 
   it('says `on failure` over a handler, on any verb', () => {
     // A `handler:` on a fork is meaningless and no runner reads it, but
     // `walkSteps` yields the Steps inside it — so a surface that refused to
     // name the region would make them unreachable rather than absent.
-    expect(keywords({ id: 'f', use: 'core.fork', handler: [] })).toEqual(['on failure'])
+    expect(keywords({ id: 'f', use: 'core.fork@1', handler: [] })).toEqual(['on failure'])
   })
 
   it('names every region a Step carries, in document order', () => {
     const confused: Step = {
       id: 'c',
-      use: 'core.fork',
+      use: 'core.fork@1',
       branches: [{ label: 'One', when: 'x', steps: [] }],
       steps: [],
       handler: [],
@@ -89,16 +89,16 @@ describe('whether a region always runs', () => {
   })
 
   it("is true for a `core.try`'s body and false for its handler", () => {
-    expect(always({ id: 't', use: 'core.try', steps: [], handler: [] })).toEqual([true, false])
+    expect(always({ id: 't', use: 'core.try@1', steps: [], handler: [] })).toEqual([true, false])
   })
 
   it('separates the two loop verbs, because a repeat tests `until` after its body', () => {
-    expect(always({ id: 'r', use: 'core.repeat', steps: [] })).toEqual([true])
-    expect(always({ id: 'e', use: 'core.for_each', steps: [] })).toEqual([false])
+    expect(always({ id: 'r', use: 'core.repeat@1', steps: [] })).toEqual([true])
+    expect(always({ id: 'e', use: 'core.for_each@1', steps: [] })).toEqual([false])
   })
 
   it('is false for a body under a verb nothing declares, which guarantees nothing', () => {
-    expect(always({ id: 'x', use: 'component.thing.do', steps: [] })).toEqual([false])
+    expect(always({ id: 'x', use: 'component.thing.do@1', steps: [] })).toEqual([false])
   })
 })
 
@@ -130,15 +130,15 @@ describe('regionKey', () => {
 
 describe('nameOf', () => {
   it('falls back to the id, which is what a Step always has', () => {
-    expect(nameOf({ id: 's1', use: 'core.end', name: 'Stop' })).toBe('Stop')
-    expect(nameOf({ id: 's1', use: 'core.end' })).toBe('s1')
-    expect(nameOf({ id: 's1', use: 'core.end', name: '' })).toBe('s1')
+    expect(nameOf({ id: 's1', use: 'core.end@1', name: 'Stop' })).toBe('Stop')
+    expect(nameOf({ id: 's1', use: 'core.end@1' })).toBe('s1')
+    expect(nameOf({ id: 's1', use: 'core.end@1', name: '' })).toBe('s1')
   })
 })
 
 describe('summaryOf', () => {
   it('is the verb alone on a leaf', () => {
-    expect(summaryOf({ id: 's1', use: 'component.email.fetch' })).toBe('component.email.fetch')
+    expect(summaryOf({ id: 's1', use: 'component.email.fetch@1' })).toBe('component.email.fetch')
   })
 
   it('counts a fork’s Branches', () => {
@@ -153,7 +153,7 @@ describe('summaryOf', () => {
    * describing itself as a leaf.
    */
   it('says a try has a handler even when it has no body', () => {
-    const step: Step = { id: 't', use: 'core.try', handler: [{ id: 'h', use: 'core.end' }] }
+    const step: Step = { id: 't', use: 'core.try@1', handler: [{ id: 'h', use: 'core.end@1' }] }
     expect(isContainer(step)).toBe(true)
     expect(summaryOf(step)).toBe('core.try · handler')
   })
@@ -162,15 +162,17 @@ describe('summaryOf', () => {
     expect(
       summaryOf({
         id: 't',
-        use: 'core.try',
-        steps: [{ id: 'a', use: 'core.end' }],
-        handler: [{ id: 'h', use: 'core.end' }],
+        use: 'core.try@1',
+        steps: [{ id: 'a', use: 'core.end@1' }],
+        handler: [{ id: 'h', use: 'core.end@1' }],
       }),
     ).toBe('core.try · 1 step · handler')
   })
 
   it('reports a region that is present and empty, which is not an absent one', () => {
-    expect(summaryOf({ id: 'e', use: 'core.for_each', steps: [] })).toBe('core.for_each · 0 steps')
+    expect(summaryOf({ id: 'e', use: 'core.for_each@1', steps: [] })).toBe(
+      'core.for_each · 0 steps',
+    )
   })
 
   it('gains a region by construction, rather than by remembering to ask', () => {
@@ -178,9 +180,9 @@ describe('summaryOf', () => {
     // three keys at once — the shape no verb owns and nothing refuses.
     const confused: Step = {
       id: 'c',
-      use: 'core.fork',
+      use: 'core.fork@1',
       branches: [{ label: 'One', steps: [] }],
-      steps: [{ id: 'b', use: 'core.end' }],
+      steps: [{ id: 'b', use: 'core.end@1' }],
       handler: [],
     }
     expect(summaryOf(confused)).toBe('core.fork · 1 branch · 1 step · handler')

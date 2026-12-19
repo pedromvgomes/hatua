@@ -24,14 +24,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     policy: %s
     with: { name: "{{triggers.start.name}}" }
   - id: done
-    use: core.end
+    use: core.end@1
 `, policy))
 }
 
@@ -47,19 +47,19 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: %d }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         policy: %s
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.message}}" }
 `, tries, policy))
 }
@@ -93,7 +93,7 @@ func policyEngine(t *testing.T, h *policyHandler) (*Engine, *recorder, *spyStore
 	t.Helper()
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = h.handle
+	handlers["component.crm.lookup@1"] = h.handle
 	store, _ := newSpyStore()
 	engine, _ := storeEngine(t, handlers, store)
 	return engine, rec, store
@@ -145,8 +145,8 @@ func TestAStepPolicyRetriesItsHandlerUnderOneKeyAndTracesTheStepOnce(t *testing.
 		t.Errorf("keys = %v, want %q on every attempt", keys, key)
 	}
 	want := []StepResult{
-		{ID: "lookup", Use: "crm.lookup", Output: map[string]any{"customer": "cust-Ada"}},
-		{ID: "done", Use: "core.end"},
+		{ID: "lookup", Use: "component.crm.lookup@1", Output: map[string]any{"customer": "cust-Ada"}},
+		{ID: "done", Use: "core.end@1"},
 	}
 	if !reflect.DeepEqual(result.Steps, want) {
 		t.Errorf("steps = %+v, want %+v", result.Steps, want)
@@ -408,7 +408,7 @@ func TestEachAttemptReceivesItsOwnCopyOfTheResolvedFields(t *testing.T) {
 	var present []bool
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = func(ctx context.Context, in map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, in map[string]any) (map[string]any, error) {
 		_, ok := in["name"]
 		delete(in, "name")
 		mu.Lock()

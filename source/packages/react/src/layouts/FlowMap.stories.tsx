@@ -31,43 +31,43 @@ status: draft
 
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     name: "Weekday mornings"
     with: {}
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s2
-    use: core.fork
+    use: core.fork@1
     name: "How urgent?"
     branches:
       - label: Urgent
         when: "{{ steps.s1.count > 10 }}"
         steps:
           - id: s3
-            use: core.try
+            use: core.try@1
             name: "Publish the digest"
             with: { attempts: 2 }
             steps:
               - id: s4
-                use: component.chat.post
+                use: component.chat.post@1
                 name: "Ping the channel"
             handler:
               - id: s5
-                use: component.email.send
+                use: component.email.send@1
                 name: "Mail it instead"
       - label: Quiet
         when: "{{ steps.s1.count > 0 }}"
         steps:
           - id: s6
-            use: core.for_each
+            use: core.for_each@1
             name: "Each message"
             with: {}
             steps:
               - id: s7
-                use: component.agent.classify
+                use: component.agent.classify@1
                 name: "Classify"
       - label: Otherwise
         when: "{{ steps.s1.count <= 10 }}"
@@ -87,11 +87,11 @@ blocks:
       - { k: url, label: "Archive URL", t: text }
     steps:
       - id: put
-        use: component.s3.upload
+        use: component.s3.upload@1
         name: "Upload it"
         with: {}
       - id: ret
-        use: core.return
+        use: core.return@1
         name: "Hand back the URL"
         with: { url: "{{ steps.put.location }}" }
 `
@@ -102,28 +102,28 @@ version: 1
 status: draft
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     name: "Every night"
     with: { cron: "0 2 * * *" }
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s2
-    use: core.try
+    use: core.try@1
     name: "Check the mailbox"
     with: {}
     steps:
       - id: s3
-        use: core.fail
+        use: core.fail@1
         name: "Mailbox is empty"
         with: { message: "Nothing to process" }
     handler:
       - id: s4
-        use: component.email.send
+        use: component.email.send@1
         name: "Tell the owner"
   - id: s6
-    use: core.fork
+    use: core.fork@1
     name: "Worth going on?"
     concurrent: false
     branches:
@@ -131,14 +131,14 @@ steps:
         when: "{{ steps.s1.count < 0 }}"
         steps:
           - id: s7
-            use: core.stop
+            use: core.stop@1
             name: "Give up"
             with: { message: "The count made no sense" }
       - label: Otherwise
         when: "{{ steps.s1.count >= 0 }}"
         steps: []
   - id: s5
-    use: core.end
+    use: core.end@1
     name: "Done"
     with:
       outcome:
@@ -151,7 +151,7 @@ version: 1
 status: draft
 triggers:
   - id: manual
-    use: core.manual
+    use: core.manual@1
     with: {}
 steps: []
 `
@@ -162,7 +162,7 @@ steps: []
  * fixture cannot stop satisfying the schema unnoticed; this one is not a
  * Workflow Definition on purpose.
  */
-const HALF_WRITTEN = `name: mid edit\nsteps:\n  - use: component.email.fetch\n`
+const HALF_WRITTEN = `name: mid edit\nsteps:\n  - use: component.email.fetch@1\n`
 
 const token = 'tok_story' as EditToken
 const lease: Lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }

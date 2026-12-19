@@ -8,8 +8,8 @@ import type {
   WorkflowDefinition,
 } from '@hatua/schema'
 import { declaration, isMappable, type MAPPABLE_FIELD_KINDS } from '@hatua/schema'
-import { blockIdOf, blockOf, callSlots, RETURN_VERB, returnSlots } from './blocks'
-import { type BoardId, own, variableOn } from './tree'
+import { blockIdOf, blockOf, callSlots, RETURN_VERB, RUN_TERMINATORS, returnSlots } from './blocks'
+import { type BoardId, own, REPEAT_VERB, TRY_VERB, variableOn } from './tree'
 
 /**
  * The bridge between a Component Manifest and the expression language.
@@ -108,16 +108,16 @@ export const whenSlot = (when: string): Slot => ({
 })
 
 /** The verb whose outputs come from its own configuration. */
-export const MAPPING_VERB = 'core.map'
+export const MAPPING_VERB = 'core.map@1'
 
 /** The verb that iterates a collection. */
-export const FOR_EACH_VERB = 'core.for_each'
+export const FOR_EACH_VERB = 'core.for_each@1'
 
 /** The verb that branches. */
-export const FORK_VERB = 'core.fork'
+export const FORK_VERB = 'core.fork@1'
 
 /** The verb that writes one of its Board's variables. */
-export const SET_VAR_VERB = 'core.set_var'
+export const SET_VAR_VERB = 'core.set_var@1'
 
 /**
  * The field a `core.for_each` iterates, and the one `item` is resolved through.
@@ -237,7 +237,33 @@ export function mapEntries(value: unknown): MapEntry[] {
 }
 
 /** The Trigger verb whose outputs come from its own configuration. */
-export const MANUAL_VERB = 'core.manual'
+export const MANUAL_VERB = 'core.manual@1'
+
+/** The Trigger verb that fires on a cron expression. */
+export const SCHEDULE_VERB = 'core.schedule@1'
+
+/** The Step verb that parks the run until a time passes. */
+export const WAIT_VERB = 'core.wait@1'
+
+/** The Step verb that parks the run until a named signal arrives. */
+export const SIGNAL_VERB = 'core.signal@1'
+
+/** The core Trigger verbs the runner implements; any other core Trigger is an unknown Component. */
+export const CORE_TRIGGER_VERBS: ReadonlySet<string> = new Set([MANUAL_VERB, SCHEDULE_VERB])
+
+/** The core Step verbs a definition may use; any other core Step is an unknown Component. */
+export const CORE_STEP_VERBS: ReadonlySet<string> = new Set([
+  FORK_VERB,
+  REPEAT_VERB,
+  FOR_EACH_VERB,
+  TRY_VERB,
+  ...RUN_TERMINATORS,
+  SET_VAR_VERB,
+  MAPPING_VERB,
+  RETURN_VERB,
+  WAIT_VERB,
+  SIGNAL_VERB,
+])
 
 /** The `core.manual` field whose value decides the Trigger's outputs. */
 export const MANUAL_INPUTS_FIELD = 'inputs'

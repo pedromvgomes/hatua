@@ -43,7 +43,7 @@ const GLYPH = {
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     group: 'Email',
     icon: icon(GLYPH.inbox),
@@ -53,7 +53,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     group: 'Email',
     icon: icon(GLYPH.mail),
@@ -63,7 +63,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.agent.act',
+    use: 'component.agent.act@1',
     name: 'Run agent',
     group: 'Intelligence',
     icon: icon(GLYPH.zap),

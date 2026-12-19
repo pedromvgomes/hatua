@@ -9,9 +9,9 @@ connections:
     ref: ~
 triggers:
   - id: manual
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       connection: mailbox

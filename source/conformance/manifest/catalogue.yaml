@@ -8,7 +8,7 @@
 # equally valid.
 components:
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     group: Email
     icon: /icons/mail.svg
@@ -29,7 +29,7 @@ components:
         label: Message ID
         t: text
   - kind: trigger
-    use: component.email.received
+    use: component.email.received@1
     name: When mail arrives
     group: Email
     icon: /icons/inbox.svg
@@ -58,7 +58,7 @@ components:
               - { k: filename, label: Filename, t: text }
               - { k: bytes, label: Size, t: number }
   - kind: component
-    use: component.agent.act
+    use: component.agent.act@1
     name: Run agent
     group: Intelligence
     icon: /icons/zap.svg
@@ -84,7 +84,7 @@ components:
         t: text
         role: dimension
   - kind: component
-    use: core.fork
+    use: core.fork@1
     name: Branch
     group: Built-in
     icon: /icons/branch.svg
@@ -92,7 +92,7 @@ components:
     fields: []
     outputs: []
   - kind: component
-    use: core.return
+    use: core.return@1
     name: Return
     group: Built-in
     icon: /icons/return.svg
@@ -104,7 +104,7 @@ components:
     fields: []
     outputs: []
   - kind: component
-    use: core.end
+    use: core.end@1
     name: End
     group: Built-in
     icon: /icons/end.svg
@@ -116,7 +116,7 @@ components:
         hint: Values the run finishes with, under the names you give them.
     outputs: []
   - kind: component
-    use: core.fail
+    use: core.fail@1
     name: Fail
     group: Built-in
     icon: /icons/fail.svg
@@ -133,7 +133,7 @@ components:
         hint: Values the failure carries, under the names you give them.
     outputs: []
   - kind: component
-    use: core.stop
+    use: core.stop@1
     name: Stop
     group: Built-in
     icon: /icons/stop.svg
@@ -150,7 +150,7 @@ components:
         hint: Values the failure carries, under the names you give them.
     outputs: []
   - kind: component
-    use: core.wait
+    use: core.wait@1
     name: Wait
     group: Built-in
     icon: /icons/clock.svg
@@ -166,7 +166,7 @@ components:
         hint: The date and time to resume at. Fill in this or "Wait for", not both.
     outputs: []
   - kind: component
-    use: core.signal
+    use: core.signal@1
     name: Wait for a signal
     group: Built-in
     icon: /icons/signal.svg
@@ -186,7 +186,7 @@ components:
         label: Signal data
         t: object
   - kind: component
-    use: core.for_each
+    use: core.for_each@1
     name: For each
     group: Built-in
     icon: /icons/repeat.svg
@@ -210,7 +210,7 @@ components:
         label: Item
         t: item
   - kind: component
-    use: core.try
+    use: core.try@1
     name: Attempt
     group: Built-in
     icon: /icons/shield.svg

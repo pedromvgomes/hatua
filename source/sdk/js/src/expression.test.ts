@@ -26,7 +26,7 @@ import { loadDefinition, loadManifests } from './load'
 const MANIFESTS = loadManifests(`
 components:
   - kind: component
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: Fetch emails
     fields:
       - { k: connection, label: Mailbox, kind: conn }
@@ -38,7 +38,7 @@ components:
         of:
           - { k: subject, label: Subject, t: text }
   - kind: component
-    use: component.email.send
+    use: component.email.send@1
     name: Send email
     fields:
       - { k: to, label: To, kind: text }
@@ -53,13 +53,13 @@ name: Inbox digest
 version: 1
 status: draft
 triggers:
-  - { id: nightly, use: core.schedule, name: Nightly }
+  - { id: nightly, use: core.schedule@1, name: Nightly }
 vars:
   - { key: digest_to, t: text, value: me@dane.dev }
 steps:
-  - { id: s2, use: component.email.fetch, name: Fetch, with: { connection: mailbox } }
+  - { id: s2, use: component.email.fetch@1, name: Fetch, with: { connection: mailbox } }
   - id: s6
-    use: component.email.send
+    use: component.email.send@1
     name: Send digest
     with:
       to: "{{ var.digest_to }}"
@@ -84,7 +84,7 @@ const manifestFor = (use: string) => {
 describe('a runner resolving a step', () => {
   it('resolves a whole `with:` map from the step and its manifest', () => {
     const step = DOC.steps[1]!
-    expect(resolveAll(CONTEXT, slotsFor(step, manifestFor('component.email.send')))).toEqual({
+    expect(resolveAll(CONTEXT, slotsFor(step, manifestFor('component.email.send@1')))).toEqual({
       to: 'me@dane.dev',
       subject: 'Inbox digest · 24 messages',
       retries: 2,
@@ -122,7 +122,7 @@ describe('a builder checking a step', () => {
     const scope = scopeFor(DOC, { board: null, id: 's6' }, MANIFESTS)
     const context = { scope, functions: coreFunctions() }
 
-    for (const slot of slotsFor(DOC.steps[1]!, manifestFor('component.email.send'))) {
+    for (const slot of slotsFor(DOC.steps[1]!, manifestFor('component.email.send@1'))) {
       expect(validate(slot.template, slot.expectedType, context), slot.name).toEqual([])
     }
   })

@@ -28,7 +28,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
 
 vars:
@@ -41,15 +41,15 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
   - id: s2
-    use: core.for_each
+    use: core.for_each@1
     with:
       list: "{{ steps.s1.messages }}"
     steps:
       - id: s3
-        use: component.email.send
+        use: component.email.send@1
         name: "Send the digest"
         with:
           to: "{{ var.digest_to }}"
@@ -66,7 +66,7 @@ blocks:
         value: 0
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
         name: "Acknowledge"
 `
 
@@ -77,15 +77,15 @@ version: 1
 status: draft
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
 `
 
-const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send\n'
+const HALF_WRITTEN = 'name: half written\nsteps:\n  - use: component.email.send@1\n'
 
 const CATALOGUE: ManifestEntry[] = [
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     fields: [],
     outputs: [
@@ -95,14 +95,14 @@ const CATALOGUE: ManifestEntry[] = [
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     fields: [],
     outputs: [{ k: 'messages', label: 'Messages', t: 'list' }],
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send mail',
     fields: [
       { k: 'to', label: 'To', kind: 'text' },
@@ -112,7 +112,7 @@ const CATALOGUE: ManifestEntry[] = [
   },
   {
     kind: 'component',
-    use: 'core.for_each',
+    use: 'core.for_each@1',
     name: 'For each',
     fields: [{ k: 'list', label: 'List', kind: 'ref' }],
     outputs: [],

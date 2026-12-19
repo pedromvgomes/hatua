@@ -1,4 +1,5 @@
 import type { Block, Branch, Step, Variable, WorkflowDefinition } from '@hatua/schema'
+import { displayVerb } from './blocks'
 
 /**
  * Pure domain rules over the step tree. No state, no I/O, no YAML — those live
@@ -125,7 +126,7 @@ export function boardOf(doc: WorkflowDefinition, id: BoardId): Board | undefined
  * `steps:` is one key holding a loop's children and a try's protected body
  * alike, and this is what tells them apart.
  */
-export const TRY_VERB = 'core.try'
+export const TRY_VERB = 'core.try@1'
 
 /**
  * The verb that repeats its children until a condition holds.
@@ -136,7 +137,7 @@ export const TRY_VERB = 'core.try'
  * `core.for_each`'s list may be empty and its body may never run. `steps:` is
  * one key holding both, so the verb is what tells them apart.
  */
-export const REPEAT_VERB = 'core.repeat'
+export const REPEAT_VERB = 'core.repeat@1'
 
 /** Which of a container's child regions a step list is. */
 export type RegionKind = 'branch' | 'body' | 'handler'
@@ -295,7 +296,7 @@ export const nameOf = (step: Step): string => step.name || step.id
  */
 export function summaryOf(step: Step): string {
   const regions = [...regionsOf(step)]
-  const parts = [step.use]
+  const parts = [displayVerb(step.use)]
 
   const branches = regions.filter((region) => region.kind === 'branch').length
   if (branches > 0) parts.push(`${branches} ${branches === 1 ? 'branch' : 'branches'}`)

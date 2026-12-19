@@ -30,17 +30,17 @@ status: draft
 triggers:
   # Every weekday at six.
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name: "Every morning"
     with:
       at: "0 6 * * 1-5"
   - id: t2
-    use: component.email.received
+    use: component.email.received@1
     name: "When mail arrives"
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 const apply = (yaml: string, ...commands: EditCommand[]): WorkflowDocument => {
@@ -86,17 +86,21 @@ describe('identity', () => {
 
 describe('addTrigger', () => {
   it('appends and mints the next free id', () => {
-    const text = apply(SOURCE, addTrigger({ use: 'http.webhook', name: 'On a call' })).toString()
+    const text = apply(
+      SOURCE,
+      addTrigger({ use: 'component.http.webhook@1', name: 'On a call' }),
+    ).toString()
     const triggers = definitionOf(text).triggers ?? []
 
     expect(triggers.map((t) => t.id)).toEqual(['t1', 't2', 't3'])
-    expect(triggers[2]?.use).toBe('http.webhook')
+    expect(triggers[2]?.use).toBe('component.http.webhook@1')
     expect(triggers[2]?.name).toBe('On a call')
   })
 
   it('keeps minting past the ids the document already has', () => {
     let text = SOURCE
-    for (let n = 0; n < 3; n++) text = apply(text, addTrigger({ use: 'http.webhook' })).toString()
+    for (let n = 0; n < 3; n++)
+      text = apply(text, addTrigger({ use: 'component.http.webhook@1' })).toString()
 
     expect((definitionOf(text).triggers ?? []).map((t) => t.id)).toEqual([
       't1',
@@ -110,14 +114,17 @@ describe('addTrigger', () => {
   it('writes `id`, `use`, `name` in the order the schema documents them', () => {
     // A Workflow Definition lives in the Host's repository and a person reads
     // the diff.
-    const text = apply(SOURCE, addTrigger({ use: 'http.webhook', name: 'On a call' })).toString()
+    const text = apply(
+      SOURCE,
+      addTrigger({ use: 'component.http.webhook@1', name: 'On a call' }),
+    ).toString()
     const added = text.slice(text.indexOf('- id: t3'))
     expect(added.indexOf('use:')).toBeLessThan(added.indexOf('name:'))
   })
 
   it('creates `triggers:` in its schema position when the document has none', () => {
     const bare = 'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps: []\n'
-    const text = apply(bare, addTrigger({ use: 'component.schedule.cron' })).toString()
+    const text = apply(bare, addTrigger({ use: 'component.schedule.cron@1' })).toString()
 
     expect(text.indexOf('triggers:')).toBeGreaterThan(text.indexOf('status:'))
     expect(text.indexOf('triggers:')).toBeLessThan(text.indexOf('steps:'))
@@ -128,7 +135,9 @@ describe('addTrigger', () => {
     // Half-typed, not absent. Replacing it would discard text the user is in
     // the middle of writing.
     const half = 'id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers: tomorrow\nsteps: []\n'
-    expect(() => apply(half, addTrigger({ use: 'component.schedule.cron' }))).toThrow(/not a list/)
+    expect(() => apply(half, addTrigger({ use: 'component.schedule.cron@1' }))).toThrow(
+      /not a list/,
+    )
   })
 
   it('refuses a `triggers:` key written as a mapping, and leaves it intact', () => {
@@ -138,14 +147,14 @@ describe('addTrigger', () => {
     const mapping = 'id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  cron: daily\n'
     const document = parseWorkflow(mapping)
 
-    expect(() => addTrigger({ use: 'component.schedule.cron' }).apply(document)).toThrow(
+    expect(() => addTrigger({ use: 'component.schedule.cron@1' }).apply(document)).toThrow(
       /not a list/,
     )
     expect(document.toString()).toBe(mapping)
   })
 
   it('keeps every comment in the file', () => {
-    const text = apply(SOURCE, addTrigger({ use: 'http.webhook' })).toString()
+    const text = apply(SOURCE, addTrigger({ use: 'component.http.webhook@1' })).toString()
     expect(text).toContain('# Runs before anyone is awake.')
     expect(text).toContain('# Every weekday at six.')
   })
@@ -155,6 +164,12 @@ describe('removeTrigger', () => {
   it('removes the one named and leaves its neighbour', () => {
     const text = apply(SOURCE, removeTrigger('t2')).toString()
     expect((definitionOf(text).triggers ?? []).map((t) => t.id)).toEqual(['t1'])
+  })
+
+  it('labels adding a Trigger by its verb without the version', () => {
+    expect(addTrigger({ use: 'component.schedule.cron@1' }).label).toBe(
+      'Add component.schedule.cron',
+    )
   })
 
   it('takes the comment above it, rather than leaving it to label the next one', () => {
@@ -200,7 +215,7 @@ status: draft
 
 triggers:
   - id: t1
-    use: component.schedule.cron
+    use: component.schedule.cron@1
     name:
       - a list somebody wrote by hand
 
@@ -244,13 +259,13 @@ describe('naming a Trigger that was added without one', () => {
     // stays a string, reads as an unrecognised key, and lands `name:` after it.
     const named = apply(
       bare,
-      addTrigger({ use: 'component.email.received' }),
+      addTrigger({ use: 'component.email.received@1' }),
       setTriggerField('t1', 'folder', 'Inbox'),
       setTriggerName('t1', 'When mail arrives'),
     ).toString()
 
     expect(named).toContain(
-      '  - id: t1\n    use: component.email.received\n    name: When mail arrives\n    with:',
+      '  - id: t1\n    use: component.email.received@1\n    name: When mail arrives\n    with:',
     )
   })
 })
@@ -262,7 +277,7 @@ describe('a document that does not project', () => {
    * are trying to edit their way out of it. Every command reads the loose
    * projection instead.
    */
-  const HALF = 'name: half written\ntriggers:\n  - id: t1\n    use: component.schedule.cron\n'
+  const HALF = 'name: half written\ntriggers:\n  - id: t1\n    use: component.schedule.cron@1\n'
 
   it('still finds a Trigger', () => {
     expect(parseWorkflow(HALF).validate().success).toBe(false)
@@ -271,7 +286,7 @@ describe('a document that does not project', () => {
   })
 
   it('still adds and removes one', () => {
-    const added = apply(HALF, addTrigger({ use: 'component.email.received' })).toString()
+    const added = apply(HALF, addTrigger({ use: 'component.email.received@1' })).toString()
     expect(added).toContain('id: t2')
     expect(apply(added, removeTrigger('t1')).toString()).not.toContain('id: t1')
   })
@@ -280,7 +295,7 @@ describe('a document that does not project', () => {
     // A null item is what a user halfway through typing has, and the index a
     // command uses has to stay the index the document holds — filtering the
     // list first renumbers everything after the hole and removes the wrong one.
-    const hole = 'triggers:\n  -\n  - id: t1\n    use: component.schedule.cron\n'
+    const hole = 'triggers:\n  -\n  - id: t1\n    use: component.schedule.cron@1\n'
     const text = apply(hole, removeTrigger('t1')).toString()
     expect(text).toMatch(/^ {2}- ?$/m)
     expect(text).not.toContain('id: t1')
@@ -368,7 +383,7 @@ status: published
 
 steps:
   - id: s9
-    use: component.email.archive
+    use: component.email.archive@1
 `
 
   it('takes the content and keeps the identity the Draft already had', () => {
@@ -404,7 +419,7 @@ connections:
     ref: conn_1
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
     const text = apply(withConnections, restoreContent(2, EARLIER)).toString()
 

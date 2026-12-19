@@ -5,7 +5,7 @@ description: a core.end carries its outcome into the record
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -21,18 +21,18 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   steps:
-    - { id: lookup, use: crm.lookup, with: { name: "{{triggers.start.name}}" } }
+    - { id: lookup, use: component.crm.lookup@1, with: { name: "{{triggers.start.name}}" } }
     - id: done
-      use: core.end
+      use: core.end@1
       with:
         outcome:
           - { key: customer, value: "{{steps.lookup.customer}}", type: text }
           - { key: total, value: "{{1 + 2}}", type: number }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada }
 
 expect:

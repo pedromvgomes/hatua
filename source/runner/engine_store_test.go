@@ -185,7 +185,7 @@ version: 3
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: name, label: Name, t: text }
@@ -204,65 +204,65 @@ blocks:
       - { key: seen, t: text, value: none }
     steps:
       - id: note
-        use: core.set_var
+        use: core.set_var@1
         with: { key: seen, value: "{{params.who}}" }
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{var.seen}}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "{{steps.send.sent}}" }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: bump
-    use: core.set_var
+    use: core.set_var@1
     with: { key: count, value: "{{var.count + 1}}" }
   - id: shape
-    use: core.map
+    use: core.map@1
     with:
       entries:
         - { key: who, value: "{{steps.lookup.customer}}", type: text }
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: VIP
         when: "{{triggers.start.vip}}"
         steps:
           - id: vip
-            use: mail.send
+            use: component.mail.send@1
             with: { to: vip }
       - label: Otherwise
         when: "{{!triggers.start.vip}}"
         steps:
           - id: other
-            use: mail.send
+            use: component.mail.send@1
             with: { to: other }
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{var.count >= 3}}"
     steps:
       - id: again
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{triggers.start.items}}" }
     steps:
       - id: item
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}}" }
   - id: guard
-    use: core.try
+    use: core.try@1
     steps:
       - id: inside
-        use: mail.send
+        use: component.mail.send@1
         with: { to: inside }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: warn }
   - id: hello
     use: block.greet
@@ -374,7 +374,7 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 	if final.JournalSeq != int64(len(journal)) {
 		t.Errorf("stored JournalSeq = %d, want %d", final.JournalSeq, len(journal))
 	}
-	if entry := journal[0]; entry.StepID != "lookup" || entry.Use != "crm.lookup" ||
+	if entry := journal[0]; entry.StepID != "lookup" || entry.Use != "component.crm.lookup@1" ||
 		!reflect.DeepEqual(entry.Output, map[string]any{"customer": "cust-Ada"}) || entry.StartedAt.IsZero() || entry.FinishedAt.Before(entry.StartedAt) {
 		t.Errorf("journal[0] = %+v, want lookup's success with its output and times", entry)
 	}
@@ -388,18 +388,18 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: warn }
 `
 
@@ -414,7 +414,7 @@ func TestRunHandsEachAttemptItsKeyNumberAndCheckpoint(t *testing.T) {
 		found      bool
 	}
 	var calls []seen
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		got, found, err := LoadCheckpoint[int](ctx)
 		if err != nil {
 			return nil, err
@@ -454,7 +454,7 @@ func TestRunHandsEachAttemptItsKeyNumberAndCheckpoint(t *testing.T) {
 func TestRunWithAStoreKeepsTheCheckpointAndJournalOfAFailedStep(t *testing.T) {
 	store, _ := newSpyStore()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		if err := SaveCheckpoint(ctx, "halfway"); err != nil {
 			return nil, err
 		}
@@ -488,21 +488,21 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 3 }
     steps:
       - id: slow
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: warn }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: after }
 `
 
@@ -512,7 +512,7 @@ func TestALostSessionCancelsTheHandlerAndFailsTheRunUncaught(t *testing.T) {
 	handlers := standardHandlers(rec)
 	var clock *tickerClock
 	var cause error
-	handlers["crm.lookup"] = rec.handler("crm.lookup", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		storeClock.Advance(testTTL + 1)
 		clock.ticker(t).tick()
 		<-ctx.Done()
@@ -533,7 +533,7 @@ func TestALostSessionCancelsTheHandlerAndFailsTheRunUncaught(t *testing.T) {
 	if result.Status != StatusFailed || result.FailedStep != "slow" {
 		t.Fatalf("result = %+v, want failed at slow", result)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only the lookup: no retry, no handler, nothing after", got)
 	}
 	if got := clock.ticker(t).interval; got != testTTL/3 {
@@ -574,7 +574,7 @@ func TestACommitRefusedForAVersionConflictEndsTheRunAsALostSession(t *testing.T)
 	if result.Status != StatusFailed || result.FailedStep != "slow" || len(result.Steps) != 0 {
 		t.Fatalf("result = %+v, want failed at slow with nothing completed", result)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only the lookup", got)
 	}
 	if run := stepRun(t, result.Execution.Steps, "slow"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
@@ -607,7 +607,7 @@ func TestRunRefusesARunWhoseSessionIsHeldOrWhoseRunStateExists(t *testing.T) {
 	if !errors.Is(err, ErrVersionConflict) || !reflect.DeepEqual(result, Result{}) {
 		t.Fatalf("second Run = %+v, %v; want the zero Result and ErrVersionConflict", result, err)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup", "mail.send"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1", "component.mail.send@1"}) {
 		t.Fatalf("handlers called = %v, want only the first run's", got)
 	}
 	loadStored(t, store, "run_1")
@@ -620,7 +620,7 @@ func TestWithResourcesReachesAHandlerThroughUse(t *testing.T) {
 	}
 	handlers := standardHandlers(&recorder{})
 	var got string
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		err := Use(ctx, testResource, func(_ context.Context, client string) error {
 			got = client
 			return nil
@@ -642,7 +642,7 @@ func TestRunWithoutAStoreNumbersAttemptsAndHasNowhereToCheckpoint(t *testing.T) 
 	var key string
 	var attempt int
 	var saveErr, useErr error
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		key, attempt = IdempotencyKey(ctx), Attempt(ctx)
 		saveErr = SaveCheckpoint(ctx, 1)
 		useErr = Use(ctx, testResource, func(context.Context, string) error { return nil })
@@ -692,7 +692,7 @@ func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
 	// attempt; the third is the final one.
 	refuseLast(store, 2)
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, errors.New("crm is down")
 	}
 	engine, _ := storeEngine(t, handlers, store)
@@ -723,7 +723,7 @@ func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		cancel()
 		return nil, ctx.Err()
 	}
@@ -755,16 +755,11 @@ func unsafeIDCases(t *testing.T) map[string]struct {
 	rootStep.Steps[2].ID = "do.ne"
 
 	trigger := loadDefinition(t, flowDefinition)
-	trigger.Triggers = append(trigger.Triggers, hatua.Trigger{ID: "other#1", Use: "core.manual"})
+	trigger.Triggers = append(trigger.Triggers, hatua.Trigger{ID: "other#1", Use: "core.manual@1"})
 
 	nested := loadDefinition(t, resumeDefinition)
 	loop := slices.IndexFunc(nested.Steps, func(s hatua.Step) bool { return s.ID == "loop" })
 	nested.Steps[loop].Steps[0].ID = "again#0"
-
-	block := loadDefinition(t, resumeDefinition)
-	block.Blocks[0].ID = "gr/eet"
-	hello := slices.IndexFunc(block.Steps, func(s hatua.Step) bool { return s.ID == "hello" })
-	block.Steps[hello].Use = "block.gr/eet"
 
 	blockStep := loadDefinition(t, resumeDefinition)
 	blockStep.Blocks[0].Steps[0].ID = "no.te"
@@ -776,7 +771,6 @@ func unsafeIDCases(t *testing.T) map[string]struct {
 		"a root step":     {rootStep, UnsafeIDError{Kind: "step", ID: "do.ne"}},
 		"a trigger":       {trigger, UnsafeIDError{Kind: "trigger", ID: "other#1"}},
 		"a nested step":   {nested, UnsafeIDError{Kind: "step", ID: "again#0"}},
-		"a block":         {block, UnsafeIDError{Kind: "block", ID: "gr/eet"}},
 		"a step in block": {blockStep, UnsafeIDError{Kind: "step", ID: "no.te", Board: "greet"}},
 	}
 }
@@ -807,6 +801,33 @@ func TestRunRefusesAnIDHoldingAPathSeparator(t *testing.T) {
 	}
 }
 
+// A Block is reached only by a call naming its id, so a Block id holding a
+// Path separator is refused by the validator, as a call it cannot parse,
+// before any id is checked.
+func TestRunRefusesABlockIDHoldingAPathSeparatorAsAMalformedCall(t *testing.T) {
+	def := loadDefinition(t, resumeDefinition)
+	def.Blocks[0].ID = "gr/eet"
+	hello := slices.IndexFunc(def.Steps, func(s hatua.Step) bool { return s.ID == "hello" })
+	def.Steps[hello].Use = "block.gr/eet"
+
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), nil)
+	_, err := engine.Run(context.Background(), def, startInput())
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) || errors.Is(err, ErrUnsafeID) {
+		t.Fatalf("err = %v, want an *InvalidDefinitionError and no *UnsafeIDError", err)
+	}
+	malformed := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
+		return d.Code == hatua.CodeComponentMalformed && d.StepID == "hello"
+	})
+	if !malformed {
+		t.Errorf("diagnostics = %+v, want COMPONENT_MALFORMED on hello", invalid.Diagnostics)
+	}
+	if got := rec.verbs(); len(got) != 0 {
+		t.Errorf("handlers called = %v, want none", got)
+	}
+}
+
 func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T) {
 	cases := map[string]error{
 		"unmarked": &SessionLostError{RunID: "other", Err: errors.New("the child's backend")},
@@ -820,7 +841,7 @@ func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T)
 			store, _ := newSpyStore()
 			rec := &recorder{}
 			handlers := standardHandlers(rec)
-			handlers["crm.lookup"] = rec.handler("crm.lookup", func(context.Context, map[string]any) (map[string]any, error) {
+			handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 				return nil, fmt.Errorf("child run: %w", foreign)
 			})
 			engine, _ := storeEngine(t, handlers, store)
@@ -829,7 +850,7 @@ func TestAnotherRunsLostSessionFromAHandlerIsAnOrdinaryStepFailure(t *testing.T)
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Run = %v, status %s; want the try to handle the failure and the run to succeed", err, result.Status)
 			}
-			want := []string{"crm.lookup", "crm.lookup", "crm.lookup", "mail.send", "mail.send"}
+			want := []string{"component.crm.lookup@1", "component.crm.lookup@1", "component.crm.lookup@1", "component.mail.send@1", "component.mail.send@1"}
 			if got := rec.verbs(); !slices.Equal(got, want) {
 				t.Fatalf("handlers called = %v, want %v: every attempt, the handler, then after", got, want)
 			}
@@ -885,7 +906,7 @@ func TestACancelledRunKeepsRenewingItsSessionUntilItsWalkEnds(t *testing.T) {
 	// The handler ignores its context and runs a whole ttl past the caller's
 	// cancel. Without a renewal on each tick the Session lapses before the
 	// handler returns, and committing its success fails.
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		cancel()
 		ticker := clock.ticker(t)
 		for i := range ticks {
@@ -1059,27 +1080,27 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: done, t: boolean, value: true }
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: loop
-        use: core.repeat
+        use: core.repeat@1
         until: "{{var.done}}"
         steps:
           - id: lookup
-            use: crm.lookup
+            use: component.crm.lookup@1
             with: { name: "{{triggers.start.name}}" }
       - id: boom
-        use: mail.send
+        use: component.mail.send@1
         with: { to: boom }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: warn }
 `
 
@@ -1087,11 +1108,11 @@ func TestAContainerCompletingInsideATryBodyKeepsItsChildrensAttemptNumbersForThe
 	store, _ := newSpyStore()
 	attempts := map[string][]int{}
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		attempts["lookup"] = append(attempts["lookup"], Attempt(ctx))
 		return map[string]any{"customer": "x"}, nil
 	}
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		if f["to"] == "boom" {
 			attempts["boom"] = append(attempts["boom"], Attempt(ctx))
 			return nil, errors.New("smtp is down")
@@ -1112,7 +1133,7 @@ func TestAContainerCompletingInsideATryBodyKeepsItsChildrensAttemptNumbersForThe
 func TestAHandledTryLeavesNothingOfItsBodyOrItsHandlingInTheRunState(t *testing.T) {
 	store, _ := newSpyStore()
 	handlers := standardHandlers(&recorder{})
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, errors.New("crm is down")
 	}
 	engine, _ := storeEngine(t, handlers, store)
@@ -1155,16 +1176,16 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: count, t: number, value: 0 }
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{var.count >= 3}}"
     steps:
       - id: again
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
 `,
 	"for_each": `
@@ -1174,17 +1195,17 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: count, t: number, value: 0 }
   - { key: items, t: list, value: [a, b] }
 steps:
   - id: loop
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{var.items}}" }
     steps:
       - id: again
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
 `,
 }
@@ -1245,7 +1266,7 @@ func TestACheckpointCallRefusedAsLostEndsTheRun(t *testing.T) {
 			rec := &recorder{}
 			handlers := standardHandlers(rec)
 			var callErr, cause error
-			handlers["crm.lookup"] = rec.handler("crm.lookup", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+			handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 				storeClock.Advance(testTTL + 1)
 				callErr = call(ctx)
 				cause = context.Cause(ctx)
@@ -1264,7 +1285,7 @@ func TestACheckpointCallRefusedAsLostEndsTheRun(t *testing.T) {
 			if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "slow" {
 				t.Fatalf("Run = %s at %q, %v; want failed at slow with a lost Session", result.Status, result.FailedStep, err)
 			}
-			if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+			if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 				t.Errorf("handlers called = %v, want only the lookup: the try neither retries nor handles", got)
 			}
 			if run := stepRun(t, result.Execution.Steps, "slow"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
@@ -1315,8 +1336,8 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			var fail, panics atomic.Bool
 			handlers := standardHandlers(&recorder{})
-			lookup := handlers["crm.lookup"]
-			handlers["crm.lookup"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+			lookup := handlers["component.crm.lookup@1"]
+			handlers["component.crm.lookup@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
 				if fail.Load() {
 					return nil, errors.New("crm is down")
 				}
@@ -1481,7 +1502,7 @@ func TestStoreCallsOutliveTheCallersCancellationWithinTheSessionTTL(t *testing.T
 	// The handler succeeds after the caller cancels, with a keepalive tick in
 	// between: its success, the renewal and the release all happen on
 	// contexts the cancel does not reach.
-	handlers["crm.lookup"] = func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
 		cancel()
 		clock.ticker(t).tick()
 		<-store.renewed
@@ -1556,7 +1577,7 @@ func TestARunWithoutAStoreIteratesTheListItResolvedAndCallsABlockWithItsParams(t
 	}
 	var sent []string
 	for _, c := range rec.calls {
-		if c.verb == "mail.send" {
+		if c.verb == "component.mail.send@1" {
 			sent = append(sent, c.fields["to"].(string))
 		}
 	}
@@ -1629,14 +1650,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{ ops.settled() }}"
     steps:
       - id: ping
-        use: mail.send
+        use: component.mail.send@1
         with: { to: ops }
 `)
 	spy, _ := newSpyStore()
@@ -1707,14 +1728,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{ ops.settled() }}"
     steps:
       - id: ping
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: 1 }
 vars:
   - { key: count, t: number, value: 0 }

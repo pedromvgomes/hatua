@@ -53,7 +53,7 @@ const GLYPH = {
 const CATALOGUE: Manifest[] = [
   {
     kind: 'trigger',
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     group: 'Email',
     icon: icon(GLYPH.inbox),
@@ -63,7 +63,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'trigger',
-    use: 'component.schedule.cron',
+    use: 'component.schedule.cron@1',
     name: 'On a schedule',
     group: 'Time',
     icon: icon(GLYPH.clock),
@@ -73,7 +73,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     group: 'Email',
     icon: icon(GLYPH.mail),
@@ -83,7 +83,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.agent.act',
+    use: 'component.agent.act@1',
     name: 'Run agent',
     group: 'Intelligence',
     icon: icon(GLYPH.zap),
@@ -93,7 +93,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.agent.classify',
+    use: 'component.agent.classify@1',
     name: 'Classify',
     group: 'Intelligence',
     icon: icon(GLYPH.tag),
@@ -103,7 +103,7 @@ const CATALOGUE: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.fork',
+    use: 'core.fork@1',
     name: 'Branch',
     icon: icon(GLYPH.split),
     blurb: 'Take one path or several, on a condition.',
@@ -149,7 +149,7 @@ blocks:
       - { k: url, label: "Where it went", t: text }
     steps:
       - id: done
-        use: core.return
+        use: core.return@1
         with:
           url: "https://archive.example.com/{{ params.thread }}"
   - id: loop_a

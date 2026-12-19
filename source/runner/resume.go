@@ -80,7 +80,8 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //     is below 0, or a `core.for_each` of def whose Next pass is past the end
 //     of the list it stored: *InvalidRunStateError;
 //   - def is refused as Run refuses it: *InvalidDefinitionError,
-//     *UnsupportedStepError, *MissingHandlersError or *UnsafeIDError;
+//     *UnsupportedStepError, *MissingHandlersError
+//     or *UnsafeIDError;
 //   - a Branch of a concurrent fork in progress holds progress whose writes
 //     to variables cannot be re-derived: *UnresumableBranchError (see
 //     "What is resumable" below).

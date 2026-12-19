@@ -6,14 +6,14 @@ manifests:
   components:
     - {
         kind: component,
-        use: work.a,
+        use: component.work.a@1,
         name: A,
         fields: [],
         outputs: [{ k: done, label: Done, t: text }],
       }
     - {
         kind: component,
-        use: work.b,
+        use: component.work.b@1,
         name: B,
         fields: [],
         outputs: [{ k: done, label: Done, t: text }],
@@ -28,38 +28,38 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: winner, t: text, value: none }
     - { key: first_only, t: text, value: none }
     - { key: second_only, t: text, value: none }
   steps:
     - id: split
-      use: core.fork
+      use: core.fork@1
       branches:
         - label: First
           steps:
-            - { id: first_work, use: work.a }
+            - { id: first_work, use: component.work.a@1 }
             - id: first_wins
-              use: core.set_var
+              use: core.set_var@1
               with: { key: winner, value: first }
             - id: first_mark
-              use: core.set_var
+              use: core.set_var@1
               with: { key: first_only, value: first }
         - label: Second
           steps:
-            - { id: second_work, use: work.b }
+            - { id: second_work, use: component.work.b@1 }
             - id: second_wins
-              use: core.set_var
+              use: core.set_var@1
               with: { key: winner, value: second }
             - id: second_mark
-              use: core.set_var
+              use: core.set_var@1
               with: { key: second_only, value: second }
 
 host:
-  work.a:
+  component.work.a@1:
     - output: { done: a }
-  work.b:
+  component.work.b@1:
     - output: { done: b }
 
 expect:

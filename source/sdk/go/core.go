@@ -12,13 +12,13 @@ package hatua
 // schedule. WaitVerb parks the run until a time passes and SignalVerb until a
 // named signal arrives.
 const (
-	EndVerb      = "core.end"
-	FailVerb     = "core.fail"
-	StopVerb     = "core.stop"
-	WaitVerb     = "core.wait"
-	SignalVerb   = "core.signal"
-	ManualVerb   = "core.manual"
-	ScheduleVerb = "core.schedule"
+	EndVerb      = "core.end@1"
+	FailVerb     = "core.fail@1"
+	StopVerb     = "core.stop@1"
+	WaitVerb     = "core.wait@1"
+	SignalVerb   = "core.signal@1"
+	ManualVerb   = "core.manual@1"
+	ScheduleVerb = "core.schedule@1"
 )
 
 // CoreManifests returns the manifest for every verb under core., in a fresh
@@ -96,4 +96,12 @@ func indexByUse(manifests []Manifest) map[string]Manifest {
 		byUse[manifest.Use] = manifest
 	}
 	return byUse
+}
+
+// coreStepVerbs are the core Step verbs a definition may use; any other core
+// Step is an unknown Component, even when a manifest declares it.
+var coreStepVerbs = map[string]bool{
+	ForkVerb: true, RepeatVerb: true, ForEachVerb: true, TryVerb: true,
+	EndVerb: true, FailVerb: true, StopVerb: true, SetVarVerb: true,
+	MappingVerb: true, ReturnVerb: true, WaitVerb: true, SignalVerb: true,
 }

@@ -20,8 +20,8 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: by_hand, use: core.manual }
-        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+        - { id: by_hand, use: core.manual@1 }
+        - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * 1-5" } }
       vars:
         - { key: count, t: number, value: 0 }
         - { key: inbox, t: list, of: [{ k: subject, label: Subject, t: text }], value: [] }
@@ -29,42 +29,42 @@ scenarios:
         - id: archive
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: ret, use: core.return, with: { url: "archive/latest" } }
+            - { id: ret, use: core.return@1, with: { url: "archive/latest" } }
       steps:
         - id: loop
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{ var.inbox }}" }
           steps:
-            - { id: bump, use: core.set_var, with: { key: count, value: "{{ var.count + 1 }}" } }
+            - { id: bump, use: core.set_var@1, with: { key: count, value: "{{ var.count + 1 }}" } }
             - id: shape
-              use: core.map
+              use: core.map@1
               with:
                 entries:
                   - { key: subject, value: "{{ steps.loop.item.subject }}", type: text }
         - id: again
-          use: core.repeat
+          use: core.repeat@1
           until: "{{ var.count > 3 }}"
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               with: { attempts: 2 }
               steps:
                 - { id: call, use: block.archive }
               handler:
                 - id: why
-                  use: core.map
+                  use: core.map@1
                   with:
                     entries:
                       - { key: reason, value: "{{ steps.attempt.error.message }}", type: text }
         - id: decide
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Busy
               when: "{{ var.count > 1 }}"
               steps:
                 - id: stop
-                  use: core.end
+                  use: core.end@1
                   with:
                     outcome:
                       - { key: count, value: "{{ var.count }}", type: number }
@@ -72,7 +72,7 @@ scenarios:
               when: "{{ var.count < 0 }}"
               steps:
                 - id: broken
-                  use: core.fail
+                  use: core.fail@1
                   with:
                     message: The count went negative
                     outcome:
@@ -80,7 +80,7 @@ scenarios:
             - label: Runaway
               when: "{{ var.count > 100 }}"
               steps:
-                - { id: runaway, use: core.stop, with: { message: The count ran away } }
+                - { id: runaway, use: core.stop@1, with: { message: The count ran away } }
     expect: []
 
   # ---- core.manual: inputs are the trigger's outputs ------------------------
@@ -93,7 +93,7 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: name, label: Name, t: text }
@@ -104,7 +104,7 @@ scenarios:
                 of: [{ k: email, label: Email, t: text }]
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: name, value: "{{ triggers.by_hand.name }}", type: text }
@@ -120,13 +120,13 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: name, label: Name, t: text }
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: out, value: "{{ triggers.by_hand.name }}", type: number }
@@ -141,7 +141,7 @@ scenarios:
       status: draft
       triggers:
         - id: by_hand
-          use: core.manual
+          use: core.manual@1
           with:
             inputs:
               - { k: a, label: A, t: text }
@@ -175,7 +175,7 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: nightly, use: core.schedule }
+        - { id: nightly, use: core.schedule@1 }
       steps: []
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, triggerId: nightly, fieldKey: cron }
@@ -187,10 +187,10 @@ scenarios:
       version: 1
       status: draft
       triggers:
-        - { id: nightly, use: core.schedule, with: { cron: "0 7 * * 1-5" } }
+        - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * 1-5" } }
       steps:
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: fired, value: "{{ triggers.nightly.at }}", type: datetime }
@@ -201,7 +201,7 @@ scenarios:
   - name: a Host's own manifest under a core verb is used in place of the SDK's
     manifests:
       - kind: component
-        use: core.for_each
+        use: core.for_each@1
         name: For each
         fields:
           - { k: over, label: Over, kind: ref }
@@ -214,10 +214,10 @@ scenarios:
       status: draft
       steps:
         - id: loop
-          use: core.for_each
+          use: core.for_each@1
           steps:
             - id: shape
-              use: core.map
+              use: core.map@1
               with:
                 entries:
                   - { key: subject, value: "{{ steps.loop.entry }}", type: text }
@@ -232,8 +232,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: pause, use: core.wait, with: { for: 60000 } }
-        - { id: until, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+        - { id: pause, use: core.wait@1, with: { for: 60000 } }
+        - { id: until, use: core.wait@1, with: { until: "2030-01-31T09:00:00Z" } }
     expect: []
 
   - name: a wait with both a duration and a time is ambiguous
@@ -243,7 +243,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: pause, use: core.wait, with: { for: 60000, until: "2030-01-31T09:00:00Z" } }
+        - { id: pause, use: core.wait@1, with: { for: 60000, until: "2030-01-31T09:00:00Z" } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
 
@@ -254,8 +254,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: bare, use: core.wait }
-        - { id: blank, use: core.wait, with: { until: "  " } }
+        - { id: bare, use: core.wait@1 }
+        - { id: blank, use: core.wait@1, with: { until: "  " } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: bare }
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: blank }
@@ -267,13 +267,13 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: zulu, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
-        - { id: offset, use: core.wait, with: { until: "2030-01-31T09:00:00.250+02:00" } }
-        - { id: short, use: core.wait, with: { for: 1 } }
-        - { id: computed, use: core.wait, with: { for: "{{ 60 * 1000 }}" } }
-        - { id: later, use: core.wait, with: { until: "{{ dt.iso(dt.now()) }}" } }
-        - { id: limited, use: core.signal, with: { name: approved, timeout: 1 } }
-        - { id: reckoned, use: core.signal, with: { name: approved, timeout: "{{ 2 * 1000 }}" } }
+        - { id: zulu, use: core.wait@1, with: { until: "2030-01-31T09:00:00Z" } }
+        - { id: offset, use: core.wait@1, with: { until: "2030-01-31T09:00:00.250+02:00" } }
+        - { id: short, use: core.wait@1, with: { for: 1 } }
+        - { id: computed, use: core.wait@1, with: { for: "{{ 60 * 1000 }}" } }
+        - { id: later, use: core.wait@1, with: { until: "{{ dt.iso(dt.now()) }}" } }
+        - { id: limited, use: core.signal@1, with: { name: approved, timeout: 1 } }
+        - { id: reckoned, use: core.signal@1, with: { name: approved, timeout: "{{ 2 * 1000 }}" } }
     expect: []
 
   - name: an unquoted resume time is judged by its text, so a date-time with an offset holds and a date alone does not
@@ -284,15 +284,15 @@ scenarios:
       status: draft
       steps:
         - id: zulu
-          use: core.wait
+          use: core.wait@1
           with:
             until: 2030-01-31T09:00:00Z
         - id: offset
-          use: core.wait
+          use: core.wait@1
           with:
             until: 2030-01-31T09:00:00+02:00
         - id: dateonly
-          use: core.wait
+          use: core.wait@1
           with:
             until: 2030-01-31
     expect:
@@ -305,12 +305,12 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: prose, use: core.wait, with: { until: next monday } }
-        - { id: dateonly, use: core.wait, with: { until: "2030-01-31" } }
-        - { id: zero, use: core.wait, with: { for: 0 } }
-        - { id: negative, use: core.wait, with: { for: -5 } }
-        - { id: never, use: core.signal, with: { name: approved, timeout: 0 } }
-        - { id: before, use: core.signal, with: { name: approved, timeout: -5 } }
+        - { id: prose, use: core.wait@1, with: { until: next monday } }
+        - { id: dateonly, use: core.wait@1, with: { until: "2030-01-31" } }
+        - { id: zero, use: core.wait@1, with: { for: 0 } }
+        - { id: negative, use: core.wait@1, with: { for: -5 } }
+        - { id: never, use: core.signal@1, with: { name: approved, timeout: 0 } }
+        - { id: before, use: core.signal@1, with: { name: approved, timeout: -5 } }
     expect:
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: prose, fieldKey: until }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: dateonly, fieldKey: until }
@@ -326,17 +326,17 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: month, use: core.wait, with: { until: "2030-13-01T09:00:00Z" } }
-        - { id: hour, use: core.wait, with: { until: "2030-01-01T25:00:00Z" } }
-        - { id: day, use: core.wait, with: { until: "2030-02-30T09:00:00Z" } }
-        - { id: leap, use: core.wait, with: { until: "2031-02-29T09:00:00Z" } }
-        - { id: real, use: core.wait, with: { until: "2032-02-29T09:00:00+05:00" } }
-        - { id: h24, use: core.wait, with: { until: "2030-01-01T24:00:00Z" } }
-        - { id: m60, use: core.wait, with: { until: "2030-01-01T23:60:00Z" } }
-        - { id: s60, use: core.wait, with: { until: "2030-01-01T23:59:60Z" } }
-        - { id: oh24, use: core.wait, with: { until: "2030-01-01T09:00:00+24:00" } }
-        - { id: om60, use: core.wait, with: { until: "2030-01-01T09:00:00+23:60" } }
-        - { id: edge, use: core.wait, with: { until: "2030-01-01T23:59:59-23:59" } }
+        - { id: month, use: core.wait@1, with: { until: "2030-13-01T09:00:00Z" } }
+        - { id: hour, use: core.wait@1, with: { until: "2030-01-01T25:00:00Z" } }
+        - { id: day, use: core.wait@1, with: { until: "2030-02-30T09:00:00Z" } }
+        - { id: leap, use: core.wait@1, with: { until: "2031-02-29T09:00:00Z" } }
+        - { id: real, use: core.wait@1, with: { until: "2032-02-29T09:00:00+05:00" } }
+        - { id: h24, use: core.wait@1, with: { until: "2030-01-01T24:00:00Z" } }
+        - { id: m60, use: core.wait@1, with: { until: "2030-01-01T23:60:00Z" } }
+        - { id: s60, use: core.wait@1, with: { until: "2030-01-01T23:59:60Z" } }
+        - { id: oh24, use: core.wait@1, with: { until: "2030-01-01T09:00:00+24:00" } }
+        - { id: om60, use: core.wait@1, with: { until: "2030-01-01T09:00:00+23:60" } }
+        - { id: edge, use: core.wait@1, with: { until: "2030-01-01T23:59:59-23:59" } }
     expect:
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: month, fieldKey: until }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: hour, fieldKey: until }
@@ -355,7 +355,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: pause, use: core.wait, with: { for: -5, until: tomorrow } }
+        - { id: pause, use: core.wait@1, with: { for: -5, until: tomorrow } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: pause, fieldKey: for }
@@ -368,8 +368,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: both, use: core.wait, with: { for: 1000, until: [] } }
-        - { id: limited, use: core.signal, with: { name: approved, timeout: [] } }
+        - { id: both, use: core.wait@1, with: { for: 1000, until: [] } }
+        - { id: limited, use: core.signal@1, with: { name: approved, timeout: [] } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
@@ -382,10 +382,10 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: approval, use: core.signal, with: { name: approved } }
-        - { id: limited, use: core.signal, with: { name: approved, timeout: 3600000 } }
+        - { id: approval, use: core.signal@1, with: { name: approved } }
+        - { id: limited, use: core.signal@1, with: { name: approved, timeout: 3600000 } }
         - id: shape
-          use: core.map
+          use: core.map@1
           with:
             entries:
               - { key: data, value: "{{ steps.approval.payload }}", type: object }
@@ -398,7 +398,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: approval, use: core.signal, with: { timeout: 1000 } }
+        - { id: approval, use: core.signal@1, with: { timeout: 1000 } }
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: approval, fieldKey: name }
 
@@ -409,7 +409,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: both, use: core.wait, with: { for: 1000, until: "\N" } }
+        - { id: both, use: core.wait@1, with: { for: 1000, until: "\N" } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: both }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: both, fieldKey: until }
@@ -421,7 +421,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: pause, use: core.wait, with: { for: 1000, until: "\uFEFF" } }
+        - { id: pause, use: core.wait@1, with: { for: 1000, until: "\uFEFF" } }
     expect: []
 
   - name: a resume value of U+00A0 alone is blank, so the wait has no duration
@@ -431,7 +431,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: pause, use: core.wait, with: { until: "\u00A0" } }
+        - { id: pause, use: core.wait@1, with: { until: "\u00A0" } }
     expect:
       - { code: WAIT_DURATION_AMBIGUOUS, blocks: publish, stepId: pause }
 
@@ -442,7 +442,7 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: approval, use: core.signal, with: { name: approved, timeout: "\uFEFF" } }
+        - { id: approval, use: core.signal@1, with: { name: approved, timeout: "\uFEFF" } }
     expect: []
 
   - name: a signal timeout of U+0085 is not blank, so it is typed as text against the number slot
@@ -452,6 +452,6 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: approval, use: core.signal, with: { name: approved, timeout: "\N" } }
+        - { id: approval, use: core.signal@1, with: { name: approved, timeout: "\N" } }
     expect:
       - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: approval, fieldKey: timeout }

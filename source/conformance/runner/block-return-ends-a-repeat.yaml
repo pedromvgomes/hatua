@@ -12,7 +12,7 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: result, t: number, value: 0 }
   blocks:
@@ -24,32 +24,32 @@ workflow:
         - { key: n, t: number, value: 0 }
       steps:
         - id: loop
-          use: core.repeat
+          use: core.repeat@1
           until: "{{false}}"
           steps:
             - id: bump
-              use: core.set_var
+              use: core.set_var@1
               with: { key: n, value: "{{var.n + 1}}" }
             - id: check
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: Enough
                   when: "{{var.n >= 2}}"
                   steps:
                     - id: done
-                      use: core.return
+                      use: core.return@1
                       with: { total: "{{var.n}}" }
                 - label: Not yet
                   when: "{{var.n < 2}}"
                   steps: []
         - id: never
-          use: core.return
+          use: core.return@1
           with: { total: "{{var.n}}" }
   steps:
     - { id: call, use: block.count }
     - id: record
-      use: core.set_var
+      use: core.set_var@1
       with: { key: result, value: "{{steps.call.total}}" }
 
 expect:

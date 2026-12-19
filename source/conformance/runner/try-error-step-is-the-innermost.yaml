@@ -5,7 +5,7 @@ description: a try's error names the innermost failing Step
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -21,28 +21,32 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       steps:
         - id: inner
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+            - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
           handler:
-            - { id: fallback, use: crm.lookup, with: { name: "{{steps.inner.error.step}}" } }
+            - {
+                id: fallback,
+                use: component.crm.lookup@1,
+                with: { name: "{{steps.inner.error.step}}" },
+              }
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with:
             key: caught
             value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - error: { message: crm is busy, type: unavailable }
     - error: { message: fallback is down, type: offline }
 

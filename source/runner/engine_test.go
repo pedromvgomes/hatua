@@ -21,7 +21,7 @@ import (
 const engineManifests = `
 components:
   - kind: component
-    use: crm.lookup
+    use: component.crm.lookup@1
     name: Look up customer
     fields:
       - { k: name, label: Name, kind: text, req: true }
@@ -29,14 +29,14 @@ components:
     outputs:
       - { k: customer, label: Customer, t: text }
   - kind: component
-    use: mail.send
+    use: component.mail.send@1
     name: Send mail
     fields:
       - { k: to, label: To, kind: text, req: true }
     outputs:
       - { k: sent, label: Sent, t: text }
   - kind: component
-    use: data.shape
+    use: component.data.shape@1
     name: Shape
     fields:
       - { k: label, label: Label, kind: text }
@@ -113,10 +113,10 @@ func newEngine(t *testing.T, handlers map[string]Handler) *Engine {
 
 func standardHandlers(rec *recorder) map[string]Handler {
 	return map[string]Handler{
-		"crm.lookup": rec.handler("crm.lookup", func(_ context.Context, f map[string]any) (map[string]any, error) {
+		"component.crm.lookup@1": rec.handler("component.crm.lookup@1", func(_ context.Context, f map[string]any) (map[string]any, error) {
 			return map[string]any{"customer": "cust-" + f["name"].(string)}, nil
 		}),
-		"mail.send": rec.handler("mail.send", func(_ context.Context, f map[string]any) (map[string]any, error) {
+		"component.mail.send@1": rec.handler("component.mail.send@1", func(_ context.Context, f map[string]any) (map[string]any, error) {
 			return map[string]any{"sent": "to " + f["to"].(string)}, nil
 		}),
 	}
@@ -139,19 +139,19 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
       tenant: "{{run.tenant}}"
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{steps.lookup.customer}}"
   - id: done
-    use: core.end
+    use: core.end@1
 `
 
 func TestEngineRunsHostStepsToCoreEnd(t *testing.T) {
@@ -165,9 +165,9 @@ func TestEngineRunsHostStepsToCoreEnd(t *testing.T) {
 	want := Result{
 		Status: StatusSucceeded,
 		Steps: []StepResult{
-			{ID: "lookup", Use: "crm.lookup", Output: map[string]any{"customer": "cust-Ada"}},
-			{ID: "notify", Use: "mail.send", Output: map[string]any{"sent": "to cust-Ada"}},
-			{ID: "done", Use: "core.end"},
+			{ID: "lookup", Use: "component.crm.lookup@1", Output: map[string]any{"customer": "cust-Ada"}},
+			{ID: "notify", Use: "component.mail.send@1", Output: map[string]any{"sent": "to cust-Ada"}},
+			{ID: "done", Use: "core.end@1"},
 		},
 		Ended: true,
 	}
@@ -220,26 +220,26 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
   - id: decide
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Found
         when: "{{steps.lookup.customer == 'cust-Ada'}}"
         steps:
           - id: stop
-            use: core.end
+            use: core.end@1
       - label: Otherwise
         when: "{{steps.lookup.customer != 'cust-Ada'}}"
         steps: []
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{steps.lookup.customer}}"
 `)
@@ -251,7 +251,7 @@ steps:
 	if !result.Ended || result.Status != StatusSucceeded {
 		t.Fatalf("result = %+v, want succeeded through core.end", result)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only crm.lookup", got)
 	}
 }
@@ -261,10 +261,10 @@ func TestEngineCoreEndCarriesItsOutcomeIntoTheResult(t *testing.T) {
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: done
-    use: core.end
+    use: core.end@1
     with:
       outcome:
         - { key: customer, value: "{{steps.lookup.customer}}", type: text }
@@ -279,7 +279,7 @@ func TestEngineCoreEndCarriesItsOutcomeIntoTheResult(t *testing.T) {
 	if result.Status != StatusSucceeded || !result.Ended || !reflect.DeepEqual(result.Outcome, want) {
 		t.Fatalf("result = %s, ended %t, outcome %#v; want succeeded, ended, outcome %#v", result.Status, result.Ended, result.Outcome, want)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only crm.lookup", got)
 	}
 	if done := result.Steps[1]; done.ID != "done" || done.Output != nil {
@@ -301,7 +301,7 @@ func TestEngineCoreEndWithoutAnOutcomeEndsWithNone(t *testing.T) {
 			engine := newEngine(t, standardHandlers(rec))
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
-    use: core.end`+with))
+    use: core.end@1`+with))
 
 			result, err := engine.Run(context.Background(), def, startInput())
 			if err != nil {
@@ -343,14 +343,14 @@ func TestEngineCoreEndInABlockCarriesItsOutcomeOutOfTheRun(t *testing.T) {
     outputs: []
     steps:
       - id: done
-        use: core.end
+        use: core.end@1
         with:
           outcome:
             - { key: who, value: "{{params.who}}", type: text }`, `
   - id: call
     use: block.finish
     with: { who: "{{triggers.start.name}}" }
-  - { id: after, use: mail.send, with: { to: never } }`))
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -369,7 +369,7 @@ func TestEngineCoreEndWhoseOutcomeDoesNotResolveFailsTheRun(t *testing.T) {
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
-    use: core.end
+    use: core.end@1
     with:
       outcome:
         - { key: n, value: "{{1 / 0}}", type: number }`))
@@ -388,7 +388,7 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
 	boom := errors.New("crm is down")
-	handlers["crm.lookup"] = rec.handler("crm.lookup", func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, boom
 	})
 	engine := newEngine(t, handlers)
@@ -398,7 +398,7 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 		t.Fatalf("err = %v, want it to wrap the Handler's error", err)
 	}
 	var stepErr *StepError
-	if !errors.As(err, &stepErr) || stepErr.StepID != "lookup" || stepErr.Use != "crm.lookup" {
+	if !errors.As(err, &stepErr) || stepErr.StepID != "lookup" || stepErr.Use != "component.crm.lookup@1" {
 		t.Fatalf("err = %#v, want a *StepError naming lookup", err)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "lookup" || result.Err != err {
@@ -407,7 +407,7 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 	if len(result.Steps) != 0 || result.Ended {
 		t.Fatalf("result.Steps = %v, Ended = %v; want no completed Steps", result.Steps, result.Ended)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only crm.lookup", got)
 	}
 }
@@ -435,8 +435,8 @@ func TestEngineCancelledBetweenSteps(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(rec)
-	lookup := handlers["crm.lookup"]
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	lookup := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		cancel()
 		return lookup(ctx, f)
 	}
@@ -452,7 +452,7 @@ func TestEngineCancelledBetweenSteps(t *testing.T) {
 	if len(result.Steps) != 1 || result.Steps[0].ID != "lookup" {
 		t.Fatalf("result.Steps = %v, want only lookup", result.Steps)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only crm.lookup", got)
 	}
 }
@@ -462,7 +462,7 @@ func TestEngineCancelledDuringAStep(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = rec.handler("crm.lookup", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		cancel()
 		<-ctx.Done()
 		return nil, errors.New("lookup abandoned")
@@ -480,7 +480,7 @@ func TestEngineCancelledDuringAStep(t *testing.T) {
 	if result.Status != StatusCancelled || result.FailedStep != "lookup" || len(result.Steps) != 0 {
 		t.Fatalf("result = %+v, want cancelled at lookup", result)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1"}) {
 		t.Fatalf("handlers called = %v, want only crm.lookup", got)
 	}
 }
@@ -540,7 +540,7 @@ func TestEngineRefusesUnregisteredVerbsUpFront(t *testing.T) {
 	if !errors.As(err, &missing) {
 		t.Fatalf("err = %v, want *MissingHandlersError", err)
 	}
-	if want := []string{"crm.lookup", "mail.send"}; !slices.Equal(missing.Verbs, want) {
+	if want := []string{"component.crm.lookup@1", "component.mail.send@1"}; !slices.Equal(missing.Verbs, want) {
 		t.Fatalf("missing verbs = %v, want %v", missing.Verbs, want)
 	}
 	if !errors.Is(err, ErrUnregisteredVerb) {
@@ -561,25 +561,25 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: One
         steps:
           - id: one
-            use: mail.send
+            use: component.mail.send@1
             with:
               to: "{{steps.lookup.customer}}"
       - label: Other
         steps:
           - id: other
-            use: mail.send
+            use: component.mail.send@1
             with:
               to: other
 `)
@@ -590,7 +590,7 @@ steps:
 	if !errors.As(err, &unsupported) {
 		t.Fatalf("err = %v, want *UnsupportedStepError", err)
 	}
-	if unsupported.StepID != "split" || unsupported.Use != "core.fork" {
+	if unsupported.StepID != "split" || unsupported.Use != "core.fork@1" {
 		t.Fatalf("unsupported = %+v, want split / core.fork", unsupported)
 	}
 	if !errors.Is(err, ErrUnsupportedStep) {
@@ -608,7 +608,7 @@ steps:
 // `core.try` owns. Nothing the loader reads builds one on any other verb, but a
 // Definition built in Go can.
 func holdRegion(step *hatua.Step) {
-	step.Steps = []hatua.Step{{ID: "stray", Use: "mail.send", With: map[string]any{"to": "stray"}}}
+	step.Steps = []hatua.Step{{ID: "stray", Use: "component.mail.send@1", With: map[string]any{"to": "stray"}}}
 }
 
 func TestEngineRefusesAnUndeclaredTrigger(t *testing.T) {
@@ -629,7 +629,7 @@ func TestEngineRefusesAnUndeclaredTrigger(t *testing.T) {
 func TestEngineSeedsAVariableWithoutAHoleAsItsText(t *testing.T) {
 	var got map[string]any
 	engine := newEngine(t, map[string]Handler{
-		"mail.send": func(_ context.Context, f map[string]any) (map[string]any, error) {
+		"component.mail.send@1": func(_ context.Context, f map[string]any) (map[string]any, error) {
 			got = f
 			return map[string]any{"sent": "yes"}, nil
 		},
@@ -641,14 +641,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: recipient
     t: text
     value: ops@example.com
 steps:
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{var.recipient}}"
 `)
@@ -678,7 +678,7 @@ func shapeEngine(t *testing.T, got *map[string]any, called *bool) *Engine {
 	if err != nil {
 		t.Fatalf("Handler: %v", err)
 	}
-	return newEngine(t, map[string]Handler{"data.shape": shape})
+	return newEngine(t, map[string]Handler{"component.data.shape@1": shape})
 }
 
 func countInput() RunInput {
@@ -698,10 +698,10 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{triggers.start.count}}"
 `)
@@ -725,10 +725,10 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       mode: "{{raw}}"
       entries:
@@ -761,7 +761,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: first
     t: number
@@ -771,7 +771,7 @@ vars:
     value: "{{ var.first }} for {{ triggers.start.name }}"
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{var.second}}"
       entries:
@@ -802,7 +802,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: limit
     t: number
@@ -824,7 +824,7 @@ vars:
       nested: { name: x }
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       entries:
         - { key: limit, value: "{{var.limit}}", type: number }
@@ -867,14 +867,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: ratio
     t: number
     value: "{{ 1 / 0 }}"
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{var.ratio}}"
 `)
@@ -897,7 +897,7 @@ steps:
 func greetEngine(t *testing.T, got *map[string]any) *Engine {
 	t.Helper()
 	reg := NewRegistry()
-	err := reg.Register("data.shape", func(_ context.Context, fields map[string]any) (map[string]any, error) {
+	err := reg.Register("component.data.shape@1", func(_ context.Context, fields map[string]any) (map[string]any, error) {
 		*got = fields
 		return map[string]any{}, nil
 	})
@@ -921,14 +921,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: greeting
     t: text
     value: "{{ crm.greet(triggers.start.name) }}"
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{var.greeting}}"
 `)
@@ -953,10 +953,10 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{ crm.greet(triggers.start.name) }}"
 `)
@@ -981,14 +981,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: '{{ crm.greet(triggers.start.name) == "Hello, Ada" }}'
     steps:
       - id: shape
-        use: data.shape
+        use: component.data.shape@1
         with:
           label: Ada
 `)
@@ -1013,12 +1013,12 @@ func TestNewEngineRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespac
 		[]expressions.FunctionSpec{{
 			Namespace: "crm",
 			Name:      "greet",
-			Qualified: "crm.hello",
+			Qualified: "component.crm.hello@1",
 			Params:    []expressions.ParamSpec{{Name: "name", Type: expressions.TypeText}},
 			Returns:   expressions.TypeText,
 		}},
 		map[string]expressions.FunctionImpl{
-			"crm.hello": func(args []expressions.Value, _ expressions.Context) expressions.Value {
+			"component.crm.hello@1": func(args []expressions.Value, _ expressions.Context) expressions.Value {
 				return "Hello, " + args[0].(string)
 			},
 		},
@@ -1040,6 +1040,14 @@ func TestNewEngineRejectsANilRegistry(t *testing.T) {
 	}
 }
 
+func TestNewEngineRefusesTwoManifestsForOneUse(t *testing.T) {
+	manifest := hatua.Manifest{Use: "component.vault.call@1"}
+	_, err := NewEngine(NewRegistry(), []hatua.Manifest{manifest, manifest})
+	if !errors.Is(err, ErrDuplicateManifest) || !strings.Contains(err.Error(), "component.vault.call@1") {
+		t.Fatalf("err = %v, want ErrDuplicateManifest naming the use", err)
+	}
+}
+
 func TestInvalidDefinitionErrorNamesTheFirstDiagnostic(t *testing.T) {
 	err := &InvalidDefinitionError{Diagnostics: []hatua.Diagnostic{{
 		Code: hatua.CodeFieldRequired, Message: "To is required.", StepID: "notify",
@@ -1056,14 +1064,14 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - key: at
     t: text
     value: "{{ dt.now() }}"
 steps:
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
     with:
       label: "{{dt.now()}}"
       entries:
@@ -1125,16 +1133,16 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: ops@example.com
   - id: shape
-    use: data.shape
+    use: component.data.shape@1
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: Ada
 `)
@@ -1144,7 +1152,7 @@ steps:
 	if !errors.As(err, &missing) {
 		t.Fatalf("err = %v, want *MissingHandlersError", err)
 	}
-	if want := []string{"crm.lookup", "data.shape", "mail.send"}; !slices.Equal(missing.Verbs, want) {
+	if want := []string{"component.crm.lookup@1", "component.data.shape@1", "component.mail.send@1"}; !slices.Equal(missing.Verbs, want) {
 		t.Fatalf("missing verbs = %v, want %v", missing.Verbs, want)
 	}
 }
@@ -1159,7 +1167,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: name, label: Name, t: text }
@@ -1168,32 +1176,32 @@ vars:
   - { key: route, t: text, value: standard }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: VIP
         when: "{{triggers.start.vip}}"
         steps:
           - id: mark
-            use: core.set_var
+            use: core.set_var@1
             with: { key: route, value: "priority for {{steps.lookup.customer}}" }
           - id: priority
-            use: mail.send
+            use: component.mail.send@1
             with:
               to: "{{var.route}}"
       - label: Standard
         when: "{{!triggers.start.vip}}"
         steps:
           - id: standard
-            use: mail.send
+            use: component.mail.send@1
             with:
               to: "{{steps.lookup.customer}}"
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{var.route}}"
 `
@@ -1215,11 +1223,11 @@ func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
 	want := Result{
 		Status: StatusSucceeded,
 		Steps: []StepResult{
-			{ID: "lookup", Use: "crm.lookup", Output: map[string]any{"customer": "cust-Ada"}},
-			{ID: "mark", Use: "core.set_var"},
-			{ID: "priority", Use: "mail.send", Output: map[string]any{"sent": "to priority for cust-Ada"}},
-			{ID: "split", Use: "core.fork"},
-			{ID: "after", Use: "mail.send", Output: map[string]any{"sent": "to priority for cust-Ada"}},
+			{ID: "lookup", Use: "component.crm.lookup@1", Output: map[string]any{"customer": "cust-Ada"}},
+			{ID: "mark", Use: "core.set_var@1"},
+			{ID: "priority", Use: "component.mail.send@1", Output: map[string]any{"sent": "to priority for cust-Ada"}},
+			{ID: "split", Use: "core.fork@1"},
+			{ID: "after", Use: "component.mail.send@1", Output: map[string]any{"sent": "to priority for cust-Ada"}},
 		},
 		Vars: map[string]any{"route": "priority for cust-Ada"},
 	}
@@ -1259,28 +1267,28 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Never
         when: "{{triggers.start.name == 'Bob'}}"
         steps:
-          - { id: bob, use: mail.send, with: { to: bob } }
+          - { id: bob, use: component.mail.send@1, with: { to: bob } }
       - label: Null
         when: "{{null}}"
         steps:
-          - { id: never, use: mail.send, with: { to: never } }
+          - { id: never, use: component.mail.send@1, with: { to: never } }
       - label: Always
         steps:
-          - { id: fallback, use: mail.send, with: { to: fallback } }
+          - { id: fallback, use: component.mail.send@1, with: { to: fallback } }
 `)
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var stepErr *StepError
-	if !errors.As(err, &stepErr) || stepErr.StepID != "split" || stepErr.Use != "core.fork" {
+	if !errors.As(err, &stepErr) || stepErr.StepID != "split" || stepErr.Use != "core.fork@1" {
 		t.Fatalf("err = %v, want a *StepError naming split", err)
 	}
 	var templateErr *TemplateError
@@ -1310,7 +1318,7 @@ func TestEngineCancelledDuringANestedStep(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	handlers := standardHandlers(rec)
-	handlers["mail.send"] = rec.handler("mail.send", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = rec.handler("component.mail.send@1", func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		cancel()
 		return nil, ctx.Err()
 	})
@@ -1340,16 +1348,16 @@ func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
 	for _, tc := range []struct {
 		name, use, yaml string
 	}{
-		{"host step holding a region", "mail.send", `
-          - { id: inner, use: mail.send, with: { to: a } }`},
-		{"fork holding a region", "core.fork", `
+		{"host step holding a region", "component.mail.send@1", `
+          - { id: inner, use: component.mail.send@1, with: { to: a } }`},
+		{"fork holding a region", "core.fork@1", `
           - id: inner
-            use: core.fork
+            use: core.fork@1
             branches:
               - label: A
-                steps: [{ id: a, use: mail.send, with: { to: a } }]
+                steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]
               - label: B
-                steps: [{ id: b, use: mail.send, with: { to: b } }]`},
+                steps: [{ id: b, use: component.mail.send@1, with: { to: b } }]`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
@@ -1361,13 +1369,13 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: Ada }
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Ada
@@ -1401,12 +1409,12 @@ steps:
 func TestEngineRefusesAMissingHandlerNestedInABranch(t *testing.T) {
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
-	delete(handlers, "mail.send")
+	delete(handlers, "component.mail.send@1")
 	engine := newEngine(t, handlers)
 
 	_, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(false))
 	var missing *MissingHandlersError
-	if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"mail.send"}) {
+	if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"component.mail.send@1"}) {
 		t.Fatalf("err = %v, want *MissingHandlersError naming mail.send", err)
 	}
 	if got := rec.verbs(); len(got) != 0 {
@@ -1424,16 +1432,16 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: shape
-    use: core.map
+    use: core.map@1
     with:
       entries:
         - { key: greeting, value: "Dear {{triggers.start.name}}", type: text }
         - { key: count, value: "{{1 + 2}}", type: number }
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with:
       to: "{{steps.shape.greeting}} x{{steps.shape.count}}"
 `)
@@ -1462,7 +1470,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: name, label: Name, t: text }
@@ -1474,7 +1482,7 @@ triggers:
             - { k: sku, label: SKU, t: text }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
 `)
@@ -1571,7 +1579,7 @@ func TestErrorTypeReadsTheFirstTypeInTheChain(t *testing.T) {
 		want string
 	}{
 		{"untyped", errors.New("boom"), ErrorTypeError},
-		{"host type through a StepError", &StepError{StepID: "s", Use: "x.y", Err: &typedTestError{kind: "timeout"}}, "timeout"},
+		{"host type through a StepError", &StepError{StepID: "s", Use: "component.x.y@1", Err: &typedTestError{kind: "timeout"}}, "timeout"},
 		{"template", &StepError{Err: &TemplateError{Field: "to", Err: errors.New("missing")}}, ErrorTypeExpression},
 		{"joined templates", errors.Join(&TemplateError{Field: "a"}, &TemplateError{Field: "b"}), ErrorTypeExpression},
 		{"node field", &StepError{Err: &FieldError{Field: "count", Err: ErrFieldType}}, ErrorTypeDecode},
@@ -1586,7 +1594,7 @@ func TestErrorTypeReadsTheFirstTypeInTheChain(t *testing.T) {
 }
 
 func TestIsCatchableRefusesACancellationAnywhereInTheChain(t *testing.T) {
-	stepErr := &StepError{StepID: "s", Use: "x.y", Err: errors.New("boom")}
+	stepErr := &StepError{StepID: "s", Use: "component.x.y@1", Err: errors.New("boom")}
 	if !isCatchable(stepErr) {
 		t.Fatalf("isCatchable(%v) = false, want a Step error catchable", stepErr)
 	}
@@ -1630,7 +1638,7 @@ func sentTo(rec *recorder) []string {
 	defer rec.mu.Unlock()
 	out := []string{}
 	for _, c := range rec.calls {
-		if c.verb == "mail.send" {
+		if c.verb == "component.mail.send@1" {
 			out = append(out, c.fields["to"].(string))
 		}
 	}
@@ -1647,22 +1655,22 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: count, t: number, value: 0 }
 steps:
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "` + until + `"
     steps:
       - id: bump
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{var.count}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "done at {{var.count}}" }
 `
 }
@@ -1744,7 +1752,7 @@ func TestEngineRepeatPastItsCeilingFailsTheRunUncatchably(t *testing.T) {
 	if isCatchable(err) {
 		t.Fatalf("isCatchable(%v) = true, want a breached ceiling uncatchable", err)
 	}
-	if wrapped := (&StepError{StepID: "outer", Use: "x.y", Err: err}); isCatchable(wrapped) {
+	if wrapped := (&StepError{StepID: "outer", Use: "component.x.y@1", Err: err}); isCatchable(wrapped) {
 		t.Fatalf("isCatchable(%v) = true, want a wrapped breached ceiling uncatchable", wrapped)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "loop" || result.Err != err {
@@ -1855,7 +1863,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: items, label: Items, t: list }
@@ -1863,18 +1871,18 @@ vars:
   - { key: n, t: number, value: 0 }
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{triggers.start.items}}" }
     steps:
       - id: reset
-        use: core.set_var
+        use: core.set_var@1
         with: { key: n, value: 0 }
       - id: loop
-        use: core.repeat
+        use: core.repeat@1
         until: "{{var.n >= 2}}"
         steps:
           - id: bump
-            use: core.set_var
+            use: core.set_var@1
             with: { key: n, value: "{{var.n + 1}}" }
 `)
 
@@ -1896,7 +1904,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: name, label: Name, t: text }
@@ -1905,17 +1913,17 @@ vars:
   - { key: seen, t: number, value: 0 }
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{triggers.start.items}}" }
     steps:
       - id: count
-        use: core.set_var
+        use: core.set_var@1
         with: { key: seen, value: "{{var.seen + 1}}" }
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}} #{{var.seen}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "after {{var.seen}}" }
 `
 
@@ -2002,20 +2010,20 @@ func TestEngineCoreEndInsideALoopStopsTheRun(t *testing.T) {
 	rec := &recorder{}
 	engine := loopEngine(t, rec)
 	def := loadDefinition(t, strings.Replace(forEachDefinition, `      - id: send
-        use: mail.send`, `      - id: decide
-        use: core.fork
+        use: component.mail.send@1`, `      - id: decide
+        use: core.fork@1
         concurrent: false
         branches:
           - label: First
             when: "{{var.seen == 1}}"
             steps:
               - id: stop
-                use: core.end
+                use: core.end@1
           - label: Otherwise
             when: "{{var.seen != 1}}"
             steps: []
       - id: send
-        use: mail.send`, 1))
+        use: component.mail.send@1`, 1))
 
 	result, err := engine.Run(context.Background(), def, itemsInput([]any{"a", "b"}))
 	if err != nil {
@@ -2074,22 +2082,22 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: tries, t: number, value: 0 }
 steps:
   - id: guard
-    use: core.try` + with + `
+    use: core.try@1` + with + `
     steps:
       - id: count
-        use: core.set_var
+        use: core.set_var@1
         with: { key: tries, value: "{{var.tries + 1}}" }` + body + `
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "after {{var.tries}}" }
 `
 }
@@ -2097,10 +2105,10 @@ steps:
 // lookupBody is a try body that looks the customer up and mails them.
 const lookupBody = `
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
       - id: notify
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.lookup.customer}}" }`
 
 // failingLookup is a crm.lookup Handler that returns errs in order, one per
@@ -2124,10 +2132,10 @@ func failingLookup(errs ...error) Handler {
 func tryEngine(t *testing.T, rec *recorder, lookup Handler, opts ...Option) *Engine {
 	t.Helper()
 	reg := NewRegistry()
-	if err := reg.Register("crm.lookup", rec.handler("crm.lookup", lookup)); err != nil {
+	if err := reg.Register("component.crm.lookup@1", rec.handler("component.crm.lookup@1", lookup)); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	if err := reg.Register("mail.send", standardHandlers(rec)["mail.send"]); err != nil {
+	if err := reg.Register("component.mail.send@1", standardHandlers(rec)["component.mail.send@1"]); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
 	engine, err := NewEngine(reg, loadEngineManifests(t), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
@@ -2139,7 +2147,7 @@ func tryEngine(t *testing.T, rec *recorder, lookup Handler, opts ...Option) *Eng
 
 // lookups is how many times crm.lookup was called.
 func lookups(rec *recorder) int {
-	return strings.Count(strings.Join(rec.verbs(), " "), "crm.lookup")
+	return strings.Count(strings.Join(rec.verbs(), " "), "component.crm.lookup@1")
 }
 
 func TestEngineTryRetriesItsBodyUntilItSucceeds(t *testing.T) {
@@ -2231,7 +2239,7 @@ func TestEngineTryTracesTheBodyStepsAFailedAttemptCompleted(t *testing.T) {
 	})
 	def := loadDefinition(t, tryDefinition("", lookupBody+`
       - id: again
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{steps.notify.sent}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -2249,19 +2257,19 @@ func TestEngineTryTracesTheBodyStepsAFailedAttemptCompleted(t *testing.T) {
 func TestEngineTryNamesTheFailuresType(t *testing.T) {
 	forkBody := `
       - id: decide
-        use: core.fork
+        use: core.fork@1
         concurrent: false
         branches:
           - label: Never
             when: "{{null}}"
-            steps: [{ id: a, use: mail.send, with: { to: a } }]
+            steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]
           - label: Always
             steps: []`
 	eachBody := `
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         with: { list: "{{triggers.start.name}}" }
-        steps: [{ id: a, use: mail.send, with: { to: a } }]`
+        steps: [{ id: a, use: component.mail.send@1, with: { to: a } }]`
 	for _, tc := range []struct {
 		name, body string
 		lookup     Handler
@@ -2314,22 +2322,22 @@ func TestEngineTryNamesTheInnermostStepThatFailed(t *testing.T) {
 	}{
 		{"inside a fork", `
       - id: decide
-        use: core.fork
+        use: core.fork@1
         concurrent: false
         branches:
           - label: Ada
             when: "{{triggers.start.name == 'Ada'}}"
-            steps: [{ id: deep, use: crm.lookup, with: { name: x } }]
+            steps: [{ id: deep, use: component.crm.lookup@1, with: { name: x } }]
           - label: Otherwise
             when: "{{triggers.start.name != 'Ada'}}"
             steps: []`, "error|deep|down"},
 		{"in a nested try's failing handler", `
       - id: inner
-        use: core.try
+        use: core.try@1
         steps:
-          - { id: first, use: crm.lookup, with: { name: x } }
+          - { id: first, use: component.crm.lookup@1, with: { name: x } }
         handler:
-          - { id: fallback, use: crm.lookup, with: { name: "{{steps.inner.error.step}}" } }`, "error|fallback|down"},
+          - { id: fallback, use: component.crm.lookup@1, with: { name: "{{steps.inner.error.step}}" } }`, "error|fallback|down"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
@@ -2353,9 +2361,9 @@ func TestEngineTryWhoseHandlerFailsFailsWithTheHandlersError(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(errors.New("down"), errors.New("also down")))
 	def := loadDefinition(t, strings.Replace(tryDefinition("", lookupBody), `      - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to:`, `      - id: warn
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name:`, 1))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -2376,9 +2384,9 @@ func TestEngineTryNeverCatchesABreachedRepeatCeiling(t *testing.T) {
 	engine := tryEngine(t, rec, failingLookup(), WithRepeatCeiling(2))
 	def := loadDefinition(t, tryDefinition("{ attempts: 3 }", `
       - id: loop
-        use: core.repeat
+        use: core.repeat@1
         until: "{{false}}"
-        steps: [{ id: spin, use: crm.lookup, with: { name: x } }]`))
+        steps: [{ id: spin, use: component.crm.lookup@1, with: { name: x } }]`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var ceiling *RepeatCeilingError
@@ -2464,7 +2472,7 @@ func TestEngineTryPassesACoreEndThrough(t *testing.T) {
 		want       []string
 	}{
 		{"in the body", `
-      - { id: stop, use: core.end }`, failingLookup(), []string{"count", "stop"}},
+      - { id: stop, use: core.end@1 }`, failingLookup(), []string{"count", "stop"}},
 		{"in the handler", lookupBody, failingLookup(errors.New("down"), errors.New("down"), errors.New("down")), []string{"count", "count", "count", "stop"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2475,13 +2483,13 @@ func TestEngineTryPassesACoreEndThrough(t *testing.T) {
 				def = strings.Replace(def, `    handler:
 `, `    handler:
       - id: decide
-        use: core.fork
+        use: core.fork@1
         concurrent: false
         branches:
           - label: Exhausted
             when: "{{var.tries == 3}}"
             steps:
-              - { id: stop, use: core.end }
+              - { id: stop, use: core.end@1 }
           - label: Otherwise
             when: "{{var.tries != 3}}"
             steps: []
@@ -2531,7 +2539,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: root, t: text, value: workflow }
 blocks:` + blocks + `
@@ -2544,7 +2552,7 @@ steps:` + steps + `
 func runUnchecked(t *testing.T, engine *Engine, def hatua.Definition) (*boardRun, *Scope, flow, error) {
 	t.Helper()
 	handlers := map[string]Handler{}
-	for _, verb := range []string{"crm.lookup", "mail.send"} {
+	for _, verb := range []string{"component.crm.lookup@1", "component.mail.send@1"} {
 		h, err := engine.registry.Lookup(verb)
 		if err != nil {
 			t.Fatalf("Lookup(%q): %v", verb, err)
@@ -2576,16 +2584,16 @@ func TestEngineBlockCallBindsParamsAndRecordsWhatItsReturnBound(t *testing.T) {
       - { k: times, label: Times, t: number }
     steps:
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{params.who}} x{{params.times}} at {{run.tenant}}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "{{steps.send.sent}}", times: "{{params.times + 1}}" }`, `
   - id: hello
     use: block.greet
     with: { who: "{{triggers.start.name}}", times: "{{2}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{steps.hello.line}} then {{steps.hello.times}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -2616,7 +2624,7 @@ func TestEngineBlockWithoutAReturnOutputsAnEmptyObject(t *testing.T) {
   - id: notify
     name: Notify
     steps:
-      - { id: send, use: mail.send, with: { to: ops } }`, `
+      - { id: send, use: component.mail.send@1, with: { to: ops } }`, `
   - { id: call, use: block.notify }`))
 
 	run, scope, _, err := runUnchecked(t, engine, def)
@@ -2653,9 +2661,9 @@ func TestEngineBlockScopeHoldsNoTriggerNoWorkflowVarsAndNoCallerSteps(t *testing
     name: Peek
     steps:
       - id: look
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "`+tc.ref+`" }`, `
-  - { id: before, use: mail.send, with: { to: first } }
+  - { id: before, use: component.mail.send@1, with: { to: first } }
   - { id: call, use: block.peek }`))
 
 			_, _, _, err := runUnchecked(t, engine, def)
@@ -2683,7 +2691,7 @@ func TestEngineBlockCallParamThatDoesNotResolveFailsTheCall(t *testing.T) {
     params:
       - { k: who, label: Who, t: text }
     steps:
-      - { id: send, use: mail.send, with: { to: "{{params.who}}" } }`, `
+      - { id: send, use: component.mail.send@1, with: { to: "{{params.who}}" } }`, `
   - id: call
     use: block.greet
     with: { who: "{{steps.nothing.name}}" }`))
@@ -2716,10 +2724,10 @@ func TestEngineBlockVariablesAreSeededAfreshOnEveryCall(t *testing.T) {
       - { key: log, t: text, value: "{{params.start}}" }
     steps:
       - id: add
-        use: core.set_var
+        use: core.set_var@1
         with: { key: log, value: "{{var.log}}+" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { log: "{{var.log}}" }`, `
   - id: one
     use: block.tally
@@ -2728,7 +2736,7 @@ func TestEngineBlockVariablesAreSeededAfreshOnEveryCall(t *testing.T) {
     use: block.tally
     with: { start: b }
   - id: report
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{steps.one.log}} {{steps.two.log}} {{var.root}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -2758,7 +2766,7 @@ func TestEngineBlockCallsABlock(t *testing.T) {
         use: block.inner
         with: { who: "{{params.who}}!" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { said: "{{steps.inner_call.said}}" }
   - id: inner
     name: Inner
@@ -2767,14 +2775,14 @@ func TestEngineBlockCallsABlock(t *testing.T) {
     outputs:
       - { k: said, label: Said, t: text }
     steps:
-      - { id: send, use: mail.send, with: { to: "{{params.who}}" } }
+      - { id: send, use: component.mail.send@1, with: { to: "{{params.who}}" } }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { said: "{{steps.send.sent}}" }`, `
   - id: call
     use: block.outer
     with: { who: "{{triggers.start.name}}" }
-  - { id: after, use: mail.send, with: { to: "{{steps.call.said}}" } }`))
+  - { id: after, use: component.mail.send@1, with: { to: "{{steps.call.said}}" } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -2798,19 +2806,19 @@ func TestEngineReturnFromATryHandlerEndsTheCall(t *testing.T) {
       - { k: customer, label: Customer, t: text }
     steps:
       - id: guard
-        use: core.try
+        use: core.try@1
         with: { attempts: 2 }
         steps:
-          - { id: lookup, use: crm.lookup, with: { name: Ada } }
+          - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
           - id: ok
-            use: core.return
+            use: core.return@1
             with: { customer: "{{steps.lookup.customer}}" }
         handler:
           - id: fallback
-            use: core.return
+            use: core.return@1
             with: { customer: "{{steps.guard.error.step}} failed" }`, `
   - { id: call, use: block.fetch }
-  - { id: after, use: mail.send, with: { to: "{{steps.call.customer}}" } }`))
+  - { id: after, use: component.mail.send@1, with: { to: "{{steps.call.customer}}" } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil {
@@ -2834,9 +2842,9 @@ func TestEngineFailureInABlockNamesTheStepOnItsBoard(t *testing.T) {
   - id: fetch
     name: Fetch
     steps:
-      - { id: lookup, use: crm.lookup, with: { name: Ada } }`, `
+      - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }`, `
   - { id: call, use: block.fetch }
-  - { id: after, use: mail.send, with: { to: never } }`))
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var stepErr *StepError
@@ -2862,9 +2870,9 @@ func TestEngineRepeatCeilingInABlockNamesItsBoard(t *testing.T) {
     name: Spin
     steps:
       - id: loop
-        use: core.repeat
+        use: core.repeat@1
         until: "{{false}}"
-        steps: [{ id: look, use: crm.lookup, with: { name: x } }]`, `
+        steps: [{ id: look, use: component.crm.lookup@1, with: { name: x } }]`, `
   - { id: call, use: block.spin }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -2887,22 +2895,22 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
   - id: deeper
     name: Deeper
     steps:
-      - { id: look, use: crm.lookup, with: { name: x } }
+      - { id: look, use: component.crm.lookup@1, with: { name: x } }
   - id: unused
     name: Unused
     steps:
-      - { id: send, use: mail.send, with: { to: x } }`
+      - { id: send, use: component.mail.send@1, with: { to: x } }`
 
 	t.Run("a missing handler in a reached block", func(t *testing.T) {
 		rec := &recorder{}
 		handlers := standardHandlers(rec)
-		delete(handlers, "crm.lookup")
+		delete(handlers, "component.crm.lookup@1")
 		engine := newEngine(t, handlers)
 
 		result, err := engine.Run(context.Background(), loadDefinition(t, blockDefinition(blocks, `
   - { id: call, use: block.used }`)), startInput())
 		var missing *MissingHandlersError
-		if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"crm.lookup"}) {
+		if !errors.As(err, &missing) || !slices.Equal(missing.Verbs, []string{"component.crm.lookup@1"}) {
 			t.Fatalf("err = %v, want *MissingHandlersError naming crm.lookup", err)
 		}
 		if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
@@ -2913,7 +2921,7 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
 	t.Run("a block nothing reaches", func(t *testing.T) {
 		rec := &recorder{}
 		handlers := standardHandlers(rec)
-		delete(handlers, "mail.send")
+		delete(handlers, "component.mail.send@1")
 		engine := newEngine(t, handlers)
 
 		result, err := engine.Run(context.Background(), loadDefinition(t, blockDefinition(blocks, `
@@ -2933,7 +2941,7 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
   - id: fan
     name: Fan
     steps:
-      - { id: inner, use: mail.send, with: { to: a } }`, `
+      - { id: inner, use: component.mail.send@1, with: { to: a } }`, `
   - { id: call, use: block.fan }`))
 		holdRegion(&def.Blocks[0].Steps[0])
 
@@ -2970,8 +2978,8 @@ func TestExecutableAcceptsAReturnOnlyInsideABlock(t *testing.T) {
 func TestExecutableAcceptsAForkWhicheverItsTiming(t *testing.T) {
 	no, yes := false, true
 	branches := []hatua.Branch{
-		{When: "{{true}}", Steps: []hatua.Step{{ID: "a", Use: "mail.send"}}},
-		{Steps: []hatua.Step{{ID: "b", Use: "mail.send"}}},
+		{When: "{{true}}", Steps: []hatua.Step{{ID: "a", Use: "component.mail.send@1"}}},
+		{Steps: []hatua.Step{{ID: "b", Use: "component.mail.send@1"}}},
 	}
 	for _, tc := range []struct {
 		name       string
@@ -2994,8 +3002,8 @@ func TestEngineReturnOnTheRootBoardIsRefused(t *testing.T) {
 	rec := &recorder{}
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
-  - { id: ret, use: core.return }
-  - { id: after, use: mail.send, with: { to: never } }`))
+  - { id: ret, use: core.return@1 }
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err == nil || !reflect.DeepEqual(result, Result{}) {
@@ -3076,14 +3084,14 @@ func TestFailureOfReadsTheInnermostStepError(t *testing.T) {
 	}{
 		{
 			"a step error inside a step error",
-			fmt.Errorf("outer: %w", &StepError{StepID: "call", Use: "block.fetch", Err: &StepError{StepID: "lookup", Use: "crm.lookup", Err: cause}}),
+			fmt.Errorf("outer: %w", &StepError{StepID: "call", Use: "block.fetch", Err: &StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: cause}}),
 			map[string]any{"message": "typed: timeout", "type": "timeout", "step": "lookup", "payload": map[string]any{}},
 		},
 		{
 			"an innermost step error with no cause",
-			&StepError{StepID: "call", Use: "block.fetch", Err: &StepError{StepID: "lookup", Use: "crm.lookup"}},
+			&StepError{StepID: "call", Use: "block.fetch", Err: &StepError{StepID: "lookup", Use: "component.crm.lookup@1"}},
 			map[string]any{
-				"message": `runner: step "call" (block.fetch): runner: step "lookup" (crm.lookup): <nil>`,
+				"message": `runner: step "call" (block.fetch): runner: step "lookup" (component.crm.lookup@1): <nil>`,
 				"type":    ErrorTypeError,
 				"step":    "lookup",
 				"payload": map[string]any{},
@@ -3130,8 +3138,8 @@ func TestInvalidDefinitionErrorNamesTheFirstDiagnosticsSubject(t *testing.T) {
 }
 
 func TestMissingHandlersErrorQuotesEachVerb(t *testing.T) {
-	err := &MissingHandlersError{Verbs: []string{"crm.lookup", "mail.send"}}
-	if got, want := err.Error(), `runner: no handler is registered for "crm.lookup", "mail.send"`; got != want {
+	err := &MissingHandlersError{Verbs: []string{"component.crm.lookup@1", "component.mail.send@1"}}
+	if got, want := err.Error(), `runner: no handler is registered for "component.crm.lookup@1", "component.mail.send@1"`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 	if !errors.Is(err, ErrUnregisteredVerb) {
@@ -3141,7 +3149,7 @@ func TestMissingHandlersErrorQuotesEachVerb(t *testing.T) {
 
 func TestUnsupportedStepErrorNamesTheStepAndItsVerb(t *testing.T) {
 	err := &UnsupportedStepError{StepID: "fan", Board: "greet", Use: hatua.ForkVerb}
-	if got, want := err.Error(), `runner: step "greet/fan" (core.fork): step is not executable by this engine`; got != want {
+	if got, want := err.Error(), `runner: step "greet/fan" (core.fork@1): step is not executable by this engine`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 }
@@ -3167,7 +3175,7 @@ func TestReachableBoardsWalksCallsDepthFirstAndSkipsUndeclaredBlocks(t *testing.
   - id: inner
     name: Inner
     steps:
-      - { id: send, use: mail.send, with: { to: x } }
+      - { id: send, use: component.mail.send@1, with: { to: x } }
   - id: later
     name: Later
     steps: []
@@ -3188,28 +3196,76 @@ func TestReachableBoardsWalksCallsDepthFirstAndSkipsUndeclaredBlocks(t *testing.
 	}
 }
 
-func TestEngineTakesAPayloadAsGivenForATriggerThatDeclaresNoInputs(t *testing.T) {
-	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
-	def := loadDefinition(t, `
+const scheduledDefinition = `
 id: wf_scheduled
 name: Scheduled
 version: 1
 status: published
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     with: { cron: "0 7 * * *" }
 steps:
-  - { id: send, use: mail.send, with: { to: "{{triggers.nightly.at}}" } }
-`)
+  - { id: send, use: component.mail.send@1, with: { to: "{{triggers.nightly.at}}" } }
+`
 
-	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "07:00", "extra": 1}})
+func TestEngineRunsAScheduleWithAUTCDatetimeAndTakesExtraKeysAsGiven(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, scheduledDefinition)
+
+	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "2030-01-31T07:00:00Z", "extra": 1}})
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if want := []string{"07:00"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
+	if want := []string{"2030-01-31T07:00:00Z"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
 		t.Fatalf("sent to %v, status %q; want %v and succeeded", sentTo(rec), result.Status, want)
+	}
+}
+
+func TestEngineRunsAScheduleWhoseAtIsATime(t *testing.T) {
+	rec := &recorder{}
+	engine := newEngine(t, standardHandlers(rec))
+	def := loadDefinition(t, scheduledDefinition)
+
+	at := time.Date(2030, time.January, 31, 7, 0, 0, 0, time.UTC)
+	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": at}})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"2030-01-31T07:00:00Z"}; !slices.Equal(sentTo(rec), want) || result.Status != StatusSucceeded {
+		t.Fatalf("sent to %v, status %q; want %v and succeeded", sentTo(rec), result.Status, want)
+	}
+}
+
+func TestEngineRefusesAScheduleWhoseAtIsNotADatetime(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		payload map[string]any
+		want    []PayloadInput
+	}{
+		{"a time of day", map[string]any{"at": "07:00"}, []PayloadInput{{Path: "at", Want: "datetime", Got: expressions.TypeText}}},
+		{"a missing at", map[string]any{"extra": 1}, []PayloadInput{{Path: "at", Want: "datetime"}}},
+		{"a nil payload", nil, []PayloadInput{{Path: "at", Want: "datetime"}}},
+		{"a non-string at", map[string]any{"at": 7.0}, []PayloadInput{{Path: "at", Want: "datetime", Got: expressions.TypeNumber}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := &recorder{}
+			engine := newEngine(t, standardHandlers(rec))
+			def := loadDefinition(t, scheduledDefinition)
+
+			result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: tc.payload})
+			var payloadErr *PayloadError
+			if !errors.As(err, &payloadErr) || payloadErr.Trigger != "nightly" {
+				t.Fatalf("err = %v, want *PayloadError naming nightly", err)
+			}
+			if !reflect.DeepEqual(payloadErr.Inputs, tc.want) {
+				t.Fatalf("inputs = %+v, want %+v", payloadErr.Inputs, tc.want)
+			}
+			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+				t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+			}
+		})
 	}
 }
 
@@ -3225,7 +3281,7 @@ func TestEngineBindsANonTemplateParamAsWritten(t *testing.T) {
       - { k: times, label: Times, t: number }
     steps:
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { times: "{{params.times + 1}}" }`, `
   - id: call
     use: block.count
@@ -3251,7 +3307,7 @@ func TestEngineBlockCallReportsEveryParamThatDoesNotResolveInKeyOrder(t *testing
       - { k: alpha, label: Alpha, t: text }
       - { k: mid, label: Mid, t: text }
     steps:
-      - { id: send, use: mail.send, with: { to: "{{params.alpha}}" } }`, `
+      - { id: send, use: component.mail.send@1, with: { to: "{{params.alpha}}" } }`, `
   - id: call
     use: block.greet
     with: { zeta: "{{steps.nothing.z}}", alpha: "{{steps.nothing.a}}", mid: "{{steps.nothing.m}}" }`))
@@ -3290,7 +3346,7 @@ func TestEngineBlockFailsACallWhoseVariableDoesNotResolve(t *testing.T) {
     vars:
       - { key: log, t: text, value: "{{steps.nothing.log}}" }
     steps:
-      - { id: send, use: mail.send, with: { to: "{{var.log}}" } }`, `
+      - { id: send, use: component.mail.send@1, with: { to: "{{var.log}}" } }`, `
   - { id: call, use: block.tally }`))
 
 	_, _, _, err := runUnchecked(t, engine, def)
@@ -3317,10 +3373,10 @@ func TestEngineReturnFailsWhenAnOutputDoesNotResolve(t *testing.T) {
       - { k: customer, label: Customer, t: text }
     steps:
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { customer: "{{steps.nothing.customer}}" }`, `
   - { id: call, use: block.fetch }
-  - { id: after, use: mail.send, with: { to: never } }`))
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	run, _, _, err := runUnchecked(t, engine, def)
 	var stepErr *StepError
@@ -3356,7 +3412,7 @@ func TestEngineSetVarFailsWhenItsKeyNamesNoVariableOnTheBoard(t *testing.T) {
 	rec := &recorder{}
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
-  - { id: write, use: core.set_var, with: { key: missing, value: x } }`))
+  - { id: write, use: core.set_var@1, with: { key: missing, value: x } }`))
 
 	run, scope, _, err := runUnchecked(t, engine, def)
 	var stepErr *StepError
@@ -3375,7 +3431,7 @@ func TestEngineCoreMapWithoutEntriesOutputsAnEmptyObject(t *testing.T) {
 	rec := &recorder{}
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
-  - { id: shape, use: core.map }`))
+  - { id: shape, use: core.map@1 }`))
 
 	run, scope, _, err := runUnchecked(t, engine, def)
 	if err != nil {
@@ -3394,9 +3450,9 @@ func TestEngineForEachFailsAListThatDoesNotResolve(t *testing.T) {
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{steps.nothing.items}}" }
-    steps: [{ id: send, use: mail.send, with: { to: x } }]`))
+    steps: [{ id: send, use: component.mail.send@1, with: { to: x } }]`))
 
 	run, _, _, err := runUnchecked(t, engine, def)
 	var stepErr *StepError
@@ -3436,10 +3492,10 @@ func TestEngineTryWithoutAHandlerFailsWithItsBodysError(t *testing.T) {
 	engine := tryEngine(t, rec, failingLookup(errors.New("down"), errors.New("down")))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
-    steps: [{ id: lookup, use: crm.lookup, with: { name: Ada } }]
-  - { id: after, use: mail.send, with: { to: never } }`))
+    steps: [{ id: lookup, use: component.crm.lookup@1, with: { name: Ada } }]
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	run, _, _, err := runUnchecked(t, engine, def)
 	var stepErr *StepError
@@ -3456,7 +3512,7 @@ func TestEngineTryWithoutAHandlerFailsWithItsBodysError(t *testing.T) {
 func failDefinition(verb string) string {
 	return blockDefinition(` []`, `
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: halt
     use: `+verb+`
@@ -3500,26 +3556,26 @@ func TestEngineCoreTryCatchesACoreFailAndItsHandlerReadsThePayload(t *testing.T)
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
       - id: refuse
-        use: core.fail
+        use: core.fail@1
         with:
           message: "refused {{steps.lookup.customer}}"
           outcome:
             - { key: reason, value: "{{steps.lookup.customer}}-closed", type: text }
     handler:
       - id: why
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.payload.reason}}" }
       - id: what
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}:{{steps.guard.error.step}}:{{steps.guard.error.message}}" }
-  - { id: after, use: mail.send, with: { to: done } }`))
+  - { id: after, use: component.mail.send@1, with: { to: done } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil || result.Status != StatusSucceeded {
@@ -3529,7 +3585,7 @@ func TestEngineCoreTryCatchesACoreFailAndItsHandlerReadsThePayload(t *testing.T)
 	if got := sentTo(rec); !slices.Equal(got, want) {
 		t.Fatalf("sent to %v, want %v", got, want)
 	}
-	if got := rec.verbs()[:3]; !slices.Equal(got, []string{"crm.lookup", "crm.lookup", "mail.send"}) {
+	if got := rec.verbs()[:3]; !slices.Equal(got, []string{"component.crm.lookup@1", "component.crm.lookup@1", "component.mail.send@1"}) {
 		t.Fatalf("handlers called = %v, want the body run for both attempts before the handler", rec.verbs())
 	}
 }
@@ -3539,19 +3595,19 @@ func TestEngineCoreStopIsNeitherCaughtNorRetried(t *testing.T) {
 	engine := newEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 3 }
     steps:
-      - { id: before, use: mail.send, with: { to: body } }
+      - { id: before, use: component.mail.send@1, with: { to: body } }
       - id: halt
-        use: core.stop
+        use: core.stop@1
         with:
           message: halted
           outcome:
             - { key: code, value: "{{40 + 2}}", type: number }
     handler:
-      - { id: handled, use: mail.send, with: { to: handler } }
-  - { id: after, use: mail.send, with: { to: never } }`))
+      - { id: handled, use: component.mail.send@1, with: { to: handler } }
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var stopped *stopError
@@ -3559,7 +3615,7 @@ func TestEngineCoreStopIsNeitherCaughtNorRetried(t *testing.T) {
 		!reflect.DeepEqual(stopped.payload, map[string]any{"code": 42.0}) {
 		t.Fatalf("err = %v, want the stop at halt with its message and payload", err)
 	}
-	if got, want := err.Error(), `runner: step "halt" (core.stop): halted`; got != want {
+	if got, want := err.Error(), `runner: step "halt" (core.stop@1): halted`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "halt" {
@@ -3580,25 +3636,25 @@ func TestEngineCoreStopInABlockCalledFromATryBodyIsNotCaught(t *testing.T) {
       - { k: where, label: Where, t: text }
     outputs: []
     steps:
-      - { id: inside, use: mail.send, with: { to: block } }
+      - { id: inside, use: component.mail.send@1, with: { to: block } }
       - id: halt
-        use: core.stop
+        use: core.stop@1
         with: { message: "halted in {{params.where}}" }`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - { id: call, use: block.halting, with: { where: "{{var.root}}" } }
     handler:
-      - { id: handled, use: mail.send, with: { to: handler } }
-  - { id: after, use: mail.send, with: { to: never } }`))
+      - { id: handled, use: component.mail.send@1, with: { to: handler } }
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	var stopped *stopError
 	if !errors.As(err, &stopped) || stopped.board != "halting" || stopped.payload != nil {
 		t.Fatalf("err = %v, want the stop in the halting block with no payload", err)
 	}
-	if got, want := err.Error(), `runner: step "halting/halt" (core.stop): halted in workflow`; got != want {
+	if got, want := err.Error(), `runner: step "halting/halt" (core.stop@1): halted in workflow`; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 	if result.Status != StatusFailed || result.FailedStep != "halt" {
@@ -3612,28 +3668,28 @@ func TestEngineCoreStopInABlockCalledFromATryBodyIsNotCaught(t *testing.T) {
 func TestEngineCoreTryCatchesAHostErrorThatNamesItsTypeStop(t *testing.T) {
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = rec.handler("crm.lookup", func(context.Context, map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, &typedTestError{kind: ErrorCodeStop}
 	})
 	engine := newEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: handled
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Run = %s, %v; want the Host's error caught", result.Status, err)
 	}
-	if got := rec.verbs(); !slices.Equal(got, []string{"crm.lookup", "crm.lookup", "mail.send"}) {
+	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1", "component.crm.lookup@1", "component.mail.send@1"}) {
 		t.Fatalf("handlers called = %v, want both attempts then the handler", got)
 	}
 	if got := sentTo(rec); !slices.Equal(got, []string{"stop"}) {
@@ -3663,32 +3719,32 @@ func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(
 			var nested error
 			handlers := standardHandlers(rec)
 			lookup := nestedRunLookup(t, verb, &runs)
-			handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+			handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 				out, err := lookup(ctx, f)
 				nested = err
 				return out, err
 			}
-			handlers["data.shape"] = func(_ context.Context, f map[string]any) (map[string]any, error) {
+			handlers["component.data.shape@1"] = func(_ context.Context, f map[string]any) (map[string]any, error) {
 				caught = f
 				return map[string]any{}, nil
 			}
 			engine := newEngine(t, handlers)
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 3 }
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: why
-        use: data.shape
+        use: component.data.shape@1
         with: { entries: "{{steps.guard.error.payload}}" }
       - id: what
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}" }
-  - { id: after, use: mail.send, with: { to: done } }`))
+  - { id: after, use: component.mail.send@1, with: { to: done } }`))
 
 			result, err := engine.Run(context.Background(), def, startInput())
 			if err != nil || result.Status != StatusSucceeded {
@@ -3719,13 +3775,13 @@ func TestEngineRecordsAnotherRunsUncaughtFailOrStopAsAnOrdinaryFailure(t *testin
 		t.Run(verb, func(t *testing.T) {
 			runs := 0
 			handlers := standardHandlers(&recorder{})
-			handlers["crm.lookup"] = nestedRunLookup(t, verb, &runs)
+			handlers["component.crm.lookup@1"] = nestedRunLookup(t, verb, &runs)
 			engine := newEngine(t, handlers)
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
-  - { id: after, use: mail.send, with: { to: never } }`))
+  - { id: after, use: component.mail.send@1, with: { to: never } }`))
 
 			result, err := engine.Run(context.Background(), def, startInput())
 			if err == nil || result.Status != StatusFailed || result.FailedStep != "lookup" {
@@ -3745,34 +3801,34 @@ func TestEngineCoreTryNamesItsOwnStepWhenAHandlerReturnsAStopRelayedThroughAnoth
 	// Handler returns the middle run's error.
 	innermost := newEngine(t, standardHandlers(&recorder{}))
 	stopDef := loadDefinition(t, blockDefinition(` []`, `
-  - { id: halt, use: core.stop, with: { message: halted inside } }`))
+  - { id: halt, use: core.stop@1, with: { message: halted inside } }`))
 	middleHandlers := standardHandlers(&recorder{})
-	middleHandlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	middleHandlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		_, err := innermost.Run(ctx, stopDef, startInput())
 		return nil, err
 	}
 	middle := newEngine(t, middleHandlers)
 	relayDef := loadDefinition(t, blockDefinition(` []`, `
-  - { id: relay, use: crm.lookup, with: { name: "{{triggers.start.name}}" } }`))
+  - { id: relay, use: component.crm.lookup@1, with: { name: "{{triggers.start.name}}" } }`))
 
 	rec := &recorder{}
 	var nested error
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		_, nested = middle.Run(ctx, relayDef, startInput())
 		return nil, nested
 	}
 	engine := newEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: what
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -3797,21 +3853,21 @@ func TestEngineCoreTryReadsAHostTypeJoinedPastAnotherRunsFail(t *testing.T) {
 	runs := 0
 	nestedLookup := nestedRunLookup(t, hatua.FailVerb, &runs)
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		_, err := nestedLookup(ctx, f)
 		return nil, errors.Join(err, &typedTestError{kind: "timeout"})
 	}
 	engine := newEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
-    use: core.try
+    use: core.try@1
     steps:
       - id: lookup
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: "{{triggers.start.name}}" }
     handler:
       - id: what
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.type}}" }`))
 
 	result, err := engine.Run(context.Background(), def, startInput())
@@ -3860,7 +3916,7 @@ func TestEngineRunsTheOutcomeErrorVerbs(t *testing.T) {
 		if !executable("block", hatua.Step{ID: "halt", Use: verb}) {
 			t.Errorf("%s is not executable on a Block's Board", verb)
 		}
-		if executable(hatua.RootBoard, hatua.Step{ID: "halt", Use: verb, Steps: []hatua.Step{{ID: "x", Use: "mail.send"}}}) {
+		if executable(hatua.RootBoard, hatua.Step{ID: "halt", Use: verb, Steps: []hatua.Step{{ID: "x", Use: "component.mail.send@1"}}}) {
 			t.Errorf("%s holding Steps is executable, want it refused", verb)
 		}
 	}
@@ -3879,11 +3935,105 @@ func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.
 	}
 	for name, err := range map[string]error{
 		"a fail declaring none":   &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}},
-		"a Host error":            &StepError{StepID: "lookup", Use: "crm.lookup", Err: errors.New("crm is down")},
-		"a Host error typed fail": &StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}},
+		"a Host error":            &StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: errors.New("crm is down")},
+		"a Host error typed fail": &StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}},
 	} {
 		if got := failureOf(err, nil)["payload"]; !reflect.DeepEqual(got, map[string]any{}) {
 			t.Errorf("%s: payload = %#v, want an empty object", name, got)
 		}
+	}
+}
+
+// unsupportedTriggerEngine is an Engine whose Host declares core.manual@2, a
+// Trigger version the runner does not implement, and the definition using it.
+func unsupportedTriggerEngine(t *testing.T, rec *recorder, opts ...Option) (*Engine, hatua.Definition) {
+	t.Helper()
+	manifests := append(loadEngineManifests(t), hatua.Manifest{
+		Kind: hatua.KindTrigger, Use: "core.manual@2", Name: "Manual v2", Fields: []hatua.Field{}, Outputs: []hatua.Output{},
+	})
+	reg := NewRegistry()
+	for verb, h := range standardHandlers(rec) {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	engine, err := NewEngine(reg, manifests, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	def := loadDefinition(t, `
+id: wf_v2
+name: V2
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@2
+steps:
+  - id: notify
+    use: component.mail.send@1
+    with:
+      to: someone
+`)
+	return engine, def
+}
+
+func wantUnknownTriggerVersion(t *testing.T, result Result, err error, rec *recorder) {
+	t.Helper()
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("err = %v, want *InvalidDefinitionError", err)
+	}
+	found := slices.ContainsFunc(invalid.Diagnostics, func(d hatua.Diagnostic) bool {
+		return d.Code == hatua.CodeComponentUnknown && d.TriggerID == "start"
+	})
+	if !found {
+		t.Fatalf("diagnostics = %+v, want COMPONENT_UNKNOWN on trigger start", invalid.Diagnostics)
+	}
+	if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
+		t.Fatalf("result = %+v, want the zero Result and no Handler called", result)
+	}
+}
+
+func TestEngineRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
+	rec := &recorder{}
+	engine, def := unsupportedTriggerEngine(t, rec)
+	result, err := engine.Run(context.Background(), def, startInput())
+	wantUnknownTriggerVersion(t, result, err, rec)
+}
+
+func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
+	manifests := loadEngineManifests(t)
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	err = reg.Register("component.vault.call@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	})
+	if err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	engine, err := NewEngine(reg, append(manifests, vault...), WithRunContext(engineContextKeys))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	for _, m := range vault {
+		for i := range m.Fields {
+			m.Fields[i].Kind = "text"
+		}
+	}
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	call := stepRun(t, result.Execution.Steps, "call")
+	if got, _ := call.ResolvedInput.(map[string]any); got["token"] != SecretPlaceholder {
+		t.Fatalf("call resolved_input = %#v, want the token masked", call.ResolvedInput)
 	}
 }

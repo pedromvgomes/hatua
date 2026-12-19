@@ -23,7 +23,7 @@ about: >-
 
 manifests:
   - kind: component
-    use: component.note
+    use: component.note@1
     name: Note
     fields: []
     outputs: []
@@ -40,8 +40,8 @@ scenarios:
       blocks:
         - id: archive
           steps:
-            - { id: ret, use: core.return }
-            - { id: later, use: component.note }
+            - { id: ret, use: core.return@1 }
+            - { id: later, use: component.note@1 }
       steps: []
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
@@ -53,8 +53,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: done, use: core.end }
-        - { id: later, use: component.note }
+        - { id: done, use: core.end@1 }
+        - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -65,8 +65,8 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: broken, use: core.fail, with: { message: "Broken" } }
-        - { id: later, use: component.note }
+        - { id: broken, use: core.fail@1, with: { message: "Broken" } }
+        - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -77,9 +77,9 @@ scenarios:
       version: 1
       status: draft
       steps:
-        - { id: halt, use: core.stop, with: { message: "Halted" } }
-        - { id: later, use: component.note }
-        - { id: later_still, use: component.note }
+        - { id: halt, use: core.stop@1, with: { message: "Halted" } }
+        - { id: later, use: component.note@1 }
+        - { id: later_still, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
       - { code: STEP_AFTER_END, blocks: publish, stepId: later_still }
@@ -92,13 +92,13 @@ scenarios:
       status: draft
       steps:
         - id: attempt
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: broken, use: core.fail, with: { message: "Broken" } }
-            - { id: later, use: component.note }
+            - { id: broken, use: core.fail@1, with: { message: "Broken" } }
+            - { id: later, use: component.note@1 }
           handler:
-            - { id: recover, use: component.note }
-        - { id: after, use: component.note }
+            - { id: recover, use: component.note@1 }
+        - { id: after, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -110,12 +110,12 @@ scenarios:
       status: draft
       steps:
         - id: attempt
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: work, use: component.note }
+            - { id: work, use: component.note@1 }
           handler:
-            - { id: done, use: core.end }
-            - { id: later, use: component.note }
+            - { id: done, use: core.end@1 }
+            - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -127,15 +127,15 @@ scenarios:
       status: draft
       steps:
         - id: pick
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Bad
               when: "{{ true }}"
-              steps: [{ id: broken, use: core.fail, with: { message: "Broken" } }]
+              steps: [{ id: broken, use: core.fail@1, with: { message: "Broken" } }]
             - label: Always
-              steps: [{ id: done, use: core.end }]
-        - { id: later, use: component.note }
+              steps: [{ id: done, use: core.end@1 }]
+        - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -151,15 +151,15 @@ scenarios:
         - id: archive
           steps:
             - id: pick
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: Done
                   when: "{{ true }}"
-                  steps: [{ id: done, use: core.end }]
+                  steps: [{ id: done, use: core.end@1 }]
                 - label: Always
-                  steps: [{ id: ret, use: core.return }]
-            - { id: later, use: component.note }
+                  steps: [{ id: ret, use: core.return@1 }]
+            - { id: later, use: component.note@1 }
       steps: []
     expect:
       - { code: STEP_AFTER_RETURN, blocks: publish, stepId: later, blockId: archive }
@@ -172,15 +172,15 @@ scenarios:
       status: draft
       steps:
         - id: pick
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Done
               when: "{{ true }}"
-              steps: [{ id: done, use: core.end }]
+              steps: [{ id: done, use: core.end@1 }]
             - label: Always
               steps: []
-        - { id: later, use: component.note }
+        - { id: later, use: component.note@1 }
     expect: []
 
   # ---- a block ending in each terminator ------------------------------------
@@ -195,19 +195,19 @@ scenarios:
         - id: by_return
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: ret, use: core.return, with: { url: "x" } }
+            - { id: ret, use: core.return@1, with: { url: "x" } }
         - id: by_end
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: done, use: core.end }
+            - { id: done, use: core.end@1 }
         - id: by_fail
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: broken, use: core.fail, with: { message: "Broken" } }
+            - { id: broken, use: core.fail@1, with: { message: "Broken" } }
         - id: by_stop
           outputs: [{ k: url, label: URL, t: text }]
           steps:
-            - { id: halt, use: core.stop, with: { message: "Halted" } }
+            - { id: halt, use: core.stop@1, with: { message: "Halted" } }
       steps: []
     expect: []
 
@@ -224,14 +224,14 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: pick
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: Bad
                   when: "{{ true }}"
-                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+                  steps: [{ id: halt, use: core.stop@1, with: { message: "Halted" } }]
                 - label: Always
-                  steps: [{ id: ret, use: core.return, with: { url: "x" } }]
+                  steps: [{ id: ret, use: core.return@1, with: { url: "x" } }]
       steps: []
     expect: []
 
@@ -248,11 +248,11 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: broken, use: core.fail, with: { message: "Broken" } }
+                - { id: broken, use: core.fail@1, with: { message: "Broken" } }
               handler:
-                - { id: ret, use: core.return, with: { url: "x" } }
+                - { id: ret, use: core.return@1, with: { url: "x" } }
       steps: []
     expect: []
 
@@ -267,20 +267,20 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               with: { attempts: 3 }
               steps:
-                - { id: broken, use: core.fail, with: { message: "Broken" } }
+                - { id: broken, use: core.fail@1, with: { message: "Broken" } }
               handler:
-                - { id: recover, use: component.note }
+                - { id: recover, use: component.note@1 }
       steps:
         - id: attempt
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: broken, use: core.fail, with: { message: "Broken" } }
+            - { id: broken, use: core.fail@1, with: { message: "Broken" } }
           handler:
-            - { id: recover, use: component.note }
-        - { id: after, use: component.note }
+            - { id: recover, use: component.note@1 }
+        - { id: after, use: component.note@1 }
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: archive }
 
@@ -295,28 +295,28 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: done, use: core.end }
+                - { id: done, use: core.end@1 }
               handler:
-                - { id: broken, use: core.fail, with: { message: "Broken" } }
+                - { id: broken, use: core.fail@1, with: { message: "Broken" } }
         - id: by_stop
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: halt, use: core.stop, with: { message: "Halted" } }
+                - { id: halt, use: core.stop@1, with: { message: "Halted" } }
               handler:
-                - { id: ret, use: core.return, with: { url: "x" } }
+                - { id: ret, use: core.return@1, with: { url: "x" } }
       steps:
         - id: attempt
-          use: core.try
+          use: core.try@1
           steps:
-            - { id: done, use: core.end }
+            - { id: done, use: core.end@1 }
           handler:
-            - { id: halt, use: core.stop, with: { message: "Halted" } }
-        - { id: later, use: component.note }
+            - { id: halt, use: core.stop@1, with: { message: "Halted" } }
+        - { id: later, use: component.note@1 }
     expect:
       - { code: STEP_AFTER_END, blocks: publish, stepId: later }
 
@@ -331,20 +331,20 @@ scenarios:
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: done, use: core.end }
+                - { id: done, use: core.end@1 }
               handler:
-                - { id: recover, use: component.note }
+                - { id: recover, use: component.note@1 }
         - id: by_stop
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - id: attempt
-              use: core.try
+              use: core.try@1
               steps:
-                - { id: halt, use: core.stop, with: { message: "Halted" } }
+                - { id: halt, use: core.stop@1, with: { message: "Halted" } }
               handler:
-                - { id: recover, use: component.note }
+                - { id: recover, use: component.note@1 }
       steps: []
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: by_end }
@@ -362,21 +362,21 @@ scenarios:
         - id: finish
           steps:
             - id: pick
-              use: core.fork
+              use: core.fork@1
               concurrent: false
               branches:
                 - label: Bad
                   when: "{{ true }}"
-                  steps: [{ id: halt, use: core.stop, with: { message: "Halted" } }]
+                  steps: [{ id: halt, use: core.stop@1, with: { message: "Halted" } }]
                 - label: Always
-                  steps: [{ id: done, use: core.end }]
+                  steps: [{ id: done, use: core.end@1 }]
         - id: wrapper
           outputs: [{ k: url, label: URL, t: text }]
           steps:
             - { id: call, use: block.finish }
       steps:
         - { id: call, use: block.finish }
-        - { id: later, use: component.note }
+        - { id: later, use: component.note@1 }
     expect:
       - { code: BLOCK_PATH_WITHOUT_RETURN, blocks: publish, blockId: wrapper }
 
@@ -390,13 +390,13 @@ scenarios:
       status: draft
       steps:
         - id: pick
-          use: core.fork
+          use: core.fork@1
           branches:
             - label: Bad
               when: "{{ true }}"
-              steps: [{ id: broken, use: core.fail }]
+              steps: [{ id: broken, use: core.fail@1 }]
             - label: Always
-              steps: [{ id: halt, use: core.stop, with: { message: "" } }]
+              steps: [{ id: halt, use: core.stop@1, with: { message: "" } }]
     expect:
       - { code: FIELD_REQUIRED, blocks: publish, stepId: broken, fieldKey: message }
       - { code: FIELD_REQUIRED, blocks: publish, stepId: halt, fieldKey: message }
@@ -412,14 +412,14 @@ scenarios:
         - { key: count, t: number, value: 0 }
       steps:
         - id: pick
-          use: core.fork
+          use: core.fork@1
           concurrent: false
           branches:
             - label: Bad
               when: "{{ var.count < 0 }}"
               steps:
                 - id: broken
-                  use: core.fail
+                  use: core.fail@1
                   with:
                     message: "Broken"
                     outcome:
@@ -428,7 +428,7 @@ scenarios:
             - label: Always
               steps:
                 - id: done
-                  use: core.end
+                  use: core.end@1
                   with:
                     outcome:
                       - { key: total, value: "{{ var.name }}", type: boolean }

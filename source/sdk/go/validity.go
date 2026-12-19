@@ -3,6 +3,7 @@ package hatua
 import (
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -373,7 +374,9 @@ func loopListType(
 	return TypeAtPath(ScopeFor(doc, StepRef{Board: board, ID: step.ID}, manifests, nil), path)
 }
 
-// UnknownComponents reports a step or a trigger whose verb nothing declares.
+// UnknownComponents reports a step or a trigger whose verb is malformed or
+// nothing declares. A verb outside the grammar is COMPONENT_MALFORMED and is
+// looked up no further.
 //
 // The two roots fail differently, so they are two codes. A `component.*` or
 // `core.*` verb nothing declares blocks editing, because building cannot produce
@@ -381,8 +384,26 @@ func loopListType(
 // a block is ordinary building.
 func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	out := []Diagnostic{}
+	// Built on the first unknown verb: a document whose every use is held never
+	// reads a display name, so it never parses the manifests for one.
+	var names map[string]string
+	nameOf := func(use string) string {
+		if names == nil {
+			names = displayNames(byUse)
+		}
+		return unknownName(names, use)
+	}
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
+		use, ok := ParseUse(step.Use)
+		if !ok {
+			out = append(out, raise(
+				CodeComponentMalformed,
+				Diagnostic{StepID: step.ID, BlockID: ref.Board},
+				map[string]string{"use": step.Use},
+			))
+			return
+		}
 		if called, ok := BlockIDOf(step.Use); ok {
 			if BlockOf(doc, called) != nil {
 				return
@@ -394,28 +415,69 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 			))
 			return
 		}
-		if _, held := byUse[step.Use]; held {
+		if held, ok := byUse[step.Use]; ok && held.Kind == KindComponent && (use.Root != "core" || coreStepVerbs[step.Use]) {
 			return
 		}
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{StepID: step.ID, BlockID: ref.Board},
-			map[string]string{"use": step.Use},
+			map[string]string{"name": nameOf(step.Use)},
 		))
 	})
 
 	for _, trigger := range doc.Triggers {
-		if _, held := byUse[trigger.Use]; held {
+		use, ok := ParseUse(trigger.Use)
+		if !ok {
+			out = append(out, raise(
+				CodeComponentMalformed,
+				Diagnostic{TriggerID: trigger.ID},
+				map[string]string{"use": trigger.Use},
+			))
+			continue
+		}
+		implemented := use.Root != "core" || trigger.Use == ManualVerb || trigger.Use == ScheduleVerb
+		if held, ok := byUse[trigger.Use]; ok && held.Kind == KindTrigger && implemented {
 			continue
 		}
 		out = append(out, raise(
 			CodeComponentUnknown,
 			Diagnostic{TriggerID: trigger.ID},
-			map[string]string{"use": trigger.Use},
+			map[string]string{"name": nameOf(trigger.Use)},
 		))
 	}
 
 	return out
+}
+
+// displayNames maps each unversioned verb to the name of its highest declared
+// version that has one, so a problem about a version nobody declares can name
+// the Component by what the user reads.
+func displayNames(byUse map[string]Manifest) map[string]string {
+	highest := map[string]int{}
+	for use, manifest := range byUse {
+		parsed, ok := ParseUse(use)
+		if !ok || parsed.Root == "block" || manifest.Name == "" {
+			continue
+		}
+		verb := DisplayVerb(use)
+		highest[verb] = max(highest[verb], parsed.Version)
+	}
+	// A versioned verb is canonical — no leading zeros — so the verb and its
+	// highest version spell the key that version is indexed under.
+	names := make(map[string]string, len(highest))
+	for verb, version := range highest {
+		names[verb] = byUse[verb+"@"+strconv.Itoa(version)].Name
+	}
+	return names
+}
+
+// unknownName is the display name another declared version gives the verb, or
+// the verb without its suffix when none is declared.
+func unknownName(names map[string]string, use string) string {
+	if name, ok := names[DisplayVerb(use)]; ok {
+		return name
+	}
+	return DisplayVerb(use)
 }
 
 // resumeField is a waiting verb's field that says when the run resumes: a

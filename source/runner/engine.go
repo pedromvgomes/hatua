@@ -17,7 +17,7 @@ import (
 // EndVerb is the core verb that stops a run. It has no Handler: the engine
 // interprets it, and a run that reaches it succeeds without running the Steps
 // after it.
-const EndVerb = "core.end"
+const EndVerb = hatua.EndVerb
 
 // corePrefix is the root of every verb Hatua interprets itself.
 const corePrefix = "core."
@@ -59,6 +59,9 @@ var (
 	// ErrSessionTTL reports a session ttl of zero or less given through
 	// WithSessionTTL.
 	ErrSessionTTL = errors.New("runner: session ttl must be greater than zero")
+	// ErrDuplicateManifest reports two of the Host's manifests declaring the
+	// same use. The error names it.
+	ErrDuplicateManifest = errors.New("runner: more than one manifest declares the use")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -132,7 +135,7 @@ func (e *UnsupportedStepError) Error() string {
 // Unwrap exposes ErrUnsupportedStep.
 func (e *UnsupportedStepError) Unwrap() error { return ErrUnsupportedStep }
 
-// ErrUnsafeID reports a Step, Block or Trigger id holding one of the
+// ErrUnsafeID reports a Step or Trigger id holding one of the
 // characters a Path joins its segments with — ".", "/" or "#" — under which
 // two positions of a run could share a Path, and with it an idempotency key, a
 // Checkpoint, a committed output and an attempt count. It is returned wrapped
@@ -144,8 +147,8 @@ var ErrUnsafeID = errors.New("id holds a path separator")
 const pathSeparators = ".#/"
 
 // UnsafeIDError names an id the engine refuses because it holds a Path
-// separator. Kind is "step", "block" or "trigger"; Board is the Block a Step
-// sits on, or hatua.RootBoard, and is empty for a Block or a Trigger.
+// separator. Kind is "step" or "trigger"; Board is the Block a Step sits on,
+// or hatua.RootBoard, and is empty for a Trigger.
 type UnsafeIDError struct {
 	Kind  string
 	ID    string
@@ -350,14 +353,16 @@ type Engine struct {
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
 // given a budget below 1, one wrapping ErrSessionTTL when WithSessionTTL is
 // given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
-// with a core function.
+// with a core function. It returns an error wrapping ErrDuplicateManifest
+// when two of manifests declare the same use: the later would silently replace
+// the earlier, and with it the earlier's `secret` annotations.
 func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
 	}
 	e := &Engine{
 		registry:              reg,
-		manifests:             slices.Clone(manifests),
+		manifests:             cloneManifests(manifests),
 		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
 		repeatCeiling:         DefaultRepeatCeiling,
 		maxConcurrentBranches: DefaultMaxConcurrentBranches,
@@ -371,7 +376,12 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	for _, manifest := range hatua.CoreManifests() {
 		e.byUse[manifest.Use] = manifest
 	}
+	host := make(map[string]bool, len(e.manifests))
 	for _, manifest := range e.manifests {
+		if host[manifest.Use] {
+			return nil, fmt.Errorf("%w: %q", ErrDuplicateManifest, manifest.Use)
+		}
+		host[manifest.Use] = true
 		e.byUse[manifest.Use] = manifest
 	}
 	for _, opt := range opts {
@@ -412,6 +422,34 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	return e, nil
 }
 
+// cloneManifests returns a deep copy of manifests, so the Engine's field
+// declarations, which decide what the record masks, cannot be changed through
+// slices the Host still holds.
+func cloneManifests(manifests []hatua.Manifest) []hatua.Manifest {
+	out := make([]hatua.Manifest, len(manifests))
+	for i, m := range manifests {
+		m.Fields = slices.Clone(m.Fields)
+		for j := range m.Fields {
+			f := &m.Fields[j]
+			f.Options = slices.Clone(f.Options)
+			f.EntryTypes = slices.Clone(f.EntryTypes)
+			f.When = slices.Clone(f.When)
+		}
+		m.Outputs = cloneOutputs(m.Outputs)
+		m.Metadata = slices.Clone(m.Metadata)
+		out[i] = m
+	}
+	return out
+}
+
+func cloneOutputs(outputs []hatua.Output) []hatua.Output {
+	out := slices.Clone(outputs)
+	for i := range out {
+		out[i].Of = cloneOutputs(out[i].Of)
+	}
+	return out
+}
+
 // RunInput is what starts one run.
 type RunInput struct {
 	// RunID names the run, as the `run_id` of its record. It is required.
@@ -436,15 +474,16 @@ type RunInput struct {
 //
 //   - in.RunID is empty: ErrNoRunID;
 //   - the SDK's validator raises any diagnostic: *InvalidDefinitionError;
-//   - a Trigger id, the id of a Block the root Board reaches, or the id of a
-//     Step on any of those Boards holds ".", "/" or "#": *UnsafeIDError;
+//   - a Trigger id, or the id of a Step on the root Board or on a Block it
+//     reaches, holds ".", "/" or "#": *UnsafeIDError;
 //   - a Step on the root Board, or on a Block it reaches, is not executable:
 //     *UnsupportedStepError;
 //   - a verb on the root Board, or on a Block it reaches, has no Handler:
 //     *MissingHandlersError;
 //   - in.Trigger is not a Trigger the definition declares: ErrUnknownTrigger;
 //   - the Trigger is a `core.manual` and in.Payload lacks one of its declared
-//     inputs, or gives one a value of another type: *PayloadError;
+//     inputs, or gives one a value of another type, or the Trigger is a
+//     `core.schedule` and in.Payload has no `at` datetime: *PayloadError;
 //   - a root variable's Template value does not resolve: *VariableError;
 //   - with a Store, the Store refuses to start an Execution Session on
 //     in.RunID — another Session holds it, ErrSessionHeld — or refuses to
@@ -834,35 +873,36 @@ func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
 	}
 
 	handlers := map[string]Handler{}
-	var missing []string
+	missing := map[string]bool{}
 	for _, board := range boards {
 		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
 			if _, call := hatua.BlockIDOf(step.Use); call {
 				return
 			}
-			if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || slices.Contains(missing, step.Use) {
+			if strings.HasPrefix(step.Use, corePrefix) || handlers[step.Use] != nil || missing[step.Use] {
 				return
 			}
 			h, err := e.registry.Lookup(step.Use)
 			if err != nil {
-				missing = append(missing, step.Use)
+				missing[step.Use] = true
 				return
 			}
 			handlers[step.Use] = h
 		})
 	}
 	if len(missing) > 0 {
-		slices.Sort(missing)
-		return nil, &MissingHandlersError{Verbs: missing}
+		return nil, &MissingHandlersError{Verbs: slices.Sorted(maps.Keys(missing))}
 	}
 	return handlers, nil
 }
 
 // checkIDs refuses, with an *UnsafeIDError, the first id holding a Path
-// separator among def's Triggers, the Blocks in boards and every Step on
-// them. The SDK's loader holds every id to an identifier, but a Definition
-// built in Go reaches the engine without passing through it, and a Path is
-// only unique while no id it joins holds a separator.
+// separator among def's Triggers and every Step on boards. The SDK's loader
+// holds every id to an identifier, but a Definition built in Go reaches the
+// engine without passing through it, and a Path is only unique while no id it
+// joins holds a separator. A Block's id needs no check here: a Block is
+// reached only by a `block.<id>` call, and the validator refuses one whose id
+// is not an identifier as COMPONENT_MALFORMED.
 func checkIDs(def hatua.Definition, boards []hatua.Board) error {
 	for _, trigger := range def.Triggers {
 		if strings.ContainsAny(trigger.ID, pathSeparators) {
@@ -870,9 +910,6 @@ func checkIDs(def hatua.Definition, boards []hatua.Board) error {
 		}
 	}
 	for _, board := range boards {
-		if board.ID != hatua.RootBoard && strings.ContainsAny(board.ID, pathSeparators) {
-			return &UnsafeIDError{Kind: "block", ID: board.ID}
-		}
 		var unsafe *UnsafeIDError
 		hatua.WalkSteps(board.Steps, func(step hatua.Step) {
 			if unsafe == nil && strings.ContainsAny(step.ID, pathSeparators) {
@@ -946,20 +983,42 @@ func executable(board hatua.BoardID, step hatua.Step) bool {
 	return !strings.HasPrefix(step.Use, corePrefix)
 }
 
-// checkPayload refuses a payload that does not carry what trigger declares,
-// when trigger is a `core.manual`: every declared input must be present, not
-// null, and of its declared type, at every level of `of`. Any other Trigger
-// declares no inputs, and its payload is taken as given.
+// checkPayload refuses a payload that does not carry what trigger declares.
+// A `core.manual` needs every declared input present, not null, and of its
+// declared type, at every level of `of`. A `core.schedule` needs `at`, the
+// scheduled instant, as a datetime the SDK accepts. Any other Trigger is
+// Host-defined, and its payload is taken as given.
 func checkPayload(trigger hatua.Trigger, payload map[string]any) error {
-	if trigger.Use != hatua.ManualVerb {
-		return nil
-	}
 	var misfits []PayloadInput
-	checkInputs(hatua.ManualInputs(trigger), normalizeMap(payload), "", &misfits)
+	switch trigger.Use {
+	case hatua.ManualVerb:
+		checkInputs(hatua.ManualInputs(trigger), normalizeMap(payload), "", &misfits)
+	case hatua.ScheduleVerb:
+		checkScheduledAt(normalizeMap(payload)["at"], &misfits)
+	}
 	if len(misfits) > 0 {
 		return &PayloadError{Trigger: trigger.ID, Inputs: misfits}
 	}
 	return nil
+}
+
+// checkScheduledAt appends a misfit unless at is a datetime: a time.Time, or
+// text that `dt.parse` accepts.
+func checkScheduledAt(at any, misfits *[]PayloadInput) {
+	want := PayloadInput{Path: "at", Want: string(expressions.TypeDatetime)}
+	switch v := at.(type) {
+	case nil:
+	case time.Time:
+		return
+	case string:
+		if expressions.ValidInstantText(v) {
+			return
+		}
+		want.Got = expressions.TypeOf(v)
+	default:
+		want.Got = expressions.TypeOf(v)
+	}
+	*misfits = append(*misfits, want)
 }
 
 // checkInputs appends to misfits each declaration in declared that values

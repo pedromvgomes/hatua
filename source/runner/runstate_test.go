@@ -226,7 +226,7 @@ func TestInBodyHoldsForATryBodyAndEverythingBeneathIt(t *testing.T) {
 }
 
 func TestHoldsStepsIsTrueOnlyForAStepRunningStepsOfItsOwn(t *testing.T) {
-	leaf := hatua.Step{ID: "s", Use: "mail.send"}
+	leaf := hatua.Step{ID: "s", Use: "component.mail.send@1"}
 	for name, c := range map[string]struct {
 		step hatua.Step
 		want bool
@@ -326,7 +326,7 @@ func TestAPersisterForgetsWhenAStepStartedOnceItEnds(t *testing.T) {
 		started: map[Path]time.Time{},
 		owner:   &runOwner{runID: "run_1"},
 	}
-	step := hatua.Step{ID: "lookup", Use: "crm.lookup"}
+	step := hatua.Step{ID: "lookup", Use: "component.crm.lookup@1"}
 	p.start("lookup")
 	p.ended(step, "lookup", nil)
 	p.start("other")
@@ -339,7 +339,7 @@ func TestAPersisterForgetsWhenAStepStartedOnceItEnds(t *testing.T) {
 func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	var p *persister
 	ctx := context.Background()
-	step := hatua.Step{ID: "s", Use: "mail.send"}
+	step := hatua.Step{ID: "s", Use: "component.mail.send@1"}
 
 	if _, ok := p.committedOutput("s"); ok {
 		t.Error("committedOutput found an output")
@@ -714,7 +714,7 @@ func driveWalk(ctx context.Context, p *persister, i int) error {
 	p.enterBranch(w, vars)
 	try := Path("split").child(hatua.RootBoard, fmt.Sprintf("t%d", i))
 	loop := try.child(hatua.RootBoard, "loop")
-	step := hatua.Step{ID: "s", Use: "crm.lookup"}
+	step := hatua.Step{ID: "s", Use: "component.crm.lookup@1"}
 	p.enterBody(w, try)
 	defer p.leaveBody(w, try)
 	for pass := range walkPasses {

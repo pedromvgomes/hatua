@@ -5,4 +5,4 @@ name: Bad
 version: 1
 status: draft
 steps:
-  - use: core.end
+  - use: core.end@1

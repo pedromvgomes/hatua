@@ -23,7 +23,9 @@ import {
   blockIdOf,
   blockOf,
   cyclicBlocks,
+  displayVerb,
   PATH_TERMINATORS,
+  parseUse,
   RETURN_VERB,
   RUN_TERMINATORS,
 } from './blocks'
@@ -37,6 +39,8 @@ import { type Diagnostic, raise } from './diagnostic'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
   asMapping,
+  CORE_STEP_VERBS,
+  CORE_TRIGGER_VERBS,
   declarableType,
   FOR_EACH_LIST_FIELD,
   FOR_EACH_VERB,
@@ -45,7 +49,9 @@ import {
   MANUAL_VERB,
   repeatSlot,
   SET_VAR_VERB,
+  SIGNAL_VERB,
   slotsForStep,
+  WAIT_VERB,
   whenSlot,
 } from './slots'
 import {
@@ -228,7 +234,8 @@ export function missingRequiredFields(
 }
 
 /**
- * A Step or a Trigger whose verb nothing declares.
+ * A Step or a Trigger whose verb is malformed or nothing declares. A verb
+ * outside the grammar is COMPONENT_MALFORMED and is looked up no further.
  *
  * The two roots fail differently, so they are two codes. A `component.*` verb
  * nothing declares blocks editing, because building cannot produce it: the
@@ -246,8 +253,23 @@ export function missingRequiredFields(
  */
 export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIndex): Diagnostic[] {
   const out: Diagnostic[] = []
+  // Built on the first unknown verb: a document whose every use is held never
+  // reads a display name, so it never parses the manifests for one.
+  let names: Map<string, string> | undefined
+  const nameOf = (use: string): string => {
+    names ??= displayNames(manifests)
+    return names.get(displayVerb(use)) ?? displayVerb(use)
+  }
 
   for (const { step, board } of walkDocument(doc)) {
+    const parsed = parseUse(step.use)
+    if (!parsed) {
+      out.push(
+        raise('COMPONENT_MALFORMED', { stepId: step.id, ...boardOn(board) }, { use: step.use }),
+      )
+      continue
+    }
+
     const called = blockIdOf(step.use)
 
     if (called !== null) {
@@ -256,16 +278,53 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       continue
     }
 
-    if (manifests.has(step.use)) continue
-    out.push(raise('COMPONENT_UNKNOWN', { stepId: step.id, ...boardOn(board) }, { use: step.use }))
+    const unimplementedCore = parsed.root === 'core' && !CORE_STEP_VERBS.has(step.use)
+    if (manifests.get(step.use)?.kind === 'component' && !unimplementedCore) continue
+    out.push(
+      raise(
+        'COMPONENT_UNKNOWN',
+        { stepId: step.id, ...boardOn(board) },
+        { name: nameOf(step.use) },
+      ),
+    )
   }
 
   for (const trigger of doc.triggers ?? []) {
-    if (manifests.has(trigger.use)) continue
-    out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { use: trigger.use }))
+    const parsed = parseUse(trigger.use)
+    if (!parsed) {
+      out.push(raise('COMPONENT_MALFORMED', { triggerId: trigger.id }, { use: trigger.use }))
+      continue
+    }
+    const unimplementedCore = parsed.root === 'core' && !CORE_TRIGGER_VERBS.has(trigger.use)
+    if (manifests.get(trigger.use)?.kind === 'trigger' && !unimplementedCore) continue
+    out.push(raise('COMPONENT_UNKNOWN', { triggerId: trigger.id }, { name: nameOf(trigger.use) }))
   }
 
   return out
+}
+
+/**
+ * Each unversioned verb's display name: the `name` of its highest declared
+ * version that has one, so a problem about a version nobody declares can name
+ * the Component by what the user reads.
+ */
+function displayNames(manifests: ManifestIndex): Map<string, string> {
+  const highest = new Map<string, number>()
+  for (const [use, manifest] of manifests) {
+    const parsed = parseUse(use)
+    if (!parsed || parsed.root === 'block') continue
+    if (typeof manifest.name !== 'string' || manifest.name === '') continue
+    const verb = displayVerb(use)
+    highest.set(verb, Math.max(highest.get(verb) ?? 0, parsed.version))
+  }
+  // A versioned verb is canonical — no leading zeros — so the verb and its
+  // highest version spell the key that version is indexed under.
+  return new Map(
+    [...highest].map(([verb, version]) => [
+      verb,
+      manifests.get(`${verb}@${version}`)?.name as string,
+    ]),
+  )
 }
 
 /**
@@ -507,11 +566,7 @@ export function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<stri
 }
 
 /** The verb that ends the run and carries its outcome out. */
-const END_VERB = 'core.end'
-
-/** The verbs that park the run until a time passes or a signal arrives. */
-const WAIT_VERB = 'core.wait'
-const SIGNAL_VERB = 'core.signal'
+const END_VERB = 'core.end@1'
 
 /**
  * What a waiting verb's resume field holds: a duration in milliseconds, or the

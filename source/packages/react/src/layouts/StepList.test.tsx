@@ -31,26 +31,26 @@ status: draft
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch mail"
   - id: s2
-    use: core.fork
+    use: core.fork@1
     name: "How urgent?"
     branches:
       - label: Urgent
         when: "{{ steps.s1.count > 10 }}"
         steps:
           - id: s3
-            use: component.chat.post
+            use: component.chat.post@1
             name: "Ping the channel"
       - label: Regardless
         steps: []
   - id: s4
-    use: core.for_each
+    use: core.for_each@1
     name: "Archive each"
     steps:
       - id: s5
-        use: component.email.archive
+        use: component.email.archive@1
         name: "Archive"
 `
 
@@ -502,14 +502,14 @@ version: 1
 status: draft
 steps:
   - id: s1
-    use: core.for_each
+    use: core.for_each@1
     name: "Each message"
     steps:
       - id: s2
-        use: component.email.send
+        use: component.email.send@1
         name: "Send email"
       - id: s3
-        use: component.email.send
+        use: component.email.send@1
         name: "Send digest"
 `,
     )
@@ -609,15 +609,15 @@ status: draft
 
 steps:
   - id: s1
-    use: core.try
+    use: core.try@1
     name: "Publish the digest"
     steps:
       - id: s2
-        use: component.email.send
+        use: component.email.send@1
         name: "Send it"
     handler:
       - id: s3
-        use: component.chat.post
+        use: component.chat.post@1
         name: "Say it failed"
 `
 
@@ -633,26 +633,26 @@ status: draft
 
 steps:
   - id: s1
-    use: core.fork
+    use: core.fork@1
     name: "Confused"
     branches:
       - label: One
         steps:
           - id: s2
-            use: core.end
+            use: core.end@1
             name: "In a branch"
       - label: Two
         steps:
           - id: s3
-            use: core.end
+            use: core.end@1
             name: "In the other"
     steps:
       - id: s4
-        use: core.end
+        use: core.end@1
         name: "In the body"
     handler:
       - id: s5
-        use: core.end
+        use: core.end@1
         name: "In the handler"
 `
 
@@ -745,15 +745,21 @@ describe('marking a Step that is not filled in', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.fetch',
+      use: 'component.email.fetch@1',
       name: 'Fetch',
       fields: [{ k: 'folder', label: 'Folder', kind: 'text', req: true }],
       outputs: [],
     },
-    { kind: 'component', use: 'component.chat.post', name: 'Post', fields: [], outputs: [] },
-    { kind: 'component', use: 'component.email.archive', name: 'Archive', fields: [], outputs: [] },
-    { kind: 'component', use: 'core.fork', name: 'Fork', fields: [], outputs: [] },
-    { kind: 'component', use: 'core.for_each', name: 'Loop', fields: [], outputs: [] },
+    { kind: 'component', use: 'component.chat.post@1', name: 'Post', fields: [], outputs: [] },
+    {
+      kind: 'component',
+      use: 'component.email.archive@1',
+      name: 'Archive',
+      fields: [],
+      outputs: [],
+    },
+    { kind: 'component', use: 'core.fork@1', name: 'Fork', fields: [], outputs: [] },
+    { kind: 'component', use: 'core.for_each@1', name: 'Loop', fields: [], outputs: [] },
   ]
 
   /** The problem reports, which are text rather than the coloured edge. */
@@ -794,7 +800,7 @@ describe('marking a Step that is not filled in', () => {
   })
 
   it('marks a fork with only one Branch', async () => {
-    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork\n    name: "Only one"\n    branches:\n      - label: L\n        steps: []\n`
+    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fork@1\n    name: "Only one"\n    branches:\n      - label: L\n        steps: []\n`
     mount(host(yaml), {}, CATALOGUE)
     await screen.findByText('Only one')
 
@@ -811,7 +817,7 @@ describe('marking a Step that is not filled in', () => {
   })
 
   it('marks nothing once the Step is filled in', async () => {
-    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.fetch\n    name: "Done"\n    with:\n      folder: INBOX\n`
+    const yaml = `id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: component.email.fetch@1\n    name: "Done"\n    with:\n      folder: INBOX\n`
     mount(host(yaml), {}, CATALOGUE)
     await screen.findByText('Done')
     expect(reports()).toHaveLength(0)
@@ -826,7 +832,7 @@ describe('a row that calls a Block which will not run', () => {
   const CATALOGUE: Manifest[] = [
     {
       kind: 'component',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       name: 'Send',
       fields: [{ k: 'to', label: 'To', kind: 'text' }],
       outputs: [],
@@ -839,11 +845,11 @@ version: 1
 status: draft
 steps:
   - { id: call, use: block.broken, name: "Go through" }
-  - { id: fine, use: component.email.send, name: "Stays fine", with: { to: "a@b.c" } }
+  - { id: fine, use: component.email.send@1, name: "Stays fine", with: { to: "a@b.c" } }
 blocks:
   - id: broken
     steps:
-      - { id: inside, use: component.email.send, name: "Inside", with: { to: "{{ var.nope }}" } }
+      - { id: inside, use: component.email.send@1, name: "Inside", with: { to: "{{ var.nope }}" } }
 `
 
   const reports = () =>

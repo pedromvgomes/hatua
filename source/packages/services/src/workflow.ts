@@ -1,4 +1,5 @@
 import { parseWorkflow, type WorkflowDocument } from '@hatua/document'
+import { displayVerb } from '@hatua/model'
 import {
   asObject,
   detachNode,
@@ -159,7 +160,7 @@ function mintTriggerId(document: WorkflowDocument): string {
  */
 export function addTrigger(trigger: NewTrigger): EditCommand {
   return {
-    label: `Add ${trigger.name ?? trigger.use}`,
+    label: `Add ${trigger.name ?? displayVerb(trigger.use)}`,
     apply(document) {
       const listPath = topLevelList(document, 'triggers')
       const id = trigger.id ?? mintTriggerId(document)

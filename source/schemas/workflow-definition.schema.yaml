@@ -220,8 +220,8 @@ $defs:
         type: string
         minLength: 1
         description: >-
-          The manifest verb, e.g. `core.schedule` or a Host-supplied `component.email.received`.
-          See `step.use` for what the three roots mean.
+          The manifest verb, e.g. `core.schedule@1` or a Host-supplied `component.email.received@1`.
+          See `step.use` for the grammar and what the roots mean.
       name:
         type: string
         description: Display name.
@@ -284,7 +284,12 @@ $defs:
         minLength: 1
         description: >-
           The manifest verb. Its root says who declares it and there are only three: `core.` is
-          Hatua's, `component.` is the Host's, `block.` names a Block in this document. Nothing
+          Hatua's, `component.` is the Host's, `block.` names a Block in this document.
+
+          The grammar is `core.<verb>@N` and `component.<dotted path>@N`, where N is a positive
+          integer of at most nine digits with no leading zero and names the version of the contract the Step is written
+          against, and `block.<slug>` with no version: a Block is declared in this document, so
+          there is nothing for it to be versioned against. Nothing
           sits at the root itself, so a Host may declare `component.block.render` and collide with
           nothing — see ADR-0014.
 

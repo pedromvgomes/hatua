@@ -3,7 +3,7 @@ description: a try's handler reads list as the type of a loop over a non-list
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -20,7 +20,7 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: people, label: People, t: list }
@@ -28,21 +28,22 @@ workflow:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       steps:
         - id: each
-          use: core.for_each
+          use: core.for_each@1
           with: { list: "{{triggers.start.people[0]}}" }
-          steps: [{ id: lookup, use: crm.lookup, with: { name: "{{steps.each.item}}" } }]
+          steps:
+            [{ id: lookup, use: component.crm.lookup@1, with: { name: "{{steps.each.item}}" } }]
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with:
             key: caught
             value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
 
 host:
-  crm.lookup: []
+  component.crm.lookup@1: []
 
 expect:
   status: succeeded

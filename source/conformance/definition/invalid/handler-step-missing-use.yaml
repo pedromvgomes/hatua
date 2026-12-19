@@ -11,8 +11,8 @@ version: 1
 status: draft
 steps:
   - id: guard
-    use: core.try
+    use: core.try@1
     steps:
-      - { id: s1, use: component.email.send }
+      - { id: s1, use: component.email.send@1 }
     handler:
       - id: s2

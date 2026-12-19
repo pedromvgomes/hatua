@@ -4,7 +4,7 @@ description: a for_each whose list is null fails the loop
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -21,16 +21,16 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
   steps:
     - id: each
-      use: core.for_each
+      use: core.for_each@1
       with: { list: "{{null}}" }
       steps:
-        - { id: send, use: mail.send, with: { to: "{{steps.each.item}}" } }
+        - { id: send, use: component.mail.send@1, with: { to: "{{steps.each.item}}" } }
 
 host:
-  mail.send: []
+  component.mail.send@1: []
 
 expect:
   status: failed

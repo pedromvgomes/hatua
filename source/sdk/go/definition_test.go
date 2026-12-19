@@ -140,10 +140,10 @@ version: 1
 status: draft
 steps:
   - id: call
-    use: component.note
+    use: component.note@1
     policy: { attempts: 3, backoff_ms: 0, timeout_ms: 500 }
   - id: bare
-    use: component.note
+    use: component.note@1
     policy: { attempts: 2 }
 `
 	doc, err := LoadDefinition([]byte(source))
@@ -183,7 +183,7 @@ blocks:
     vars:
       - { key: at, t: datetime, value: &moment 2030-01-31T09:00:00Z }
     steps:
-      - { id: noop, use: core.wait, with: { until: "2030-01-31T09:00:00Z" } }
+      - { id: noop, use: core.wait@1, with: { until: "2030-01-31T09:00:00Z" } }
 `
 	const vars = `
 vars:
@@ -191,7 +191,7 @@ vars:
 `
 	const steps = `
 steps:
-  - { id: pause, use: core.wait, with: { until: *moment } }
+  - { id: pause, use: core.wait@1, with: { until: *moment } }
 `
 	var values []any
 	for name, source := range map[string]string{
@@ -223,7 +223,7 @@ vars:
   - { key: at, t: datetime, value: 2030-01-31T09:00:00Z }
 steps:
   - id: call
-    use: component.note
+    use: component.note@1
 `
 	doc, err := LoadDefinition([]byte(source))
 	if err != nil {

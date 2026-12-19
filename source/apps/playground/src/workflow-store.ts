@@ -68,20 +68,20 @@ connections:
 
 triggers:
   - id: overnight
-    use: component.email.received
+    use: component.email.received@1
     name: "When mail arrives"
     with:
       connection: mailbox
 
 steps:
   - id: s1
-    use: component.agent.act
+    use: component.agent.act@1
     name: "Sort by urgency"
     # The Model connection is deliberately left empty: the Flow tab marks a
     # Step that is not filled in, and a workflow where nothing is wrong shows
     # nothing to look at.
   - id: s2
-    use: core.fork
+    use: core.fork@1
     name: "How much came in?"
     branches:
       - label: A lot
@@ -91,7 +91,7 @@ steps:
         when: '{{ steps.s1.result == "a lot" }}'
         steps:
           - id: s3
-            use: component.email.send
+            use: component.email.send@1
             name: "Warn the team"
             with:
               connection: mailbox
@@ -100,7 +100,7 @@ steps:
         when: '{{ steps.s1.result != "a lot" }}'
         steps: []
   - id: s4
-    use: core.for_each
+    use: core.for_each@1
     name: "Each attachment"
     with:
       # A list, and the loop's binding is one element of it: \`{{steps.s4.item}}\`
@@ -108,14 +108,14 @@ steps:
       list: "{{ triggers.overnight.message.attachments }}"
     steps:
       - id: s5
-        use: component.email.send
+        use: component.email.send@1
         name: "Forward it on"
         with:
           connection: mailbox
           to: me@example.com
           subject: "{{ steps.s4.item.filename }}"
   - id: s7
-    use: core.signal
+    use: core.signal@1
     name: "Wait for approval"
     with:
       name: approved
@@ -139,14 +139,14 @@ blocks:
       - { k: url, label: "Where it went", t: text }
     steps:
       - id: store
-        use: component.email.send
+        use: component.email.send@1
         name: "Send it to the archive"
         with:
           connection: mailbox
           to: archive@example.com
           subject: "{{ params.thread }}"
       - id: done
-        use: core.return
+        use: core.return@1
         name: "Publish where it went"
         with:
           url: "https://archive.example.com/{{ params.thread }}"

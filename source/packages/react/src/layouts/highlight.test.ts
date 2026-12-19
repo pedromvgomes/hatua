@@ -22,7 +22,7 @@ id: wf_morning
 version: 4
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ var.digest_to }}"
       subject: "Re: {{ steps.s1.subject }} — {{ run.id }}"

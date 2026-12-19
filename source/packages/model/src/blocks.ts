@@ -17,10 +17,14 @@ import { own, regionsOf, type StepRef, walkDocument } from './tree'
 export const BLOCK_PREFIX = 'block.'
 
 /** The verb that publishes a Block's declared outputs and ends it. */
-export const RETURN_VERB = 'core.return'
+export const RETURN_VERB = 'core.return@1'
 
 /** The verbs that end the run — succeeded, failed and catchable, failed and not. */
-export const RUN_TERMINATORS: ReadonlySet<string> = new Set(['core.end', 'core.fail', 'core.stop'])
+export const RUN_TERMINATORS: ReadonlySet<string> = new Set([
+  'core.end@1',
+  'core.fail@1',
+  'core.stop@1',
+])
 
 /**
  * The verbs after which nothing in the same list runs: `core.return` ends a
@@ -31,6 +35,64 @@ export const PATH_TERMINATORS: ReadonlySet<string> = new Set([RETURN_VERB, ...RU
 /** The Block a verb names, or null when it names something else. */
 export const blockIdOf = (use: string): string | null =>
   use.startsWith(BLOCK_PREFIX) ? use.slice(BLOCK_PREFIX.length) : null
+
+/** A verb read against the grammar: a root, a name and, for a versioned root, a version. */
+export interface Use {
+  root: 'core' | 'component' | 'block'
+  name: string
+  /** The `@N` of a `core` or `component` verb; 0 for a Block, which has none. */
+  version: number
+}
+
+const BLOCK_IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/
+const VERSIONED_USE =
+  /^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$/
+
+/**
+ * A verb read against the grammar, or null when it is not a use.
+ *
+ * `core.<verb>@N` and `component.<dotted path>@N` carry a positive version of at
+ * most nine digits with no leading zero, which is exact in every language; `block.<id>` carries none. A bare verb, a versioned Block, a
+ * zero, zero-padded or ten-digit version and trailing text after the version are not uses.
+ */
+export function parseUse(use: string): Use | null {
+  const id = blockIdOf(use)
+  if (id !== null) return BLOCK_IDENTIFIER.test(id) ? { root: 'block', name: id, version: 0 } : null
+  const match = VERSIONED_USE.exec(use)
+  if (!match) return null
+  const version = Number(match[3])
+  return { root: match[1] as 'core' | 'component', name: match[2] as string, version }
+}
+
+/** A verb without its `@N` suffix: the name a user reads. */
+export const displayVerb = (use: string): string => {
+  const at = use.lastIndexOf('@')
+  return at >= 0 ? use.slice(0, at) : use
+}
+
+/**
+ * The entries a catalogue offers for picking: one per versioned `root.name`, the
+ * one with the highest version, in order of first appearance. An entry whose `use`
+ * is not a versioned verb has no version to compare and is kept as it is.
+ */
+export function latestVersions<T extends { use: string }>(entries: readonly T[]): T[] {
+  const slots: (T | string)[] = []
+  const best = new Map<string, { entry: T; version: number }>()
+  for (const entry of entries) {
+    const use = typeof entry.use === 'string' ? parseUse(entry.use) : null
+    if (!use || use.root === 'block') {
+      slots.push(entry)
+      continue
+    }
+    const key = `${use.root}.${use.name}`
+    const held = best.get(key)
+    if (!held) slots.push(key)
+    if (!held || use.version > held.version) best.set(key, { entry, version: use.version })
+  }
+  return slots.map((slot) =>
+    typeof slot === 'string' ? (best.get(slot) as { entry: T }).entry : slot,
+  )
+}
 
 /** One Block by id. */
 export const blockOf = (doc: WorkflowDefinition, id: string): Block | undefined =>

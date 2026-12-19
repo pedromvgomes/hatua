@@ -446,18 +446,18 @@ const CorePrefix = "core."
 // SetVarVerb writes one of its Board's variables, and is typed by that
 // variable's declaration.
 const (
-	ReturnVerb  = "core.return"
-	ForkVerb    = "core.fork"
-	ForEachVerb = "core.for_each"
-	RepeatVerb  = "core.repeat"
-	SetVarVerb  = "core.set_var"
+	ReturnVerb  = "core.return@1"
+	ForkVerb    = "core.fork@1"
+	ForEachVerb = "core.for_each@1"
+	RepeatVerb  = "core.repeat@1"
+	SetVarVerb  = "core.set_var@1"
 	// TryVerb protects a region and falls back to a handler. The one container
 	// with two child regions. Its retry policy sits in With as ordinary manifest
 	// fields rather than in a structural key: `until` had to leave With because
 	// FieldKindTypes has no mappable boolean, and an attempt count is a number,
 	// which IS a mappable kind — so that argument does not reach here. It
 	// retries the whole region; retrying one handler call is a Step's Policy.
-	TryVerb = "core.try"
+	TryVerb = "core.try@1"
 )
 
 // ForEachListField is the field a core.for_each iterates, and the one `item` is
@@ -650,6 +650,44 @@ func BlockIDOf(use string) (string, bool) {
 		return "", false
 	}
 	return strings.TrimPrefix(use, BlockPrefix), true
+}
+
+// Use is a verb read against the grammar: `core.<verb>@N`,
+// `component.<dotted path>@N` or `block.<id>`. Version is zero for a block,
+// which is the document's own and so has none to pin.
+type Use struct {
+	Root    string
+	Name    string
+	Version int
+}
+
+var versionedUse = regexp.MustCompile(`^(core|component)\.([a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)*)@([1-9][0-9]{0,8})$`)
+
+// ParseUse reads a verb against the grammar and reports whether it matches.
+// Anything else — a bare verb, a versioned block, a leading-zero or zero
+// version, a version of more than nine digits, trailing text after the
+// version — is not a use.
+func ParseUse(use string) (Use, bool) {
+	if id, ok := BlockIDOf(use); ok {
+		if !identifierPattern.MatchString(id) {
+			return Use{}, false
+		}
+		return Use{Root: "block", Name: id}, true
+	}
+	m := versionedUse.FindStringSubmatch(use)
+	if m == nil {
+		return Use{}, false
+	}
+	version, _ := strconv.Atoi(m[3]) // at most nine digits: fits every int
+	return Use{Root: m[1], Name: m[2], Version: version}, true
+}
+
+// DisplayVerb is a verb without its `@N` suffix: the name a user reads.
+func DisplayVerb(use string) string {
+	if i := strings.LastIndex(use, "@"); i >= 0 {
+		return use[:i]
+	}
+	return use
 }
 
 // BlockOf returns one block by id, or nil.

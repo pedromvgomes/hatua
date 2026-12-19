@@ -6,13 +6,13 @@ description: a condition that is not a boolean fails the fork
 manifests:
   components:
     - kind: component
-      use: review.check
+      use: component.review.check@1
       name: Check
       fields: []
       outputs:
         - { k: approved, label: Approved, t: boolean }
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -28,29 +28,29 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   steps:
     - id: check
-      use: review.check
+      use: component.review.check@1
     - id: split
-      use: core.fork
+      use: core.fork@1
       concurrent: false
       branches:
         - label: Approved
           when: "{{steps.check.approved}}"
           steps:
-            - { id: approve, use: mail.send, with: { to: approved } }
+            - { id: approve, use: component.mail.send@1, with: { to: approved } }
         - label: Always
           steps:
-            - { id: reject, use: mail.send, with: { to: rejected } }
+            - { id: reject, use: component.mail.send@1, with: { to: rejected } }
     - id: after
-      use: mail.send
+      use: component.mail.send@1
       with: { to: after }
 
 host:
-  review.check:
+  component.review.check@1:
     - output: { approved: null }
-  mail.send: []
+  component.mail.send@1: []
 
 expect:
   status: failed

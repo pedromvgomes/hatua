@@ -6,7 +6,7 @@ const workflow = (name: string, rest: Partial<WorkflowDefinition>): WorkflowDefi
   name,
   version: 1,
   status: 'draft',
-  triggers: [{ id: 'nightly', use: 'core.schedule', with: {} }],
+  triggers: [{ id: 'nightly', use: 'core.schedule@1', with: {} }],
   steps: [],
   ...rest,
 })
@@ -21,10 +21,10 @@ const workflow = (name: string, rest: Partial<WorkflowDefinition>): WorkflowDefi
  */
 export const ALL_REGIONS = workflow('all regions', {
   steps: [
-    { id: 'fetch', use: 'component.email.fetch', with: {} },
+    { id: 'fetch', use: 'component.email.fetch@1', with: {} },
     {
       id: 'sort',
-      use: 'core.fork',
+      use: 'core.fork@1',
       concurrent: false,
       branches: [
         {
@@ -33,24 +33,24 @@ export const ALL_REGIONS = workflow('all regions', {
           steps: [
             {
               id: 'each',
-              use: 'core.for_each',
+              use: 'core.for_each@1',
               with: { list: '{{steps.fetch.messages}}' },
               steps: [
                 {
                   id: 'guarded',
-                  use: 'core.try',
+                  use: 'core.try@1',
                   with: { attempts: 3 },
-                  steps: [{ id: 'triage', use: 'component.agent.act', with: {} }],
-                  handler: [{ id: 'shelve', use: 'component.email.send', with: {} }],
+                  steps: [{ id: 'triage', use: 'component.agent.act@1', with: {} }],
+                  handler: [{ id: 'shelve', use: 'component.email.send@1', with: {} }],
                 },
               ],
             },
           ],
         },
-        { label: 'Nothing new', steps: [{ id: 'quiet', use: 'core.end' }] },
+        { label: 'Nothing new', steps: [{ id: 'quiet', use: 'core.end@1' }] },
       ],
     },
-    { id: 'digest', use: 'component.email.send', with: {} },
+    { id: 'digest', use: 'component.email.send@1', with: {} },
   ],
 })
 
@@ -70,12 +70,12 @@ export const TWO_RETS = workflow('two rets', {
     {
       id: 'alpha',
       outputs: [{ k: 'out', label: 'Out', t: 'text' }],
-      steps: [{ id: 'ret', use: 'core.return', with: { out: 'a' } }],
+      steps: [{ id: 'ret', use: 'core.return@1', with: { out: 'a' } }],
     },
     {
       id: 'beta',
       outputs: [{ k: 'out', label: 'Out', t: 'text' }],
-      steps: [{ id: 'ret', use: 'core.return', with: { out: 'b' } }],
+      steps: [{ id: 'ret', use: 'core.return@1', with: { out: 'b' } }],
     },
   ],
 })
@@ -86,28 +86,28 @@ export const EMPTY_BOARD = workflow('empty', { steps: [] })
 /** A straight run of leaves, the shape a layout is easiest to get wrong on last. */
 export const STRAIGHT = workflow('straight', {
   steps: [
-    { id: 's1', use: 'component.email.fetch', with: {} },
-    { id: 's2', use: 'component.agent.act', with: {} },
-    { id: 's3', use: 'component.email.send', with: {} },
+    { id: 's1', use: 'component.email.fetch@1', with: {} },
+    { id: 's2', use: 'component.agent.act@1', with: {} },
+    { id: 's3', use: 'component.email.send@1', with: {} },
   ],
 })
 
 /** Containers holding regions with nothing in them, and a Fork of three. */
 export const EMPTY_REGIONS = workflow('empty regions', {
   steps: [
-    { id: 'try_nothing', use: 'core.try', with: {}, steps: [], handler: [] },
+    { id: 'try_nothing', use: 'core.try@1', with: {}, steps: [], handler: [] },
     {
       id: 'wide',
-      use: 'core.fork',
+      use: 'core.fork@1',
       concurrent: false,
       branches: [
-        { label: 'One', steps: [{ id: 'a', use: 'core.end' }] },
+        { label: 'One', steps: [{ id: 'a', use: 'core.end@1' }] },
         { label: 'Two', steps: [] },
         {
           label: 'Three',
           steps: [
-            { id: 'b', use: 'core.repeat', until: '{{var.done}}', steps: [] },
-            { id: 'c', use: 'core.end' },
+            { id: 'b', use: 'core.repeat@1', until: '{{var.done}}', steps: [] },
+            { id: 'c', use: 'core.end@1' },
           ],
         },
       ],
@@ -120,12 +120,12 @@ export const DEEP = workflow('deep', {
   steps: [
     {
       id: 'outer',
-      use: 'core.repeat',
+      use: 'core.repeat@1',
       until: '{{var.done}}',
       steps: [
         {
           id: 'pick',
-          use: 'core.fork',
+          use: 'core.fork@1',
           branches: [
             {
               label: 'Risky',
@@ -133,15 +133,15 @@ export const DEEP = workflow('deep', {
               steps: [
                 {
                   id: 'attempt',
-                  use: 'core.try',
+                  use: 'core.try@1',
                   with: { attempts: 2 },
                   steps: [{ id: 'call', use: 'block.alpha', with: {} }],
                   handler: [
                     {
                       id: 'sweep',
-                      use: 'core.for_each',
+                      use: 'core.for_each@1',
                       with: { list: '{{steps.attempt.error.items}}' },
-                      steps: [{ id: 'note', use: 'component.email.send', with: {} }],
+                      steps: [{ id: 'note', use: 'component.email.send@1', with: {} }],
                     },
                   ],
                 },
@@ -153,7 +153,7 @@ export const DEEP = workflow('deep', {
       ],
     },
   ],
-  blocks: [{ id: 'alpha', steps: [{ id: 'ret', use: 'core.return', with: {} }] }],
+  blocks: [{ id: 'alpha', steps: [{ id: 'ret', use: 'core.return@1', with: {} }] }],
 })
 
 /**
@@ -168,14 +168,14 @@ export const MIXED_REGIONS = workflow('mixed regions', {
   steps: [
     {
       id: 'confused',
-      use: 'core.fork',
+      use: 'core.fork@1',
       concurrent: false,
       branches: [
-        { label: 'One', when: '{{var.go}}', steps: [{ id: 'in_branch', use: 'core.end' }] },
-        { label: 'Two', steps: [{ id: 'in_other', use: 'core.end' }] },
+        { label: 'One', when: '{{var.go}}', steps: [{ id: 'in_branch', use: 'core.end@1' }] },
+        { label: 'Two', steps: [{ id: 'in_other', use: 'core.end@1' }] },
       ],
-      steps: [{ id: 'in_body', use: 'core.end' }],
-      handler: [{ id: 'in_handler', use: 'core.end' }],
+      steps: [{ id: 'in_body', use: 'core.end@1' }],
+      handler: [{ id: 'in_handler', use: 'core.end@1' }],
     },
   ],
 })
@@ -210,18 +210,18 @@ export const SHAPES: readonly { name: string; doc: WorkflowDefinition }[] = [
 export const MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
   (
     [
-      { kind: 'component', use: 'core.fork', name: 'Branch', fields: [], outputs: [] },
-      { kind: 'component', use: 'core.try', name: 'Try', fields: [], outputs: [] },
+      { kind: 'component', use: 'core.fork@1', name: 'Branch', fields: [], outputs: [] },
+      { kind: 'component', use: 'core.try@1', name: 'Try', fields: [], outputs: [] },
       {
         kind: 'component',
-        use: 'core.end',
+        use: 'core.end@1',
         name: 'End',
         fields: [{ k: 'outcome', label: 'Outcome', kind: 'map' }],
         outputs: [],
       },
       {
         kind: 'component',
-        use: 'core.fail',
+        use: 'core.fail@1',
         name: 'Fail',
         fields: [
           { k: 'message', label: 'Message', kind: 'text', req: true },
@@ -231,7 +231,7 @@ export const MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
       },
       {
         kind: 'component',
-        use: 'core.stop',
+        use: 'core.stop@1',
         name: 'Stop',
         fields: [
           { k: 'message', label: 'Message', kind: 'text', req: true },
@@ -239,38 +239,38 @@ export const MANIFESTS: ReadonlyMap<string, Manifest> = new Map(
         ],
         outputs: [],
       },
-      { kind: 'component', use: 'core.return', name: 'Return', fields: [], outputs: [] },
+      { kind: 'component', use: 'core.return@1', name: 'Return', fields: [], outputs: [] },
       {
         kind: 'component',
-        use: 'core.for_each',
+        use: 'core.for_each@1',
         name: 'For each',
         fields: [{ k: 'list', label: 'List', kind: 'ref', req: true }],
         outputs: [],
       },
       {
         kind: 'component',
-        use: 'core.repeat',
+        use: 'core.repeat@1',
         name: 'Repeat',
         fields: [{ k: 'until', label: 'Until', kind: 'text' }],
         outputs: [],
       },
       {
         kind: 'component',
-        use: 'component.email.fetch',
+        use: 'component.email.fetch@1',
         name: 'Fetch mail',
         fields: [{ k: 'query', label: 'Query', kind: 'text' }],
         outputs: [],
       },
       {
         kind: 'component',
-        use: 'component.email.send',
+        use: 'component.email.send@1',
         name: 'Send email',
         fields: [{ k: 'to', label: 'To', kind: 'text' }],
         outputs: [],
       },
       {
         kind: 'component',
-        use: 'component.agent.act',
+        use: 'component.agent.act@1',
         name: 'Act',
         fields: [{ k: 'prompt', label: 'Prompt', kind: 'text' }],
         outputs: [],

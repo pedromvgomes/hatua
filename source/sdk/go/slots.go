@@ -17,7 +17,7 @@ import (
 // The TypeScript half is packages/model/src/slots.ts and scope.ts.
 
 // MappingVerb is the component whose outputs come from its own configuration.
-const MappingVerb = "core.map"
+const MappingVerb = "core.map@1"
 
 // FieldKindTypes says what each mappable field kind's value must produce. The
 // kinds absent from it hold literal values, not Templates.

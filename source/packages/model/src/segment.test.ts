@@ -140,8 +140,8 @@ describe('segmentOf', () => {
  * ITS outputs and ends a Block the author did not mean to end.
  */
 describe('segmentReturns', () => {
-  const send = (id: string): Step => ({ id, use: 'component.email.send' }) as Step
-  const ret = (id: string): Step => ({ id, use: 'core.return' }) as Step
+  const send = (id: string): Step => ({ id, use: 'component.email.send@1' }) as Step
+  const ret = (id: string): Step => ({ id, use: 'core.return@1' }) as Step
 
   it('is false for a selection of ordinary Steps', () => {
     expect(segmentReturns([send('a'), send('b')])).toBe(false)
@@ -160,7 +160,7 @@ describe('segmentReturns', () => {
   it('is true for a Return nested inside a selected container', () => {
     const fork = {
       id: 'f',
-      use: 'core.fork',
+      use: 'core.fork@1',
       branches: [
         { label: 'A', steps: [ret('r')] },
         { label: 'B', steps: [send('b')] },
@@ -170,8 +170,13 @@ describe('segmentReturns', () => {
   })
 
   it('is true for a Return inside a loop body and inside a handler', () => {
-    const loop = { id: 'l', use: 'core.for_each', steps: [ret('r')] } as unknown as Step
-    const guarded = { id: 't', use: 'core.try', steps: [], handler: [ret('r')] } as unknown as Step
+    const loop = { id: 'l', use: 'core.for_each@1', steps: [ret('r')] } as unknown as Step
+    const guarded = {
+      id: 't',
+      use: 'core.try@1',
+      steps: [],
+      handler: [ret('r')],
+    } as unknown as Step
     expect(segmentReturns([loop])).toBe(true)
     expect(segmentReturns([guarded])).toBe(true)
   })

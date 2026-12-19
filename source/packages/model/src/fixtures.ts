@@ -13,10 +13,10 @@ export const DOC: WorkflowDefinition = {
     { id: 'notifier', ref: null },
   ],
   triggers: [
-    { id: 'nightly', use: 'core.schedule', name: 'Weekday mornings', with: {} },
+    { id: 'nightly', use: 'core.schedule@1', name: 'Weekday mornings', with: {} },
     {
       id: 'on_mail',
-      use: 'component.email.received',
+      use: 'component.email.received@1',
       name: 'When mail arrives',
       with: { connection: 'mailbox' },
     },
@@ -25,13 +25,13 @@ export const DOC: WorkflowDefinition = {
   steps: [
     {
       id: 's2',
-      use: 'component.email.fetch',
+      use: 'component.email.fetch@1',
       name: 'Fetch emails',
       with: { connection: 'mailbox' },
     },
     {
       id: 's3',
-      use: 'core.fork',
+      use: 'core.fork@1',
       name: 'Fork on new mail',
       concurrent: false,
       branches: [
@@ -41,13 +41,13 @@ export const DOC: WorkflowDefinition = {
           steps: [
             {
               id: 's4',
-              use: 'core.for_each',
+              use: 'core.for_each@1',
               name: 'For each message',
               with: { list: '{{steps.s2.messages}}' },
               steps: [
                 {
                   id: 's5',
-                  use: 'component.agent.act',
+                  use: 'component.agent.act@1',
                   name: 'Triage',
                   with: { connection: 'brain' },
                 },
@@ -55,7 +55,7 @@ export const DOC: WorkflowDefinition = {
             },
             {
               id: 's6',
-              use: 'component.email.send',
+              use: 'component.email.send@1',
               name: 'Send digest',
               with: { connection: 'mailbox' },
             },
@@ -64,7 +64,7 @@ export const DOC: WorkflowDefinition = {
         {
           label: 'No new mail',
           when: '{{steps.s2.count}} == 0',
-          steps: [{ id: 's7', use: 'core.end', name: 'End' }],
+          steps: [{ id: 's7', use: 'core.end@1', name: 'End' }],
         },
       ],
     },
@@ -74,14 +74,14 @@ export const DOC: WorkflowDefinition = {
 export const MANIFESTS: Manifest[] = [
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     fields: [{ k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email', req: true }],
     outputs: [{ k: 'message_id', label: 'Message ID', t: 'text' }],
   },
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch emails',
     fields: [{ k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email', req: true }],
     outputs: [{ k: 'count', label: 'Count', t: 'number' }],
@@ -90,21 +90,21 @@ export const MANIFESTS: Manifest[] = [
     // A trigger declares connections exactly as a component does — which is why
     // connection rules must check the triggers section too, not only steps.
     kind: 'trigger',
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     fields: [{ k: 'connection', label: 'Mailbox', kind: 'conn', conn_type: 'email', req: true }],
     outputs: [{ k: 'subject', label: 'Subject', t: 'text' }],
   },
   {
     kind: 'component',
-    use: 'core.end',
+    use: 'core.end@1',
     name: 'End',
     fields: [{ k: 'outcome', label: 'Outcome', kind: 'map' }],
     outputs: [],
   },
   {
     kind: 'component',
-    use: 'core.fail',
+    use: 'core.fail@1',
     name: 'Fail',
     fields: [
       { k: 'message', label: 'Message', kind: 'text', req: true },
@@ -114,7 +114,7 @@ export const MANIFESTS: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.stop',
+    use: 'core.stop@1',
     name: 'Stop',
     fields: [
       { k: 'message', label: 'Message', kind: 'text', req: true },
@@ -124,7 +124,7 @@ export const MANIFESTS: Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'component.agent.act',
+    use: 'component.agent.act@1',
     name: 'Run agent',
     fields: [{ k: 'connection', label: 'Model', kind: 'conn', conn_type: 'llm', req: true }],
     outputs: [{ k: 'result', label: 'Result', t: 'text' }],

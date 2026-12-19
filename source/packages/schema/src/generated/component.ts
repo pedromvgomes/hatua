@@ -9,9 +9,12 @@ export const manifest = z.strictObject({
    */
   kind: z.enum(['component', 'trigger']),
   /**
-   * The YAML verb a step or trigger writes. A Host's own verbs sit under `component.`, which is what leaves the Host's namespace below it entirely unconstrained: `component.email.send`, `component.block.render`. `core.` is Hatua's, and its manifests come from the SDKs rather than from a Host (ADR-0014). `block.` names a Block declared in a Workflow Definition. Neither is a name a Host's manifest declares.
+   * The YAML verb a step or trigger writes, with the version of the contract it names after `@`: `core.try@1`, `component.email.send@1`. The version is a positive integer of at most nine digits, with no leading zero. A Host's own verbs sit under `component.`, which is what leaves the Host's namespace below it entirely unconstrained: `component.email.send@1`, `component.block.render@2`. `core.` is Hatua's, and its manifests come from the SDKs rather than from a Host (ADR-0014). `block.` names a Block declared in a Workflow Definition. Neither is a name a Host's manifest declares.
    */
-  use: z.string().min(1),
+  use: z
+    .string()
+    .min(1)
+    .regex(/^(core|component)\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*@[1-9][0-9]{0,8}$/),
   /**
    * Sentence case, e.g. "Send email".
    */

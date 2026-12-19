@@ -157,7 +157,7 @@ func TestVariableOfShapesAMemberRead(t *testing.T) {
 			Of:    []Declaration{{K: "headline", Label: "Headline", T: "text"}},
 			Value: "",
 		}},
-		Steps: []Step{{ID: "s1", Use: "component.email.send"}},
+		Steps: []Step{{ID: "s1", Use: "component.email.send@1"}},
 	}
 	ctx := expressions.CheckContext{
 		Scope:     ScopeFor(doc, StepRef{Board: RootBoard, ID: "s1"}, nil, nil),

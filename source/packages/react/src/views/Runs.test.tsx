@@ -34,7 +34,7 @@ version: 6
 status: draft
 steps:
   - id: s9
-    use: component.email.send
+    use: component.email.send@1
     name: "A step added since"
 `
 
@@ -51,31 +51,31 @@ version: 4
 status: published
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: "Fetch the mail"
   - id: s7
-    use: component.retired.thing
+    use: component.retired.thing@1
     name: "Something retired"
   - id: s4
-    use: core.for_each
+    use: core.for_each@1
     name: "Each message"
     steps:
       - id: s5
-        use: component.email.send
+        use: component.email.send@1
         name: "Classify it"
 `
 
 const CATALOGUE: ManifestEntry[] = [
   {
     kind: 'component',
-    use: 'component.email.fetch',
+    use: 'component.email.fetch@1',
     name: 'Fetch mail',
     fields: [],
     outputs: [],
   },
   {
     kind: 'component',
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send mail',
     fields: [],
     outputs: [],

@@ -26,9 +26,30 @@ const SCHEMA = 'component-manifest.schema.yaml'
 const q = (value) => JSON.stringify(value)
 
 /**
+ * The compiled form of each `pattern` the manifest schema declares, keyed by its
+ * source, which is the pattern exactly as the schema writes it. Each is a
+ * literal rather than a `RegExp` built from the schema's text, so every
+ * expression this check runs is one a reader can audit for catastrophic
+ * backtracking. A pattern with no entry throws: a schema that grows one cannot
+ * pass unchecked.
+ */
+export const COMPILED_PATTERNS = new Map(
+  [/^(core|component)\.[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*@[1-9][0-9]{0,8}$/].map((expression) => [
+    expression.source,
+    expression,
+  ]),
+)
+
+const compiled = (pattern) => {
+  const expression = COMPILED_PATTERNS.get(pattern)
+  if (!expression) throw new Error(`${SCHEMA}: no compiled form for pattern ${q(pattern)}`)
+  return expression
+}
+
+/**
  * Checks `value` against the JSON Schema subset the manifest schema uses —
  * `$ref`, `oneOf`, `enum`, `type`, `required`, `properties`,
- * `additionalProperties: false`, `items`, `minLength`, `minItems`, `maxItems`.
+ * `additionalProperties: false`, `items`, `minLength`, `pattern`, `minItems`, `maxItems`.
  * A keyword outside that subset throws rather than passing silently, so the
  * schema cannot grow a rule this check quietly ignores.
  */
@@ -49,6 +70,7 @@ export function validate(value, schema, root, at = '') {
     'additionalProperties',
     'items',
     'minLength',
+    'pattern',
     'minItems',
     'maxItems',
   ])
@@ -111,6 +133,9 @@ export function validate(value, schema, root, at = '') {
     if (typeof value !== 'string') return [`${at || '/'}: expected a string`]
     if (schema.minLength !== undefined && value.length < schema.minLength) {
       errors.push(`${at || '/'}: shorter than ${schema.minLength}`)
+    }
+    if (schema.pattern !== undefined && !compiled(schema.pattern).test(value)) {
+      errors.push(`${at || '/'}: ${q(value)} does not match ${schema.pattern}`)
     }
   } else if (type === 'boolean') {
     if (typeof value !== 'boolean') return [`${at || '/'}: expected a boolean`]

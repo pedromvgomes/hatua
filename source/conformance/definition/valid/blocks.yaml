@@ -13,7 +13,7 @@ status: draft
 
 triggers:
   - id: nightly
-    use: core.schedule
+    use: core.schedule@1
     with:
       cron: "0 7 * * 1-5"
 
@@ -37,13 +37,13 @@ blocks:
       - { k: url, label: Archive URL, t: text }
     steps:
       - id: put
-        use: component.s3.upload
+        use: component.s3.upload@1
         name: Upload the JSON
         with:
           key: "archive/{{ params.at }}/{{ params.entry.headline }}.json"
           body: "{{ params.entry }}"
       - id: ret
-        use: core.return
+        use: core.return@1
         with:
           url: "{{ steps.put.location }}"
 
@@ -67,7 +67,7 @@ blocks:
       - { k: url, label: Archive URL, t: text }
     steps:
       - id: mail
-        use: component.email.send
+        use: component.email.send@1
         name: Send the digest
         with:
           to: "{{ params.to }}"
@@ -82,19 +82,19 @@ blocks:
           # board with no intersection to compute.
           at: "{{ run.started_at }}"
       - id: ret
-        use: core.return
+        use: core.return@1
         with:
           url: "{{ steps.kept.url }}"
 
 steps:
   - id: s2
-    use: component.email.fetch
+    use: component.email.fetch@1
     name: Fetch emails
     with:
       max: 50
 
   - id: s8
-    use: core.map
+    use: core.map@1
     name: Shape the digest
     with:
       entries:
@@ -119,7 +119,7 @@ steps:
       at: "{{ run.started_at }}"
 
   - id: s9
-    use: core.end
+    use: core.end@1
     name: End workflow
     with:
       status: "ok · {{ steps.send_1.url }}"

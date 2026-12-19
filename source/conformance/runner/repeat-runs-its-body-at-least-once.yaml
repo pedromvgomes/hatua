@@ -4,7 +4,7 @@ description: a repeat whose condition already holds runs its body once
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -21,16 +21,16 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
   steps:
     - id: loop
-      use: core.repeat
+      use: core.repeat@1
       until: "{{true}}"
       steps:
-        - { id: send, use: mail.send, with: { to: once } }
+        - { id: send, use: component.mail.send@1, with: { to: once } }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to once }
 
 expect:

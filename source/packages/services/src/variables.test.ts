@@ -38,7 +38,7 @@ vars:
 
 steps:
   - id: s1
-    use: component.email.fetch
+    use: component.email.fetch@1
 `
 
 const apply = (yaml: string, ...commands: ReturnType<typeof addVariable>[]) => {
@@ -171,13 +171,13 @@ blocks:
         value: "the block's own"
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
         with:
           to: "{{ var.digest_to }}"
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ var.digest_to }}"
 `
@@ -210,13 +210,13 @@ blocks:
         value: "block"
     steps:
       - id: b1
-        use: component.email.send
+        use: component.email.send@1
         with:
           to: "{{ var.shared }}"
 
 steps:
   - id: s1
-    use: component.email.send
+    use: component.email.send@1
     with:
       to: "{{ var.shared }}"
 `

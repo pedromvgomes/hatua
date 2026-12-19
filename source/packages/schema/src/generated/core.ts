@@ -11,7 +11,7 @@ import type { Manifest } from './component'
 export const coreManifests: readonly Manifest[] = [
   {
     kind: 'component',
-    use: 'core.fork',
+    use: 'core.fork@1',
     name: 'Branch',
     group: 'Built-in',
     blurb: 'Take one path or several, on a condition.',
@@ -20,7 +20,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.repeat',
+    use: 'core.repeat@1',
     name: 'Repeat',
     group: 'Built-in',
     blurb: 'Run the steps inside it, then again until a condition is met.',
@@ -29,7 +29,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.for_each',
+    use: 'core.for_each@1',
     name: 'For each',
     group: 'Built-in',
     blurb: 'Run the steps inside it once per item in a list.',
@@ -52,7 +52,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.try',
+    use: 'core.try@1',
     name: 'Attempt',
     group: 'Built-in',
     blurb: 'Run the steps inside it, and do something else if they fail.',
@@ -104,7 +104,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.end',
+    use: 'core.end@1',
     name: 'End',
     group: 'Built-in',
     blurb: 'Finish the workflow here, as a success.',
@@ -120,7 +120,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.fail',
+    use: 'core.fail@1',
     name: 'Fail',
     group: 'Built-in',
     blurb: 'Finish the workflow here as failed. An Attempt around it can catch the failure.',
@@ -143,7 +143,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.stop',
+    use: 'core.stop@1',
     name: 'Stop',
     group: 'Built-in',
     blurb: 'Finish the workflow here as failed, with nothing able to catch it.',
@@ -166,7 +166,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.map',
+    use: 'core.map@1',
     name: 'Map values',
     group: 'Built-in',
     blurb: 'Name and shape values for the steps that follow.',
@@ -182,7 +182,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.set_var',
+    use: 'core.set_var@1',
     name: 'Set variable',
     group: 'Built-in',
     blurb: 'Change the value of a variable.',
@@ -191,7 +191,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.return',
+    use: 'core.return@1',
     name: 'Return',
     group: 'Built-in',
     blurb: "Hand back this block's results and stop it.",
@@ -200,7 +200,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.wait',
+    use: 'core.wait@1',
     name: 'Wait',
     group: 'Built-in',
     blurb: 'Pause the workflow for a while, or until a set time.',
@@ -224,7 +224,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'component',
-    use: 'core.signal',
+    use: 'core.signal@1',
     name: 'Wait for a signal',
     group: 'Built-in',
     blurb: 'Pause the workflow until something outside sends it a signal.',
@@ -254,7 +254,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'trigger',
-    use: 'core.manual',
+    use: 'core.manual@1',
     name: 'Run manually',
     group: 'Built-in',
     blurb: 'Start the workflow by hand, with the values you fill in.',
@@ -271,7 +271,7 @@ export const coreManifests: readonly Manifest[] = [
   },
   {
     kind: 'trigger',
-    use: 'core.schedule',
+    use: 'core.schedule@1',
     name: 'On a schedule',
     group: 'Built-in',
     blurb: 'Start the workflow at set times.',

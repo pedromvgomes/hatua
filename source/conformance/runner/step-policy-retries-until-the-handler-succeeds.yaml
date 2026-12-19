@@ -7,14 +7,14 @@ description: a step's policy retries its handler until a call succeeds
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
       outputs:
         - { k: customer, label: Customer, t: text }
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -30,22 +30,22 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   steps:
     - id: lookup
-      use: crm.lookup
+      use: component.crm.lookup@1
       policy: { attempts: 3 }
       with: { name: Ada }
     - id: notify
-      use: mail.send
+      use: component.mail.send@1
       with: { to: "{{steps.lookup.customer}}" }
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - error: { message: crm is busy, type: unavailable }
     - error: { message: crm is busy, type: unavailable }
     - output: { customer: cust-Ada }
-  mail.send:
+  component.mail.send@1:
     - output: { sent: "yes" }
 
 expect:

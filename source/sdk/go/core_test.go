@@ -42,7 +42,7 @@ func TestCoreManifestsAreTriggersExactlyWhereTheVerbIsATrigger(t *testing.T) {
 func TestEditingTheReturnedCoreManifestsLeavesTheSharedSetAlone(t *testing.T) {
 	handed := CoreManifests()
 	for i := range handed {
-		handed[i].Use = "component.mutated"
+		handed[i].Use = "component.mutated@1"
 		for j := range handed[i].Fields {
 			handed[i].Fields[j].K = "mutated"
 			for k := range handed[i].Fields[j].EntryTypes {
@@ -58,7 +58,7 @@ func TestEditingTheReturnedCoreManifestsLeavesTheSharedSetAlone(t *testing.T) {
 	}
 
 	for _, manifest := range CoreManifests() {
-		if manifest.Use == "component.mutated" {
+		if manifest.Use == "component.mutated@1" {
 			t.Fatalf("a caller's edit reached the shared set")
 		}
 		for _, field := range manifest.Fields {
@@ -90,7 +90,7 @@ func TestCoreManifestsCopyTheSharedSetExactly(t *testing.T) {
 
 func TestCopyManifestDetachesOptionsAndMetadata(t *testing.T) {
 	original := Manifest{
-		Use: "component.pick",
+		Use: "component.pick@1",
 		Fields: []Field{
 			{Kind: "select", K: "colour", Options: []FieldOption{{Value: "red", Label: "Red"}}},
 			{Kind: "text", K: "note"},

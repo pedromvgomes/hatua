@@ -6,7 +6,7 @@ repeat_ceiling: 2
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -23,17 +23,17 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
   steps:
     - id: loop
-      use: core.repeat
+      use: core.repeat@1
       until: "{{false}}"
       steps:
-        - { id: send, use: mail.send, with: { to: again } }
-    - { id: after, use: mail.send, with: { to: never } }
+        - { id: send, use: component.mail.send@1, with: { to: again } }
+    - { id: after, use: component.mail.send@1, with: { to: never } }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to again }
     - output: { sent: to again }
 

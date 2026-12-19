@@ -74,9 +74,11 @@ func TestNodeDecodes(t *testing.T) {
 		{name: "int from int64", fields: map[string]any{"int": int64(-3)}, want: nodeInput{Int: -3}},
 		{name: "int8 from float at its limit", fields: map[string]any{"int8": float64(-128)}, want: nodeInput{Int8: -128}},
 		{name: "uint from int", fields: map[string]any{"uint": 9}, want: nodeInput{Uint: 9}},
+		{name: "uint from uint8", fields: map[string]any{"uint": uint8(9)}, want: nodeInput{Uint: 9}},
 		{name: "uint8 from float", fields: map[string]any{"uint8": float64(255)}, want: nodeInput{Uint8: 255}},
 		{name: "float from float64", fields: map[string]any{"float": 2.5}, want: nodeInput{Float: 2.5}},
 		{name: "float from int", fields: map[string]any{"float": 4}, want: nodeInput{Float: 4}},
+		{name: "float from uint", fields: map[string]any{"float": uint(4)}, want: nodeInput{Float: 4}},
 		{name: "float32 from float64", fields: map[string]any{"float32": 1.5}, want: nodeInput{Float32: 1.5}},
 		{name: "named string from string", fields: map[string]any{"mode": "fast"}, want: nodeInput{Mode: "fast"}},
 		{name: "slice from []any", fields: map[string]any{"strs": []any{"a", "b"}}, want: nodeInput{Strs: []string{"a", "b"}}},
@@ -157,6 +159,7 @@ func TestNodeDecodeErrorNamesTheField(t *testing.T) {
 		{name: "uint given a negative int", fields: map[string]any{"uint": -1}, wantField: "uint", wantErr: ErrFieldRange},
 		{name: "uint given a negative float", fields: map[string]any{"uint": -1.0}, wantField: "uint", wantErr: ErrFieldRange},
 		{name: "uint given a fraction", fields: map[string]any{"uint": 0.5}, wantField: "uint", wantErr: ErrFieldRange},
+		{name: "uint given a string", fields: map[string]any{"uint": "9"}, wantField: "uint", wantErr: ErrFieldType},
 		{name: "uint8 overflow", fields: map[string]any{"uint8": 256.0}, wantField: "uint8", wantErr: ErrFieldRange},
 		{name: "float32 overflow", fields: map[string]any{"float32": 1e300}, wantField: "float32", wantErr: ErrFieldRange},
 		{name: "float given a bool", fields: map[string]any{"float": true}, wantField: "float", wantErr: ErrFieldType},
@@ -643,7 +646,7 @@ func TestRegisterNode(t *testing.T) {
 		Body   string `hatua:"body"`
 	}
 	r := NewRegistry()
-	err := RegisterNode(r, "http.request", Node[request, response](func(_ context.Context, in request) (response, error) {
+	err := RegisterNode(r, "component.http.request@1", Node[request, response](func(_ context.Context, in request) (response, error) {
 		if in.Retries != nil {
 			return response{}, errors.New("retries should be absent")
 		}
@@ -652,7 +655,7 @@ func TestRegisterNode(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RegisterNode error = %v", err)
 	}
-	h, err := r.Lookup("http.request")
+	h, err := r.Lookup("component.http.request@1")
 	if err != nil {
 		t.Fatalf("Lookup error = %v", err)
 	}
@@ -710,7 +713,7 @@ func TestRegisterNodeErrors(t *testing.T) {
 		{
 			name:     "duplicate verb",
 			setup:    true,
-			verb:     "dup",
+			verb:     "component.dup@1",
 			register: func(r *Registry, verb string) error { return RegisterNode(r, verb, nop) },
 			wantErr:  ErrDuplicateVerb,
 		},

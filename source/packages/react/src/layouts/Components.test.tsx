@@ -25,14 +25,14 @@ const component = (over: Partial<Manifest> & Pick<Manifest, 'use' | 'name'>): Ma
 
 const CATALOGUE: Manifest[] = [
   component({
-    use: 'component.email.send',
+    use: 'component.email.send@1',
     name: 'Send email',
     group: 'Email',
     icon: '/icons/mail.svg',
     blurb: 'Send a message through a connected mailbox.',
   }),
   component({
-    use: 'component.email.received',
+    use: 'component.email.received@1',
     name: 'When mail arrives',
     kind: 'trigger',
     group: 'Email',
@@ -40,13 +40,13 @@ const CATALOGUE: Manifest[] = [
     blurb: 'Starts the workflow when a message arrives.',
   }),
   component({
-    use: 'component.agent.act',
+    use: 'component.agent.act@1',
     name: 'Run agent',
     group: 'Intelligence',
     icon: '/icons/zap.svg',
     blurb: "Ask a model to act on the workflow's data.",
   }),
-  component({ use: 'core.wait', name: 'Wait' }),
+  component({ use: 'core.stop@1', name: 'Wait' }),
 ]
 
 /** The Host, faked: a ManifestSource whose promise the test settles by hand. */
@@ -176,6 +176,37 @@ describe('Components', () => {
     expect(image?.y).toBeLessThan(0)
   })
 
+  it('offers a Component once, at its highest version', async () => {
+    const send = CATALOGUE[0] as Manifest
+    const onSelect = vi.fn()
+    mount(<Components onSelect={onSelect} />, {
+      loadManifests: async () => [
+        send,
+        { ...send, use: 'component.email.send@2', name: 'Send email v2' },
+      ],
+    })
+
+    expect(await screen.findByText('Send email v2')).toBeDefined()
+    expect(screen.getAllByRole('button', { name: /Send email/ })).toHaveLength(1)
+    fireEvent.click(screen.getByRole('button', { name: /Send email v2/ }))
+    expect(onSelect).toHaveBeenCalledWith(
+      expect.objectContaining({ use: 'component.email.send@2' }),
+    )
+  })
+
+  it('offers the core version the runner implements over a higher one nothing implements', async () => {
+    const send = CATALOGUE[0] as Manifest
+    mount(<Components onSelect={vi.fn()} />, {
+      loadManifests: async () => [
+        { ...send, use: 'core.repeat@1', name: 'Repeat' },
+        { ...send, use: 'core.repeat@2', name: 'Repeat v2' },
+      ],
+    })
+
+    expect(await screen.findByText('Repeat')).toBeDefined()
+    expect(screen.queryByText('Repeat v2')).toBeNull()
+  })
+
   it('reads a catalogue of Triggers alone as no components, not as a fault', async () => {
     // The Host declared plenty; none of it belongs on this tab. Same answer as
     // an empty catalogue, because it is the same question.
@@ -207,7 +238,7 @@ describe('Components', () => {
     // Artwork must never block declaring a component, and a guessed-at glyph is
     // worse than an honest blank — it carries no more than the name beside it.
     const { container } = mount(<Components />, {
-      loadManifests: async () => [component({ use: 'core.wait', name: 'Wait' })],
+      loadManifests: async () => [component({ use: 'core.stop@1', name: 'Wait' })],
     })
 
     await screen.findByText('Wait')
@@ -250,6 +281,28 @@ describe('Components', () => {
     expect(screen.getByText('Run agent')).toBeDefined()
   })
 
+  it('matches the verb without its version, and never the version', async () => {
+    mount(<Components />, {
+      loadManifests: async () => [
+        {
+          kind: 'component',
+          use: 'component.agent.act@1',
+          fields: [],
+          outputs: [],
+        } as unknown as Manifest,
+      ],
+    })
+    await screen.findByText('component.agent.act')
+    expect(screen.queryByText(/@1/)).toBeNull()
+    const search = screen.getByRole('searchbox')
+
+    fireEvent.change(search, { target: { value: 'agent.act' } })
+    expect(screen.getByText('component.agent.act')).toBeDefined()
+
+    fireEvent.change(search, { target: { value: '@' } })
+    expect(screen.queryByText('component.agent.act')).toBeNull()
+  })
+
   it('distinguishes "nothing matches" from "nothing declared"', async () => {
     mount(<Components />, { loadManifests: async () => CATALOGUE })
     await screen.findByText('Send email')
@@ -266,7 +319,8 @@ describe('Components', () => {
     // render files into no section, which would otherwise read as
     // `Nothing matches “”.`
     mount(<Components />, {
-      loadManifests: async () => [{ kind: 'gadget', use: 'x', name: 'X' }] as unknown as Manifest[],
+      loadManifests: async () =>
+        [{ kind: 'gadget', use: 'component.x@1', name: 'X' }] as unknown as Manifest[],
     })
 
     expect(await screen.findByText(/nothing in it is a Component/i)).toBeDefined()
@@ -326,10 +380,11 @@ describe('Components', () => {
     // Dropping it would leave whoever wrote that manifest counting rows that
     // are not there.
     mount(<Components />, {
-      loadManifests: async () => [{ kind: 'component', use: 'core.wait' }] as unknown as Manifest[],
+      loadManifests: async () =>
+        [{ kind: 'component', use: 'core.stop@1' }] as unknown as Manifest[],
     })
 
-    expect(await screen.findByText('core.wait')).toBeDefined()
+    expect(await screen.findByText('core.stop')).toBeDefined()
   })
 
   it('keeps one live region mounted, so a change to it is a change worth announcing', async () => {
@@ -361,7 +416,20 @@ describe('Components', () => {
     mount(<Components onSelect={onSelect} />, { loadManifests: async () => CATALOGUE })
 
     fireEvent.click(await screen.findByRole('button', { name: /Send email/ }))
-    expect(onSelect).toHaveBeenCalledWith({ use: 'component.email.send', name: 'Send email' })
+    expect(onSelect).toHaveBeenCalledWith({ use: 'component.email.send@1', name: 'Send email' })
+  })
+
+  it('leaves an entry whose verb has no version a row to read, with no button or drag source', async () => {
+    const onSelect = vi.fn()
+    mount(<Components onSelect={onSelect} />, {
+      loadManifests: async () => [
+        { kind: 'component', name: 'Unversioned send', use: 'component.email.send' } as Manifest,
+      ],
+    })
+
+    await screen.findByText('Unversioned send')
+    expect(screen.queryByRole('button', { name: /Unversioned send/ })).toBeNull()
+    expect(document.querySelector('[draggable]')).toBeNull()
   })
 
   it('leaves an entry with no verb a row to read rather than a button that does nothing', async () => {
@@ -379,13 +447,13 @@ describe('Components', () => {
   it('carries the Host’s name into the drag, never the placeholder standing in for one', async () => {
     const onSelect = vi.fn()
     mount(<Components onSelect={onSelect} />, {
-      loadManifests: async () => [{ kind: 'component', use: 'component.x' } as Manifest],
+      loadManifests: async () => [{ kind: 'component', use: 'component.x@1' } as Manifest],
     })
 
     // "Unnamed component" is a sentence about a broken manifest. Written into
     // the document as a Step's name it becomes something the user has to undo.
     fireEvent.click(await screen.findByRole('button', { name: /component\.x/ }))
-    expect(onSelect).toHaveBeenCalledWith({ use: 'component.x' })
+    expect(onSelect).toHaveBeenCalledWith({ use: 'component.x@1' })
   })
 
   it('renders cards as cards, not as dead buttons, when nothing can be selected', async () => {
@@ -462,7 +530,7 @@ steps:
     use: block.archive_entry
     name: "File the thread away"
   - id: s2
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: "A lot"
         when: "{{ true }}"
@@ -479,7 +547,7 @@ blocks:
       - { k: url, label: "Where it went", t: text }
     steps:
       - id: done
-        use: core.return
+        use: core.return@1
         with:
           url: "https://archive.example.com/x"
   - id: spare
@@ -563,8 +631,8 @@ describe('the Blocks a document declares', () => {
    */
   const whole = [
     ...CATALOGUE,
-    component({ use: 'core.return', name: 'Return' }),
-    component({ use: 'core.fork', name: 'Branch' }),
+    component({ use: 'core.return@1', name: 'Return' }),
+    component({ use: 'core.fork@1', name: 'Branch' }),
   ]
 
   const withWholeCatalogue = (yaml: string) =>

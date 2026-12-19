@@ -27,7 +27,7 @@ const doc = (over: Partial<WorkflowDefinition> = {}): WorkflowDefinition => ({
 
 const setVar = (key: unknown, value: unknown): Step => ({
   id: 'bump',
-  use: 'core.set_var',
+  use: 'core.set_var@1',
   with: { key, value } as Record<string, unknown>,
 })
 
@@ -44,7 +44,7 @@ describe('a repeat’s condition', () => {
     const scope = scopeFor(
       doc({
         vars: [{ key: 'seen', t: 'number', value: 0 }],
-        steps: [{ id: 'again', use: 'core.repeat', until: '{{ var.seen }}', steps: [] }],
+        steps: [{ id: 'again', use: 'core.repeat@1', until: '{{ var.seen }}', steps: [] }],
       }),
       { board: null, id: 'again' },
     )
@@ -168,7 +168,7 @@ describe('a variable’s type', () => {
             value: '',
           },
         ],
-        steps: [{ id: 's1', use: 'component.email.send' }],
+        steps: [{ id: 's1', use: 'component.email.send@1' }],
       }),
       { board: null, id: 's1' },
     )
@@ -193,7 +193,7 @@ describe('a variable’s type', () => {
 const listing = (): Manifest[] => [
   {
     kind: 'component',
-    use: 'component.inbox.fetch',
+    use: 'component.inbox.fetch@1',
     name: 'Fetch inbox',
     fields: [],
     outputs: [
@@ -209,14 +209,14 @@ const listing = (): Manifest[] => [
   },
   {
     kind: 'component',
-    use: 'core.for_each',
+    use: 'core.for_each@1',
     name: 'For each',
     fields: [{ k: 'list', label: 'List', kind: 'ref', req: true }],
     outputs: [{ k: 'item', label: 'Item', t: 'item' }],
   },
   {
     kind: 'component',
-    use: 'core.try',
+    use: 'core.try@1',
     name: 'Try',
     fields: [],
     outputs: [
@@ -228,7 +228,7 @@ const listing = (): Manifest[] => [
       },
     ],
   },
-  { kind: 'component', use: 'component.email.send', name: 'Send', fields: [], outputs: [] },
+  { kind: 'component', use: 'component.email.send@1', name: 'Send', fields: [], outputs: [] },
 ]
 
 const pathsIn = (scope: readonly { path: string }[]) => scope.map((entry) => entry.path)
@@ -236,14 +236,14 @@ const pathsIn = (scope: readonly { path: string }[]) => scope.map((entry) => ent
 describe('what a core.try binds, and for whom', () => {
   const TRIED = doc({
     steps: [
-      { id: 'before', use: 'component.email.send' },
+      { id: 'before', use: 'component.email.send@1' },
       {
         id: 'guard',
-        use: 'core.try',
-        steps: [{ id: 'body', use: 'component.email.send' }],
-        handler: [{ id: 'rescue', use: 'component.email.send' }],
+        use: 'core.try@1',
+        steps: [{ id: 'body', use: 'component.email.send@1' }],
+        handler: [{ id: 'rescue', use: 'component.email.send@1' }],
       },
-      { id: 'after', use: 'component.email.send' },
+      { id: 'after', use: 'component.email.send@1' },
     ],
   })
 
@@ -295,12 +295,12 @@ describe('what a core.for_each binds', () => {
   const looping = (list: string): WorkflowDefinition =>
     doc({
       steps: [
-        { id: 'fetch', use: 'component.inbox.fetch' },
+        { id: 'fetch', use: 'component.inbox.fetch@1' },
         {
           id: 'each',
-          use: 'core.for_each',
+          use: 'core.for_each@1',
           with: { list: `{{ ${list} }}` },
-          steps: [{ id: 's1', use: 'component.email.send' }],
+          steps: [{ id: 's1', use: 'component.email.send@1' }],
         },
       ],
     })
@@ -335,14 +335,14 @@ describe('what a core.for_each binds', () => {
   it('is out of scope for a Step after the loop, while the loop’s siblings stay readable', () => {
     const after = doc({
       steps: [
-        { id: 'fetch', use: 'component.inbox.fetch' },
+        { id: 'fetch', use: 'component.inbox.fetch@1' },
         {
           id: 'each',
-          use: 'core.for_each',
+          use: 'core.for_each@1',
           with: { list: '{{ steps.fetch.messages }}' },
-          steps: [{ id: 's1', use: 'component.email.send' }],
+          steps: [{ id: 's1', use: 'component.email.send@1' }],
         },
-        { id: 'later', use: 'component.email.send' },
+        { id: 'later', use: 'component.email.send@1' },
       ],
     })
     const scope = scopeFor(after, { board: null, id: 'later' }, listing())
@@ -364,17 +364,17 @@ describe('what a core.for_each binds', () => {
   it('is resolved per loop, so two nested loops do not shadow each other', () => {
     const nested = doc({
       steps: [
-        { id: 'fetch', use: 'component.inbox.threads' },
+        { id: 'fetch', use: 'component.inbox.threads@1' },
         {
           id: 'outer',
-          use: 'core.for_each',
+          use: 'core.for_each@1',
           with: { list: '{{ steps.fetch.threads }}' },
           steps: [
             {
               id: 'inner',
-              use: 'core.for_each',
+              use: 'core.for_each@1',
               with: { list: '{{ steps.outer.item.entries }}' },
-              steps: [{ id: 's1', use: 'component.email.send' }],
+              steps: [{ id: 's1', use: 'component.email.send@1' }],
             },
           ],
         },
@@ -384,7 +384,7 @@ describe('what a core.for_each binds', () => {
       ...listing(),
       {
         kind: 'component',
-        use: 'component.inbox.threads',
+        use: 'component.inbox.threads@1',
         name: 'Threads',
         fields: [],
         outputs: [
@@ -440,7 +440,7 @@ describe('what a core.for_each binds', () => {
     const scalars: Manifest[] = [
       {
         kind: 'component',
-        use: 'component.inbox.fetch',
+        use: 'component.inbox.fetch@1',
         name: 'Fetch inbox',
         fields: [],
         outputs: [{ k: 'messages', label: 'Tags', t: 'list' }],
@@ -456,7 +456,7 @@ describe('what a core.for_each binds', () => {
     const scalars: Manifest[] = [
       {
         kind: 'component',
-        use: 'component.inbox.fetch',
+        use: 'component.inbox.fetch@1',
         name: 'Fetch inbox',
         fields: [],
         outputs: [{ k: 'messages', label: 'Tags', t: 'list' }],
@@ -501,13 +501,15 @@ describe('what a core.for_each binds', () => {
      * scope at IT.
      */
     const deep = (n: number): WorkflowDefinition => {
-      const innermost: WorkflowDefinition['steps'] = [{ id: 'tail', use: 'component.email.send' }]
+      const innermost: WorkflowDefinition['steps'] = [{ id: 'tail', use: 'component.email.send@1' }]
       let body = innermost
       for (let i = n - 1; i >= 0; i--) {
         const list = i === 0 ? 'steps.fetch.messages' : `steps.L${i - 1}.item`
-        body = [{ id: `L${i}`, use: 'core.for_each', with: { list: `{{ ${list} }}` }, steps: body }]
+        body = [
+          { id: `L${i}`, use: 'core.for_each@1', with: { list: `{{ ${list} }}` }, steps: body },
+        ]
       }
-      return doc({ steps: [{ id: 'fetch', use: 'component.inbox.fetch' }, ...body] })
+      return doc({ steps: [{ id: 'fetch', use: 'component.inbox.fetch@1' }, ...body] })
     }
 
     const started = performance.now()

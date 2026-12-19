@@ -16,7 +16,8 @@ import { parse } from 'yaml'
  * perfectly.
  *
  * So this reads the version through the same `WorkflowStore` the designer reads,
- * walks the Steps it actually holds, and mints a record per Step. Edit the
+ * walks the Steps it actually holds, and mints a record per Step: the root Steps,
+ * the Steps of a Fork's first branch, and a loop's Steps once per pass. Edit the
  * workflow, publish, run it again here, and the marks follow.
  *
  * ## What each run is for
@@ -80,11 +81,16 @@ const jitter = (seed: string, low: number, high: number): number => {
 }
 
 /** The verbs whose manifests declare metadata in this playground's catalogue. */
-const AGENT = 'component.agent.act'
+const AGENT = 'component.agent.act@1'
 
-const isWaiting = (step: Step) => step.use === 'core.wait' || step.use === 'core.signal'
+const MAILBOX_ERROR = { message: 'The mailbox refused the message.', code: 'UPSTREAM_REJECTED' }
 
-const isLoop = (step: Step) => step.use === 'core.for_each' || step.use === 'core.repeat'
+/** A failed run with no Step to blame stopped before the first one began. */
+const NO_STEPS_ERROR = { message: 'The run stopped before any step started.', code: 'NO_STEPS' }
+
+const isWaiting = (step: Step) => step.use === 'core.wait@1' || step.use === 'core.signal@1'
+
+const isLoop = (step: Step) => step.use === 'core.for_each@1' || step.use === 'core.repeat@1'
 
 /**
  * The Templates in `with:` with their References already replaced, which is the
@@ -101,27 +107,28 @@ const resolvedInput = (step: Step): Record<string, unknown> =>
   )
 
 /**
- * One child's record within a pass. A child after the one that ends the run never
- * happens: pending while the pass is live, skipped once it has finished. A body
- * stops at its first unhandled failure, so a failed pass fails on one child: the
- * last reachable, with every child before it succeeded.
+ * Pushes one child's records within a pass. A child after the one that ends the
+ * run never happens: pending while the pass is live, skipped once it has
+ * finished. A body stops at its first unhandled failure, so a failed pass fails
+ * on one child: the last reachable, with every child before it succeeded.
  */
-function childRecord(
+function childInto(
+  out: WorkflowExecution['steps'],
   child: Step,
   position: number,
   reachable: number,
   passShape: Shape,
   passFailed: boolean,
-): WorkflowExecution['steps'][number] {
+  depth: number,
+): void {
   if (position >= reachable) {
-    return passShape === 'running' || passShape === 'waiting'
-      ? ({ id: child.id, status: 'pending' } as WorkflowExecution['steps'][number])
-      : recordFor(child, passShape, null, false, true)
+    if (passShape === 'running' || passShape === 'waiting') pendingInto(out, child)
+    else recordsInto(out, child, passShape, null, false, depth)
+    return
   }
-  if (!passFailed) return recordFor(child, passShape, null, true, true)
-  return position === reachable - 1
-    ? recordFor(child, 'failed', child.id, true, true)
-    : recordFor(child, 'succeeded', null, true, true)
+  if (!passFailed) recordsInto(out, child, passShape, null, true, depth)
+  else if (position === reachable - 1) recordsInto(out, child, 'failed', child.id, true, depth)
+  else recordsInto(out, child, 'succeeded', null, true, depth)
 }
 
 /**
@@ -138,12 +145,12 @@ function childRecord(
  * `core.for_each` that succeeded with a body that always fails ran over an empty
  * list, because a pass would have failed the run; it has no passes.
  */
-function iterationsFor(step: Step, status: string, nested: boolean) {
+function iterationsFor(step: Step, status: string, depth: number) {
   const children = step.steps ?? []
   const bodyEnds = alwaysEnds(children, RUN_TERMINATORS)
   const emptyList =
-    status === 'succeeded' && step.use === 'core.for_each' && alwaysEnds(children, FAILS_RUN)
-  const passes = emptyList ? 0 : bodyEnds ? 1 : nested ? 1 : 3
+    status === 'succeeded' && step.use === 'core.for_each@1' && alwaysEnds(children, FAILS_RUN)
+  const passes = emptyList ? 0 : bodyEnds || depth > 0 ? 1 : 3
   const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
   const reachable = end < 0 ? children.length : end + 1
   return Array.from({ length: passes }, (_, index) => {
@@ -152,13 +159,15 @@ function iterationsFor(step: Step, status: string, nested: boolean) {
     // Only the last pass is the active one: a pass before it has finished, so its
     // children are `succeeded` whatever the run is doing now.
     const passShape = (lastPass ? status : 'succeeded') as Shape
+    const passRecords: WorkflowExecution['steps'] = []
+    for (const [position, child] of children.entries()) {
+      childInto(passRecords, child, position, reachable, passShape, passFailed, depth + 1)
+    }
     return {
       index,
       status: passFailed ? 'failed' : passShape,
       duration_ms: jitter(`${step.id}${index}`, 60, 900),
-      steps: children.map((child, position) =>
-        childRecord(child, position, reachable, passShape, passFailed),
-      ),
+      steps: passRecords,
     }
   })
 }
@@ -176,7 +185,7 @@ function recordFor(
   shape: Shape,
   failingId: string | null,
   reached: boolean,
-  nested = false,
+  depth = 0,
 ): WorkflowExecution['steps'][number] {
   const failed = reached && step.id === failingId
   const status = !reached
@@ -202,10 +211,7 @@ function recordFor(
   }
 
   if (failed) {
-    record.error = {
-      message: 'The mailbox refused the message.',
-      code: 'UPSTREAM_REJECTED',
-    }
+    record.error = MAILBOX_ERROR
   }
 
   // Only where the catalogue declares metadata keys, because the pane renders
@@ -219,10 +225,41 @@ function recordFor(
   }
 
   if (isLoop(step) && status !== 'skipped') {
-    record.iterations = iterationsFor(step, status, nested)
+    record.iterations = iterationsFor(step, status, depth)
   }
 
   return record as WorkflowExecution['steps'][number]
+}
+
+/** The Steps a reached Fork takes: its first branch, reported in the Fork's own frame. */
+const takenSteps = (step: Step): Step[] =>
+  step.use === 'core.fork@1' ? (step.branches?.[0]?.steps ?? []) : []
+
+/**
+ * Pushes a Step's record, then the records of the Steps its Fork takes, all into
+ * the enclosing frame; a loop's body records live inside its `iterations`, never
+ * in `out`. A failing Fork hands its failure to its last taken Step, so the Fork
+ * and that Step fail together and the Steps before it succeed.
+ */
+function recordsInto(
+  out: WorkflowExecution['steps'],
+  step: Step,
+  shape: Shape,
+  failingId: string | null,
+  reached: boolean,
+  depth = 0,
+): void {
+  out.push(recordFor(step, shape, failingId, reached, depth))
+  const taken = takenSteps(step)
+  const forkFailed = reached && step.id === failingId
+  const innerFailingId = forkFailed ? (taken[taken.length - 1]?.id ?? null) : failingId
+  for (const inner of taken) recordsInto(out, inner, shape, innerFailingId, reached, depth)
+}
+
+/** Pushes a Step the run has not got to, and the taken Steps behind it. */
+function pendingInto(out: WorkflowExecution['steps'], step: Step): void {
+  out.push({ id: step.id, status: 'pending' } as WorkflowExecution['steps'][number])
+  for (const inner of takenSteps(step)) pendingInto(out, inner)
 }
 
 /** The Steps on the root Board, flat — the level an execution reports at. */
@@ -243,7 +280,7 @@ const waitingIndex = (definition: WorkflowDefinition): number =>
   reachableSteps(definition).findIndex(isWaiting)
 
 /** The verbs that end a run as failed rather than succeeded. */
-const FAILS_RUN = new Set(['core.fail', 'core.stop'])
+const FAILS_RUN = new Set(['core.fail@1', 'core.stop@1'])
 
 /**
  * Whether the run's reachable end is an uncaught `core.fail` or `core.stop`. The
@@ -293,35 +330,36 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
   /*
    * A run still going has reached part-way and no further, which is what makes
    * `pending` a status worth having: the Steps after the one in flight have not
-   * been skipped, they have not happened yet. A parked run reaches exactly its
-   * waiting Step: every Step before it succeeded and every Step after it is
-   * pending.
+   * been skipped, they have not happened yet. Every Step before the frontier has
+   * finished and the one at it is in flight: a parked run's frontier is its
+   * waiting Step, and a running run's is part-way, clamped so a one-Step
+   * workflow is still running.
    */
   const inFlight = plan.shape === 'running' || plan.shape === 'waiting'
-  const reachedUpTo =
+  const frontier =
     plan.shape === 'waiting'
       ? waitingIndex(definition)
-      : inFlight
-        ? Math.max(1, Math.floor(reachable.length / 2))
-        : reachable.length
+      : Math.min(Math.max(1, Math.floor(reachable.length / 2)), reachable.length - 1)
+  const failingIndex = steps.findIndex((one) => one.id === failingId)
 
-  const records = steps.map((step, index) => {
+  const records: WorkflowExecution['steps'] = []
+  for (const [index, step] of steps.entries()) {
     // A Step after the one that ends the run never happens: pending while the
     // run is live, skipped once it has finished.
     if (index >= reachable.length) {
-      return inFlight
-        ? ({ id: step.id, status: 'pending' } as WorkflowExecution['steps'][number])
-        : recordFor(step, plan.shape, null, false)
+      if (inFlight) pendingInto(records, step)
+      else recordsInto(records, step, plan.shape, null, false)
+      continue
     }
-    if (inFlight && index > reachedUpTo) {
-      return { id: step.id, status: 'pending' } as WorkflowExecution['steps'][number]
+    if (inFlight) {
+      if (index > frontier) pendingInto(records, step)
+      else if (index < frontier) recordsInto(records, step, 'succeeded', null, true)
+      else recordsInto(records, step, plan.shape, null, true)
+      continue
     }
-    if (plan.shape === 'waiting' && index < reachedUpTo) {
-      return recordFor(step, 'succeeded', null, true)
-    }
-    const reached = failingId === null || index <= steps.findIndex((one) => one.id === failingId)
-    return recordFor(step, plan.shape, failingId, reached)
-  })
+    const reached = failingId === null || index <= failingIndex
+    recordsInto(records, step, plan.shape, failingId, reached)
+  }
 
   const started = startedAt(plan)
 
@@ -335,6 +373,9 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
     },
     started_at: started,
     ...(plan.durationMs === undefined ? {} : { duration_ms: plan.durationMs }),
+    ...(plan.shape === 'failed'
+      ? { error: failingId === null ? NO_STEPS_ERROR : MAILBOX_ERROR }
+      : {}),
     steps: records,
     log: [
       { at: started, message: 'Run started' },
@@ -346,7 +387,7 @@ function build(plan: Plan, version: number, definition: WorkflowDefinition): Wor
           channel: record.status === 'failed' ? 'error' : 'runner',
           message:
             record.status === 'failed'
-              ? 'The mailbox refused the message.'
+              ? MAILBOX_ERROR.message
               : `Step ${record.id} ${record.status}`,
         })),
       ...(inFlight ? [] : [{ at: started, message: `Run ${plan.shape}` }]),

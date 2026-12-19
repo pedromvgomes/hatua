@@ -45,7 +45,7 @@ func TestUnsafeIDErrorNamesTheIDItsKindAndItsBlock(t *testing.T) {
 	}{
 		"a root step":     {&UnsafeIDError{Kind: "step", ID: "do.ne"}, `runner: step "do.ne": id holds a path separator (none of ".#/" may appear in an id)`},
 		"a step in block": {&UnsafeIDError{Kind: "step", ID: "no.te", Board: "greet"}, `runner: step "no.te" on block "greet": id holds a path separator (none of ".#/" may appear in an id)`},
-		"a block":         {&UnsafeIDError{Kind: "block", ID: "gr/eet"}, `runner: block "gr/eet": id holds a path separator (none of ".#/" may appear in an id)`},
+		"a trigger":       {&UnsafeIDError{Kind: "trigger", ID: "other#1"}, `runner: trigger "other#1": id holds a path separator (none of ".#/" may appear in an id)`},
 	} {
 		if got := c.err.Error(); got != c.want {
 			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)
@@ -89,7 +89,7 @@ func TestInChainFindsAMatchAtAnyDepthOfAWrappedOrJoinedChain(t *testing.T) {
 		"absent from a wrap":             {fmt.Errorf("outer: %w", errors.New("other")), false},
 		"absent from a join":             {errors.Join(errors.New("a"), errors.New("b")), false},
 		"absent from a join in a wrap":   {fmt.Errorf("outer: %w", errors.Join(errors.New("a"), errors.New("b"))), false},
-		"a chain ending without a match": {&StepError{StepID: "call", Use: "crm.run"}, false},
+		"a chain ending without a match": {&StepError{StepID: "call", Use: "component.crm.run@1"}, false},
 	} {
 		if got := inChain(c.err, isTarget); got != c.want {
 			t.Errorf("%s: inChain = %t, want %t", name, got, c.want)
@@ -114,8 +114,8 @@ func TestIsCatchableReadsTheGoTypeAndNeverTheNamedType(t *testing.T) {
 		want bool
 	}{
 		"a core.fail":             {fail, true},
-		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, true},
-		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, true},
+		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, true},
+		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, true},
 		"a repeat ceiling":        {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
 	} {
 		if got := isCatchable(c.err); got != c.want {
@@ -137,8 +137,8 @@ func TestOwnsStopIsTrueOnlyForTheRunsOwnStopAtAnyDepth(t *testing.T) {
 		"its own core.stop wrapped":             {fmt.Errorf("outer: %w", stop), true},
 		"its own core.stop inside a Step error": {&StepError{StepID: "call", Use: "block.halting", Err: stop}, true},
 		"its own core.stop joined":              {errors.Join(errors.New("commit"), stop), true},
-		"another run's core.stop":               {&StepError{StepID: "nested", Use: "crm.run", Err: foreign}, false},
-		"a Host error typed stop":               {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, false},
+		"another run's core.stop":               {&StepError{StepID: "nested", Use: "component.crm.run@1", Err: foreign}, false},
+		"a Host error typed stop":               {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, false},
 	} {
 		if got := p.ownsStop(c.err); got != c.want {
 			t.Errorf("%s: ownsStop(%v) = %t, want %t", name, c.err, got, c.want)
@@ -151,8 +151,8 @@ func TestAnotherRunsFailOrStopIsAnOrdinaryFailure(t *testing.T) {
 	other := &runOwner{runID: "run_1"}
 	payload := map[string]any{"secret": "inner"}
 	for name, err := range map[string]error{
-		"a core.fail": &StepError{StepID: "nested", Use: "crm.run", Err: &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload, owner: other}}},
-		"a core.stop": &StepError{StepID: "nested", Use: "crm.run", Err: &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", payload: payload, owner: other}},
+		"a core.fail": &StepError{StepID: "nested", Use: "component.crm.run@1", Err: &StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused", payload: payload, owner: other}}},
+		"a core.stop": &StepError{StepID: "nested", Use: "component.crm.run@1", Err: &stopError{stepID: "halt", board: hatua.RootBoard, message: "halted", payload: payload, owner: other}},
 	} {
 		if code := recordedCode(err, false, own); code != ErrorTypeError {
 			t.Errorf("%s: recordedCode = %q, want %q", name, code, ErrorTypeError)
@@ -181,8 +181,8 @@ func TestRecordedCodeNamesAFailAndAStopAndAHostsOwnTypeAlike(t *testing.T) {
 		"a core.fail":             {&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}, ErrorTypeFail},
 		"a core.stop":             {stop, ErrorCodeStop},
 		"a core.stop wrapped":     {fmt.Errorf("outer: %w", stop), ErrorCodeStop},
-		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorCodeStop}}, ErrorCodeStop},
-		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "crm.lookup", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
+		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, ErrorCodeStop},
+		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
 		"a cancelled core.stop":   {&cancelError{err: stop}, ErrorCodeCancelled},
 	} {
 		if got := recordedCode(c.err, false, nil); got != c.want {

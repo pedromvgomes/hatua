@@ -49,13 +49,13 @@ func handlerPath(ctx context.Context) Path {
 // counted and stoppable.
 func (h *resumeHarness) handlers() map[string]Handler {
 	return map[string]Handler{
-		"crm.lookup": h.wrap(func(_ context.Context, f map[string]any) (map[string]any, error) {
+		"component.crm.lookup@1": h.wrap(func(_ context.Context, f map[string]any) (map[string]any, error) {
 			if f["name"] == "fail" {
 				return nil, errors.New("crm refused")
 			}
 			return map[string]any{"customer": "cust-" + f["name"].(string)}, nil
 		}),
-		"mail.send": h.wrap(func(_ context.Context, f map[string]any) (map[string]any, error) {
+		"component.mail.send@1": h.wrap(func(_ context.Context, f map[string]any) (map[string]any, error) {
 			return map[string]any{"sent": "to " + f["to"].(string)}, nil
 		}),
 	}
@@ -107,7 +107,7 @@ version: 2
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: count, t: number, value: 0 }
   - { key: trail, t: text, value: "" }
@@ -124,91 +124,91 @@ blocks:
       - { key: seen, t: text, value: none }
     steps:
       - id: note
-        use: core.set_var
+        use: core.set_var@1
         with: { key: seen, value: "{{params.who}}!" }
       - id: send
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{var.seen}}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "{{steps.send.sent}}" }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Flagged
         when: "{{var.flag}}"
         steps:
           - id: unflag
-            use: core.set_var
+            use: core.set_var@1
             with: { key: flag, value: false }
           - id: vip
-            use: mail.send
+            use: component.mail.send@1
             with: { to: "{{steps.lookup.customer}}" }
           - id: mark
-            use: core.set_var
+            use: core.set_var@1
             with: { key: trail, value: "{{var.trail}}|{{steps.vip.sent}}" }
       - label: Unflagged
         when: "{{!var.flag}}"
         steps:
           - id: other
-            use: mail.send
+            use: component.mail.send@1
             with: { to: other }
           - id: mark_other
-            use: core.set_var
+            use: core.set_var@1
             with: { key: trail, value: "{{var.trail}}|{{steps.other.sent}}" }
   - id: loop
-    use: core.repeat
+    use: core.repeat@1
     until: "{{var.count >= 3}}"
     steps:
       - id: again
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
       - id: ping
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "ping {{var.count}}" }
       - id: log
-        use: core.set_var
+        use: core.set_var@1
         with: { key: trail, value: "{{var.trail}}|{{steps.ping.sent}}" }
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{var.items}}" }
     steps:
       - id: swap
-        use: core.set_var
+        use: core.set_var@1
         with: { key: items, value: [x, y, z] }
       - id: item
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}}" }
       - id: tally
-        use: core.set_var
+        use: core.set_var@1
         with: { key: trail, value: "{{var.trail}}|{{steps.item.sent}}" }
   - id: guard
-    use: core.try
+    use: core.try@1
     with: { attempts: 2 }
     steps:
       - id: inside
-        use: mail.send
+        use: component.mail.send@1
         with: { to: inside }
       - id: risky
-        use: crm.lookup
+        use: component.crm.lookup@1
         with: { name: fail }
     handler:
       - id: warn
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.guard.error.message}}" }
       - id: noted
-        use: core.set_var
+        use: core.set_var@1
         with: { key: trail, value: "{{var.trail}}|{{steps.warn.sent}}" }
   - id: hello
     use: block.greet
     with: { who: "{{steps.lookup.customer}}" }
   - id: final
-    use: core.set_var
+    use: core.set_var@1
     with: { key: trail, value: "{{var.trail}}|{{steps.hello.line}}" }
 `
 
@@ -415,19 +415,19 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: count, t: number, value: 0 }
 steps:
   - id: spin
-    use: core.repeat
+    use: core.repeat@1
     until: "{{var.count >= 100}}"
     steps:
       - id: again
-        use: core.set_var
+        use: core.set_var@1
         with: { key: count, value: "{{var.count + 1}}" }
       - id: ping
-        use: mail.send
+        use: component.mail.send@1
         with: { to: spin }
 `
 
@@ -571,7 +571,7 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		h := newResumeHarness("notify")
 		engine, store := interrupt(t, h, def)
 		broken := def
-		broken.Steps = append([]hatua.Step{{ID: "lookup", Use: "crm.lookup"}}, def.Steps...)
+		broken.Steps = append([]hatua.Step{{ID: "lookup", Use: "component.crm.lookup@1"}}, def.Steps...)
 		var invalid *InvalidDefinitionError
 		if _, err := engine.Resume(context.Background(), broken, "run_1"); !errors.As(err, &invalid) {
 			t.Fatalf("Resume = %v, want an *InvalidDefinitionError", err)
@@ -586,7 +586,7 @@ func TestResumeOfARunThatFailedRunsTheFailedStepAgain(t *testing.T) {
 	fail := true
 	var attempts []int
 	handlers := standardHandlers(&recorder{})
-	handlers["mail.send"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
 		attempts = append(attempts, Attempt(ctx))
 		if fail {
 			return nil, fmt.Errorf("smtp is down")
@@ -674,7 +674,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 blocks:
   - id: greet
     name: Greet
@@ -684,11 +684,11 @@ blocks:
       - { k: line, label: Line, t: text }
     steps:
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { line: "hi {{params.who}}" }
 steps:
   - id: shape
-    use: core.map
+    use: core.map@1
     with:
       entries:
         - { key: who, value: "{{triggers.start.name}}", type: text }
@@ -696,7 +696,7 @@ steps:
     use: block.greet
     with: { who: "{{steps.shape.who}}" }
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{steps.shape.who}}: {{steps.hello.line}}" }
 `
 
@@ -747,28 +747,28 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: flag, t: boolean, value: true }
 steps:
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: Flagged
         when: "{{var.flag}}"
         steps:
           - id: flagged
-            use: mail.send
+            use: component.mail.send@1
             with: { to: flagged }
       - label: Unflagged
         when: "{{!var.flag}}"
         steps:
           - id: other
-            use: mail.send
+            use: component.mail.send@1
             with: { to: other }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: after }
 `
 
@@ -814,7 +814,7 @@ func TestResumeOfAForkWhoseStoredBranchIsNoneOfItsBranchesRunsNone(t *testing.T)
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 			}
-			if got := rec.verbs(); !slices.Equal(got, []string{"mail.send"}) {
+			if got := rec.verbs(); !slices.Equal(got, []string{"component.mail.send@1"}) {
 				t.Errorf("handlers called = %v, want only after's", got)
 			}
 			for id, want := range map[string]hatua.StepStatus{"split": hatua.StepSucceeded, "flagged": hatua.StepSkipped, "other": hatua.StepSkipped, "after": hatua.StepSucceeded} {
@@ -837,41 +837,41 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: last, t: text, value: start }
   - { key: seen, t: text, value: "" }
   - { key: first, t: text, value: "" }
 steps:
   - id: split
-    use: core.fork
+    use: core.fork@1
     concurrent: false
     branches:
       - label: One
         when: "{{true}}"
         steps:
           - id: one
-            use: mail.send
+            use: component.mail.send@1
             with: { to: one }
           - id: first_wrote
-            use: core.set_var
+            use: core.set_var@1
             with: { key: last, value: "{{steps.one.sent}}" }
           - id: first_mark
-            use: core.set_var
+            use: core.set_var@1
             with: { key: first, value: done }
       - label: Two
         steps:
           - id: saw
-            use: core.set_var
+            use: core.set_var@1
             with: { key: seen, value: "{{var.last}}" }
           - id: two
-            use: mail.send
+            use: component.mail.send@1
             with: { to: two }
           - id: second_wrote
-            use: core.set_var
+            use: core.set_var@1
             with: { key: last, value: "{{steps.two.sent}}" }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{var.first}}|{{var.seen}}|{{var.last}}" }
 `
 
@@ -1037,15 +1037,15 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with:
       name: "{{triggers.start.name}}"
       tenant: "{{run.tenant}}"
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{dt.now()}}" }
 `
 
@@ -1079,7 +1079,7 @@ func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 	calls := 0
 	var cause error
 	handlers := standardHandlers(&recorder{})
-	handlers["mail.send"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+	handlers["component.mail.send@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		calls++
 		if calls == 1 {
 			cancel()
@@ -1119,7 +1119,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: items, t: list, value: [a, b] }
   - { key: done, t: boolean, value: true }
@@ -1130,31 +1130,31 @@ blocks:
       - { key: items, t: list, value: [c] }
     steps:
       - id: each
-        use: core.for_each
+        use: core.for_each@1
         with: { list: "{{var.items}}" }
         steps:
           - id: send
-            use: mail.send
+            use: component.mail.send@1
             with: { to: "{{steps.each.item}}" }
 steps:
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{var.items}}" }
     steps:
       - id: item
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}}" }
   - id: again
-    use: core.repeat
+    use: core.repeat@1
     until: "{{var.done}}"
     steps:
       - id: ping
-        use: mail.send
+        use: component.mail.send@1
         with: { to: ping }
   - id: call
     use: block.walk
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: after }
 `
 
@@ -1312,29 +1312,29 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: trail, t: text, value: "" }
   - { key: items, t: list, value: [a, b] }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: each
-    use: core.for_each
+    use: core.for_each@1
     with: { list: "{{var.items}}" }
     steps:
       - id: item
-        use: mail.send
+        use: component.mail.send@1
         with: { to: "{{steps.each.item}}" }
       - id: tally
-        use: core.set_var
+        use: core.set_var@1
         with: { key: trail, value: "{{var.trail}}|{{steps.item.sent}}" }
   - id: notify
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{steps.lookup.customer}}" }
   - id: done
-    use: core.end
+    use: core.end@1
     with:
       outcome:
         - { key: customer, value: "{{steps.lookup.customer}}", type: text }
@@ -1398,7 +1398,7 @@ func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
 	engine := newEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
-    use: core.end
+    use: core.end@1
     with:
       outcome:
         - { key: from, value: "{{var.root}}", type: text }`))
@@ -1423,7 +1423,7 @@ func TestTheTerminatorsAndReturnAlwaysRunOnAReWalk(t *testing.T) {
 			t.Errorf("%s is replayed from the Run State, want it run again", verb)
 		}
 	}
-	for _, verb := range []string{hatua.MappingVerb, hatua.SetVarVerb, "mail.send", "block.greet"} {
+	for _, verb := range []string{hatua.MappingVerb, hatua.SetVarVerb, "component.mail.send@1", "block.greet"} {
 		if alwaysRuns[verb] {
 			t.Errorf("%s is run again, want it replayed from the Run State", verb)
 		}
@@ -1481,7 +1481,7 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
 	engine := newEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: refuse
-    use: core.fail
+    use: core.fail@1
     with:
       message: "refused in {{var.root}}"
       outcome:
@@ -1514,7 +1514,7 @@ func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
 	}}
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
-	handlers["crm.lookup"] = h.handle
+	handlers["component.crm.lookup@1"] = h.handle
 	store, _ := newTestStore()
 	engine, _ := storeEngine(t, handlers, store)
 	def := policyDefinition(t, "{ attempts: 3 }")
@@ -1551,7 +1551,7 @@ version: 1
 status: published
 triggers:
   - id: start
-    use: core.manual
+    use: core.manual@1
 vars:
   - { key: x, t: text, value: base }
   - { key: y, t: text, value: base }
@@ -1561,32 +1561,32 @@ blocks:
     vars:
       - { key: z, t: text, value: base }
     steps:
-      - { id: grow, use: core.set_var, with: { key: z, value: "{{var.z}}+" } }
-      - { id: ping, use: mail.send, with: { to: "{{var.z}}" } }
+      - { id: grow, use: core.set_var@1, with: { key: z, value: "{{var.z}}+" } }
+      - { id: ping, use: component.mail.send@1, with: { to: "{{var.z}}" } }
 steps:
   - id: lookup
-    use: crm.lookup
+    use: component.crm.lookup@1
     with: { name: "{{triggers.start.name}}" }
   - id: split
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: First
         steps:` + branch + `
       - label: Second
         steps:
-          - { id: mark_y, use: core.set_var, with: { key: y, value: "{{var.y}}+" } }
-          - { id: two, use: mail.send, with: { to: "{{var.y}}" } }
-          - { id: note_y, use: core.set_var, with: { key: y, value: "{{var.y}}|{{steps.two.sent}}" } }
+          - { id: mark_y, use: core.set_var@1, with: { key: y, value: "{{var.y}}+" } }
+          - { id: two, use: component.mail.send@1, with: { to: "{{var.y}}" } }
+          - { id: note_y, use: core.set_var@1, with: { key: y, value: "{{var.y}}|{{steps.two.sent}}" } }
   - id: after
-    use: mail.send
+    use: component.mail.send@1
     with: { to: "{{var.x}}/{{var.y}}" }
 `
 }
 
 const firstBranch = `
-          - { id: mark_x, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }
-          - { id: one, use: mail.send, with: { to: "{{steps.lookup.customer}}" } }
-          - { id: note_x, use: core.set_var, with: { key: x, value: "{{var.x}}|{{steps.one.sent}}" } }`
+          - { id: mark_x, use: core.set_var@1, with: { key: x, value: "{{var.x}}+" } }
+          - { id: one, use: component.mail.send@1, with: { to: "{{steps.lookup.customer}}" } }
+          - { id: note_x, use: core.set_var@1, with: { key: x, value: "{{var.x}}|{{steps.one.sent}}" } }`
 
 func TestResumeOfAConcurrentForkEndsWithTheVariablesOfAnUninterruptedRun(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
@@ -1654,10 +1654,10 @@ func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testin
 func TestResumeCarriesOnAConcurrentBranchLoopThatWritesNoVariable(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch+`
           - id: each
-            use: core.for_each
+            use: core.for_each@1
             with: { list: [a, b] }
             steps:
-              - { id: ping, use: mail.send, with: { to: "{{steps.each.item}}" } }`))
+              - { id: ping, use: component.mail.send@1, with: { to: "{{steps.each.item}}" } }`))
 	want, wantCalls := reference(t, def)
 	h := newResumeHarness("split.each#1.ping")
 	engine, store := interrupt(t, h, def, WithMaxConcurrentBranches(1))
@@ -1674,8 +1674,8 @@ func TestResumeCarriesOnAConcurrentBranchLoopThatWritesNoVariable(t *testing.T) 
 }
 
 func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T) {
-	grow := `{ id: grow, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }`
-	ping := `{ id: ping, use: mail.send, with: { to: ping } }`
+	grow := `{ id: grow, use: core.set_var@1, with: { key: x, value: "{{var.x}}+" } }`
+	ping := `{ id: ping, use: component.mail.send@1, with: { to: ping } }`
 	cases := []struct {
 		name   string
 		branch string
@@ -1684,28 +1684,28 @@ func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T
 	}{
 		{"a repeat", `
           - id: loop
-            use: core.repeat
+            use: core.repeat@1
             until: "{{true}}"
             steps: [` + grow + `, ` + ping + `]`, "split.loop#0.ping", "split.loop"},
 		{"a for_each", `
           - id: each
-            use: core.for_each
+            use: core.for_each@1
             with: { list: [a, b] }
             steps: [` + grow + `, ` + ping + `]`, "split.each#1.ping", "split.each"},
 		{"a try", `
           - id: guard
-            use: core.try
+            use: core.try@1
             steps: [` + grow + `, ` + ping + `]
-            handler: [{ id: warn, use: mail.send, with: { to: warn } }]`, "split.guard.ping", "split.guard"},
+            handler: [{ id: warn, use: component.mail.send@1, with: { to: warn } }]`, "split.guard.ping", "split.guard"},
 		{"a nested fork", `
           - id: inner
-            use: core.fork
+            use: core.fork@1
             concurrent: false
             branches:
               - label: Inner
                 steps: [` + grow + `, ` + ping + `]
               - label: Other
-                steps: [{ id: other, use: mail.send, with: { to: other } }]`, "split.inner.ping", "split.inner"},
+                steps: [{ id: other, use: component.mail.send@1, with: { to: other } }]`, "split.inner.ping", "split.inner"},
 		{"a Block call", `
           - { id: call, use: block.bump }`, "split.call.bump/ping", "split.call"},
 	}
@@ -1831,22 +1831,22 @@ func TestResumeRunsNothingForABranchIndexTheForkDoesNotHave(t *testing.T) {
 func guardedFork(id string) string {
 	return `
   - id: ` + id + `
-    use: core.fork
+    use: core.fork@1
     branches:
       - label: Guarded
         steps:
           - id: guard_` + id + `
-            use: core.try
+            use: core.try@1
             steps:
               - id: loop_` + id + `
-                use: core.repeat
+                use: core.repeat@1
                 until: "{{true}}"
                 steps:
-                  - { id: grow_` + id + `, use: core.set_var, with: { key: x, value: "{{var.x}}+" } }
-                  - { id: ping_` + id + `, use: mail.send, with: { to: ping } }
-            handler: [{ id: warn_` + id + `, use: mail.send, with: { to: warn } }]
+                  - { id: grow_` + id + `, use: core.set_var@1, with: { key: x, value: "{{var.x}}+" } }
+                  - { id: ping_` + id + `, use: component.mail.send@1, with: { to: ping } }
+            handler: [{ id: warn_` + id + `, use: component.mail.send@1, with: { to: warn } }]
       - label: Plain
-        steps: [{ id: plain_` + id + `, use: mail.send, with: { to: plain } }]`
+        steps: [{ id: plain_` + id + `, use: component.mail.send@1, with: { to: plain } }]`
 }
 
 // guardedForksRunState is a Run State of the twoVarDefinition of a guardedFork
@@ -1901,4 +1901,15 @@ func TestResumeRefusesTheOutermostUnrederivableStepOfTheFirstFork(t *testing.T) 
 	if len(h.calls) != 0 {
 		t.Errorf("handler calls = %v, want none", h.calls)
 	}
+}
+
+func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
+	rec := &recorder{}
+	store, _ := newSpyStore()
+	engine, def := unsupportedTriggerEngine(t, rec, WithStore(store))
+	storeRunState(t, store, RunState{
+		RunID: "run_1", WorkflowID: "wf_v2", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+	})
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	wantUnknownTriggerVersion(t, result, err, rec)
 }

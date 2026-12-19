@@ -6,7 +6,7 @@ description: a failing pass fails the for_each and stops its later passes
 manifests:
   components:
     - kind: component
-      use: mail.send
+      use: component.mail.send@1
       name: Send mail
       fields:
         - { k: to, label: To, kind: text, req: true }
@@ -23,27 +23,27 @@ workflow:
   status: published
   triggers:
     - id: start
-      use: core.manual
+      use: core.manual@1
       with:
         inputs:
           - { k: people, label: People, t: list }
   steps:
     - id: each
-      use: core.for_each
+      use: core.for_each@1
       with: { list: "{{triggers.start.people}}" }
       steps:
         - id: send
-          use: mail.send
+          use: component.mail.send@1
           with: { to: "{{steps.each.item}}" }
         - id: log
-          use: mail.send
+          use: component.mail.send@1
           with: { to: "logged {{steps.each.item}}" }
     - id: after
-      use: mail.send
+      use: component.mail.send@1
       with: { to: after }
 
 host:
-  mail.send:
+  component.mail.send@1:
     - output: { sent: to ada }
     - output: { sent: logged ada }
     - error: { message: mailbox full, type: unavailable }

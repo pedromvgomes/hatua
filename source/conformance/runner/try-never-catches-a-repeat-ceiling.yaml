@@ -5,7 +5,7 @@ repeat_ceiling: 2
 manifests:
   components:
     - kind: component
-      use: crm.lookup
+      use: component.crm.lookup@1
       name: Look up customer
       fields:
         - { k: name, label: Name, kind: text, req: true }
@@ -21,28 +21,28 @@ workflow:
   version: 1
   status: published
   triggers:
-    - { id: start, use: core.manual }
+    - { id: start, use: core.manual@1 }
   vars:
     - { key: caught, t: text, value: none }
   steps:
     - id: guard
-      use: core.try
+      use: core.try@1
       with: { attempts: 3 }
       steps:
         - id: loop
-          use: core.repeat
+          use: core.repeat@1
           until: "{{false}}"
           steps:
-            - { id: lookup, use: crm.lookup, with: { name: Ada } }
+            - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
       handler:
         - id: catch
-          use: core.set_var
+          use: core.set_var@1
           with:
             key: caught
             value: "{{steps.guard.error.type}}|{{steps.guard.error.step}}|{{steps.guard.error.message}}"
 
 host:
-  crm.lookup:
+  component.crm.lookup@1:
     - output: { customer: cust-Ada }
     - output: { customer: cust-Ada }
 

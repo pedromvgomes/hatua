@@ -14,13 +14,13 @@ connections:
 
 steps:
   - id: s1
-    use: component.agent.act
+    use: component.agent.act@1
     name: "Sort by urgency"
     # The Model connection is deliberately left empty: the Flow tab marks a
     # Step that is not filled in, and a workflow where nothing is wrong shows
     # nothing to look at.
   - id: s2
-    use: core.fork
+    use: core.fork@1
     name: "How much came in?"
 `
 

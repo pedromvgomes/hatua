@@ -1,3 +1,4 @@
+import { displayVerb } from '@hatua/model'
 import {
   type ComponentDrag,
   Components,
@@ -190,7 +191,9 @@ function HostPage() {
           {/* onSelect is props out, and that is all it is: adding the Step needs
               the editing store, which this PR does not have. What the Host does
               with the manifest is the Host's business — here, print it. */}
-          {lastSelected ? `Last selected: ${lastSelected.use}` : 'Nothing selected yet.'}
+          {lastSelected
+            ? `Last selected: ${displayVerb(lastSelected.use)}`
+            : 'Nothing selected yet.'}
         </p>
         <fieldset style={{ display: 'flex', gap: 10, border: 0, margin: 0, padding: 0 }}>
           <legend style={{ float: 'left', padding: 0, marginInlineEnd: 10 }}>Connections:</legend>

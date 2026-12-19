@@ -10,6 +10,7 @@ export type Blocks = 'edit' | 'publish'
 export type DefinitionCode =
   | 'FIELD_REQUIRED'
   | 'COMPONENT_UNKNOWN'
+  | 'COMPONENT_MALFORMED'
   | 'FORK_HAS_NO_BRANCHES'
   | 'FORK_NEEDS_TWO_BRANCHES'
   | 'LOOP_HAS_NO_BODY'
@@ -58,7 +59,12 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
   COMPONENT_UNKNOWN: {
     code: 'COMPONENT_UNKNOWN',
     blocks: 'edit',
-    message: 'Nothing declares "{use}". It may no longer be available.',
+    message: 'This version of {name} is not available.',
+  },
+  COMPONENT_MALFORMED: {
+    code: 'COMPONENT_MALFORMED',
+    blocks: 'edit',
+    message: '"{use}" is not a valid component reference.',
   },
   FORK_HAS_NO_BRANCHES: {
     code: 'FORK_HAS_NO_BRANCHES',

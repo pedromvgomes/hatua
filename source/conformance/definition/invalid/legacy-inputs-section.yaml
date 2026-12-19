@@ -10,4 +10,4 @@ inputs:
     type: text
 steps:
   - id: s1
-    use: core.end
+    use: core.end@1

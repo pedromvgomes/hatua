@@ -153,7 +153,7 @@ describe('the cost of scoping a whole Board', () => {
       status: 'draft',
       steps: Array.from({ length: n }, (_, i) => ({
         id: `s${i}`,
-        use: 'component.email.send',
+        use: 'component.email.send@1',
         with: { to: '{{ steps.s0.id }}' },
       })),
     }) as unknown as WorkflowDefinition

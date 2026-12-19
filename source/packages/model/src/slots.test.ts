@@ -22,7 +22,7 @@ import { FIELD_KIND_TYPES, MANUAL_INPUTS_FIELD, MANUAL_VERB, slotsFor, whenSlot 
 
 const EMAIL_SEND: Manifest = {
   kind: 'component',
-  use: 'component.email.send',
+  use: 'component.email.send@1',
   name: 'Send email',
   fields: [
     { k: 'connection', label: 'Mailbox', kind: 'conn' },
@@ -36,7 +36,7 @@ const EMAIL_SEND: Manifest = {
 
 const MAPPER: Manifest = {
   kind: 'component',
-  use: 'core.map',
+  use: 'core.map@1',
   name: 'Map values',
   fields: [{ k: 'entries', label: 'Entries', kind: 'map' }],
   outputs: [],
@@ -46,7 +46,7 @@ describe('slotsFor', () => {
   it('turns each mappable field into a Slot carrying the type the field declares', () => {
     const step: Step = {
       id: 's6',
-      use: 'component.email.send',
+      use: 'component.email.send@1',
       with: {
         connection: 'mailbox',
         to: '{{ var.digest_to }}',
@@ -63,14 +63,14 @@ describe('slotsFor', () => {
   })
 
   it('leaves non-mappable fields alone — a connection is not a Template', () => {
-    const step: Step = { id: 's6', use: 'component.email.send', with: { connection: 'mailbox' } }
+    const step: Step = { id: 's6', use: 'component.email.send@1', with: { connection: 'mailbox' } }
     expect(slotsFor(step, EMAIL_SEND)).toEqual([])
   })
 
   it('gives a map field one Slot per entry, each with its own declared type', () => {
     const step: Step = {
       id: 's8',
-      use: 'core.map',
+      use: 'core.map@1',
       with: {
         entries: [
           { key: 'subject', value: '{{ steps.s2.subject }}', type: 'text' },
@@ -88,7 +88,7 @@ describe('slotsFor', () => {
   it('ignores a malformed entry rather than inventing a type for it', () => {
     const step: Step = {
       id: 's8',
-      use: 'core.map',
+      use: 'core.map@1',
       with: { entries: [{ key: 'subject' }, 'nonsense'] },
     }
     expect(slotsFor(step, MAPPER)).toEqual([])
@@ -134,7 +134,7 @@ describe('scopeFor with manifests', () => {
     const manifests: Manifest[] = [
       {
         kind: 'component',
-        use: 'component.email.fetch',
+        use: 'component.email.fetch@1',
         name: 'Fetch',
         fields: [],
         outputs: [
@@ -162,7 +162,7 @@ describe('scopeFor with manifests', () => {
       steps: [
         {
           id: 's1',
-          use: 'core.map',
+          use: 'core.map@1',
           with: {
             entries: [
               { key: 'subject', value: '{{ steps.s2.subject }}', type: 'text' },
@@ -170,7 +170,7 @@ describe('scopeFor with manifests', () => {
             ],
           },
         },
-        { id: 's2', use: 'component.email.send' },
+        { id: 's2', use: 'component.email.send@1' },
       ],
     }
 
@@ -189,10 +189,10 @@ describe('scopeFor with manifests', () => {
       steps: [
         {
           id: 's1',
-          use: 'core.map',
+          use: 'core.map@1',
           with: { entries: [{ key: 'count', value: '0', type: 'number' }] },
         },
-        { id: 's2', use: 'component.email.send' },
+        { id: 's2', use: 'component.email.send@1' },
       ],
     }
     const scope = scopeFor(doc, { board: null, id: 's2' }, [MAPPER])
@@ -309,14 +309,14 @@ describe('a core.manual trigger', () => {
   it('leaves every other trigger publishing what its manifest declares', () => {
     const webhook: Manifest = {
       kind: 'trigger',
-      use: 'component.webhook',
+      use: 'component.webhook@1',
       name: 'Webhook',
       fields: [],
       outputs: [{ k: 'body', label: 'Body', t: 'text' }],
     }
     const trigger: Trigger = {
       id: 'posted',
-      use: 'component.webhook',
+      use: 'component.webhook@1',
       with: { inputs: [{ k: 'name', label: 'Name', t: 'text' }] },
     }
     expect(triggerOutputType(trigger, webhook).members).toEqual({ body: { type: 'text' } })
