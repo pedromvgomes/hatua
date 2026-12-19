@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	hatua "hatua.dev/go"
+
 	"go.vipengele.org/commons/logging"
 	"go.vipengele.org/commons/logging/logtest"
 )
@@ -1142,4 +1144,29 @@ func TestAnObserverWritingThroughAFailureChangesNothingForTheOthers(t *testing.T
 	}
 	rec.RequireRecord(t, slog.LevelInfo, "step finished", map[string]any{"code": ErrorTypeError})
 	rec.RequireRecord(t, slog.LevelError, "run failed", map[string]any{"code": ErrorTypeError})
+}
+
+func TestAHandlerPanicEndsTheRecordedStepAndRunFailed(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		panic("the handler broke")
+	}
+	seen := &emissions{}
+	engine := recordEngine(t, handlers, WithRecorder(seen.emit), WithObserver(&eventLog{}))
+
+	if got := recovered(func() { _, _ = engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
+		t.Fatalf("Run panicked with %v, want the Handler's panic", got)
+	}
+	final := seen.got[len(seen.got)-1]
+	if final.Status != hatua.RunFailed || final.Error == nil || final.Error.Message != "the run panicked" {
+		t.Fatalf("final record = %s, error %+v, want a failed run naming the panic without its value", final.Status, final.Error)
+	}
+	for _, line := range seen.outlines() {
+		if strings.Contains(line, "broke") {
+			t.Fatalf("record outline %q carries the panic value", line)
+		}
+	}
+	if got := seen.outlines()[len(seen.got)-1]; strings.Contains(got, "running") {
+		t.Fatalf("final outline %q leaves a Step running", got)
+	}
 }

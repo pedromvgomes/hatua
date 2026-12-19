@@ -724,6 +724,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	if persist.session != nil {
 		release = sync.OnceFunc(keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
 	}
+	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	// end is what RunFinished is told; ended reports the run reached its end
 	// rather than a panic unwinding it.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
@@ -733,6 +734,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	defer func() {
 		release()
 		if !ended {
+			rec.end(StatusFailed, nil, errPanicked)
 			end.Failure = panicFailure()
 		}
 		if e.observed() {
@@ -751,7 +753,6 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		release = releaseSession(ctx, persist.session, e.sessionTTL, release)
 	}
 
-	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)
 	// failure is what the record names the run's failure by: the error of the

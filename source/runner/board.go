@@ -166,7 +166,12 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	stepKey.Set(ctx, step.ID)
 	ctx, finish := b.startStep(ctx, step, path)
 	returned := false
-	defer func() { finish(err, !returned) }()
+	defer func() {
+		if !returned {
+			b.record.finish(b.walk, step, errPanicked)
+		}
+		finish(err, !returned)
+	}()
 	b.record.start(b.walk, step)
 	b.persist.start(path)
 	next, err = b.execute(ctx, scope, step, path)
@@ -228,11 +233,15 @@ func observedFailure(err error, p *persister) *Failure {
 	return failure
 }
 
+// errPanicked is the failure the record holds for a run or a Step a panic
+// unwound. It carries no panic value: that text can carry the data records
+// withhold.
+var errPanicked = errors.New("the run panicked")
+
 // panicFailure is the Failure an Observer is told for a run, a Step or an
-// attempt a panic unwound. The panic's value is not told: its text can carry
-// the data events withhold.
+// attempt a panic unwound. The panic's value is not told, as in errPanicked.
 func panicFailure() *Failure {
-	return &Failure{Code: ErrorTypeError, Message: "the run panicked", ErrorType: ErrorTypeError}
+	return &Failure{Code: ErrorTypeError, Message: errPanicked.Error(), ErrorType: ErrorTypeError}
 }
 
 // outcomeField is the `map` field of `core.end`, `core.fail` and `core.stop`
