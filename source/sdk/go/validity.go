@@ -413,15 +413,9 @@ type resumeField struct {
 
 // Any string under a `number` field is a Template, and its Slot check owns it.
 func validDuration(value any) bool {
-	switch held := value.(type) {
+	switch held := expressions.Normalize(value).(type) {
 	case string:
 		return true
-	case int:
-		return held > 0
-	case int64:
-		return held > 0
-	case uint64:
-		return held > 0
 	case float64:
 		return held > 0 && !math.IsInf(held, 1)
 	default:

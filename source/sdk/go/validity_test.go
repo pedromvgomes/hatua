@@ -1,6 +1,7 @@
 package hatua
 
 import (
+	"math"
 	"testing"
 
 	"hatua.dev/go/expressions"
@@ -491,5 +492,38 @@ func TestAWaitInAConcurrentBranchIsReportedOnTheStepOrTheCall(t *testing.T) {
 	}
 	if len(ids) != 2 || ids[0] != "signal" || ids[1] != "chained" {
 		t.Fatalf("expected signal and chained, got %v", ids)
+	}
+}
+
+// A duration is any Go number above zero, whatever its width, and the same
+// judgement serves core.wait's `for` and core.signal's `timeout`.
+func TestADurationOfAnyNumericWidthIsJudgedByItsValue(t *testing.T) {
+	cases := []struct {
+		value any
+		valid bool
+	}{
+		{float32(1000), true},
+		{uint(1000), true},
+		{uint8(5), true},
+		{int32(5), true},
+		{"{{ vars.delay }}", true},
+		{int8(-1), false},
+		{float32(0), false},
+		{uint(0), false},
+		{math.Inf(1), false},
+		{math.NaN(), false},
+		{true, false},
+	}
+	for _, key := range []struct{ verb, field string }{{WaitVerb, "for"}, {SignalVerb, "timeout"}} {
+		for _, field := range resumeFields[key.verb] {
+			if field.key != key.field {
+				continue
+			}
+			for _, c := range cases {
+				if got := field.valid(c.value); got != c.valid {
+					t.Errorf("%s %s %T(%v): valid = %v, want %v", key.verb, key.field, c.value, c.value, got, c.valid)
+				}
+			}
+		}
 	}
 }
