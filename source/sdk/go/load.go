@@ -57,35 +57,46 @@ func LoadDefinition(data []byte) (*Definition, error) {
 	return &doc, nil
 }
 
-// maxDefinitionNodes is the most nodes a Workflow Definition may expand to with
-// every alias followed, sized well above any definition the builder writes.
-// yaml.v3's alias check is a ratio per decoder and each Step's `with` gets a
-// decoder of its own, so this bound is what holds the total.
+// maxDefinitionNodes is the most nodes a Workflow Definition may reach through
+// aliases, sized well above any definition the builder writes. yaml.v3's alias
+// check is a ratio per decoder and each Step's `with` gets a decoder of its own,
+// so this bound is what holds the total. A document with no aliases is never
+// charged against it.
 const maxDefinitionNodes = 250_000
 
-// withinNodeBudget reports whether node expands to at most maxDefinitionNodes
-// nodes, counting an anchor once per alias that reaches it. yaml.v3 limits alias
-// expansion per decoder, and each Step's `with` is decoded by a decoder of its
-// own (With.UnmarshalYAML), so without this an anchor aliased from thousands of
-// Steps' `with` expands far past what one decoder allows and exhausts memory.
-// The walk uses an explicit stack and stops once the budget is spent, so an
-// alias cycle or a deep nesting ends it rather than the stack.
+// withinNodeBudget reports whether the nodes reached through aliases number at
+// most maxDefinitionNodes, counting an anchor once per alias that reaches it.
+// yaml.v3 limits alias expansion per decoder, and each Step's `with` is decoded
+// by a decoder of its own (With.UnmarshalYAML), so without this an anchor
+// aliased from thousands of Steps' `with` expands far past what one decoder
+// allows and exhausts memory. A node is charged only when an alias led to it,
+// so an alias-free document of any size passes. The walk uses an explicit stack
+// and stops once the budget is spent, so an alias cycle or a deep nesting ends
+// it rather than the stack.
 func withinNodeBudget(node *yaml.Node) bool {
+	type entry struct {
+		node     *yaml.Node
+		viaAlias bool
+	}
 	budget := maxDefinitionNodes
-	stack := []*yaml.Node{node}
+	stack := []entry{{node, false}}
 	for len(stack) > 0 {
-		n := stack[len(stack)-1]
+		e := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
-		if budget--; budget < 0 {
-			return false
+		if e.viaAlias {
+			if budget--; budget < 0 {
+				return false
+			}
 		}
-		if n.Kind == yaml.AliasNode {
-			if n.Alias != nil {
-				stack = append(stack, n.Alias)
+		if e.node.Kind == yaml.AliasNode {
+			if e.node.Alias != nil {
+				stack = append(stack, entry{e.node.Alias, true})
 			}
 			continue
 		}
-		stack = append(stack, n.Content...)
+		for _, c := range e.node.Content {
+			stack = append(stack, entry{c, e.viaAlias})
+		}
 	}
 	return true
 }
