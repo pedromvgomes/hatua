@@ -597,6 +597,20 @@ describe('validateDefinition', () => {
     expect(found[0]).toMatchObject({ stepId: 's1' })
   })
 
+  it('raises COMPONENT_UNKNOWN for a Step whose manifest is a trigger', () => {
+    const catalogue = indexManifests([
+      manifest({ kind: 'trigger', use: 'component.mail.received@1', name: 'Mail received' }),
+    ])
+
+    const found = unknownComponents(
+      workflow([{ id: 's1', use: 'component.mail.received@1' }]),
+      catalogue,
+    )
+
+    expect(found.map((d) => d.code)).toEqual(['COMPONENT_UNKNOWN'])
+    expect(found[0]).toMatchObject({ stepId: 's1' })
+  })
+
   it('raises COMPONENT_UNKNOWN for a Trigger whose manifest is a component', () => {
     const catalogue = indexManifests([
       manifest({ use: 'component.mail.send@1', name: 'Send mail' }),

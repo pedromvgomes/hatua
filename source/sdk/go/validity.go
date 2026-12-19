@@ -384,7 +384,7 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 			))
 			return
 		}
-		if _, held := byUse[step.Use]; held && (use.Root != "core" || coreStepVerbs[step.Use]) {
+		if held, ok := byUse[step.Use]; ok && held.Kind == KindComponent && (use.Root != "core" || coreStepVerbs[step.Use]) {
 			return
 		}
 		out = append(out, raise(

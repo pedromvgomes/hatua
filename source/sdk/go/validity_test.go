@@ -551,6 +551,18 @@ func TestUnknownComponentsRejectsATriggerWhoseManifestIsAComponent(t *testing.T)
 	}
 }
 
+func TestUnknownComponentsRejectsAStepWhoseManifestIsATrigger(t *testing.T) {
+	manifests := []Manifest{{Kind: KindTrigger, Use: "component.mail.received@1", Name: "Mail received"}}
+	doc := Definition{
+		ID: "wf", Name: "W", Version: 1, Status: StatusDraft,
+		Steps: []Step{{ID: "s1", Use: "component.mail.received@1"}},
+	}
+	found := UnknownComponents(doc, indexByUse(manifests))
+	if len(found) != 1 || found[0].Code != CodeComponentUnknown || found[0].StepID != "s1" {
+		t.Fatalf("expected one COMPONENT_UNKNOWN on step s1, got %+v", found)
+	}
+}
+
 func TestUnknownComponentsRejectsADeclaredCoreStepNothingImplements(t *testing.T) {
 	manifests := []Manifest{{Kind: KindComponent, Use: "core.repeat@2", Name: "Repeat"}}
 	doc := Definition{

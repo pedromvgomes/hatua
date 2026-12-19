@@ -268,7 +268,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
     }
 
     const unimplementedCore = parsed.root === 'core' && !CORE_STEP_VERBS.has(step.use)
-    if (manifests.has(step.use) && !unimplementedCore) continue
+    if (manifests.get(step.use)?.kind === 'component' && !unimplementedCore) continue
     out.push(
       raise(
         'COMPONENT_UNKNOWN',
