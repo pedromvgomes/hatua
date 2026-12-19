@@ -484,6 +484,23 @@ describe('triggers', () => {
     ])
   })
 
+  it('labels a Trigger type by its display verb when the Host declares a non-string name', async () => {
+    mount(host(), [
+      {
+        kind: 'trigger',
+        use: 'component.mail.received@1',
+        name: { en: 'Received' },
+        fields: [],
+        outputs: [],
+      } as unknown as Manifest,
+    ])
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'component.mail.received',
+    ])
+  })
+
   it('removes one, and every Reference to it goes stale rather than being repaired', async () => {
     const source = host()
     mount(source)

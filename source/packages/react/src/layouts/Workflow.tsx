@@ -383,7 +383,7 @@ export function Workflow({ className, board = null, onBoardRename, ...rest }: Wo
                   manifests={served}
                   problems={problems}
                   onAdd={(manifest) =>
-                    store?.apply(addTrigger({ use: manifest.use, name: manifest.name }))
+                    store?.apply(addTrigger({ use: manifest.use, name: declaredName(manifest) }))
                   }
                   onRemove={(id) => store?.apply(removeTrigger(id))}
                   connections={definition.connections ?? []}
@@ -859,6 +859,13 @@ function Triggers({
   )
 }
 
+/** A Host's manifest entries are not validated: a name counts only when it is a non-empty string. */
+const declaredName = (manifest: Manifest): string | undefined =>
+  typeof manifest.name === 'string' && manifest.name !== '' ? manifest.name : undefined
+
+const triggerLabel = (manifest: Manifest): string =>
+  declaredName(manifest) ?? displayVerb(manifest.use)
+
 /**
  * Adding one needs the catalogue, so this control has three states the list
  * above it does not: no catalogue was wired, one was and holds no Trigger, and
@@ -917,7 +924,7 @@ function AddTrigger({
       >
         {addable.map((manifest) => (
           <option key={manifest.use} value={manifest.use}>
-            {manifest.name}
+            {triggerLabel(manifest)}
           </option>
         ))}
       </Select>
@@ -982,7 +989,7 @@ function TriggerCard({
           label={`Name of ${trigger.name || trigger.id}`}
           value={trigger.name ?? ''}
           disabled={readOnly}
-          placeholder={manifest?.name ?? displayVerb(trigger.use)}
+          placeholder={manifest ? triggerLabel(manifest) : displayVerb(trigger.use)}
           onCommit={(next) => onName(trigger.id, next)}
         />
       }
