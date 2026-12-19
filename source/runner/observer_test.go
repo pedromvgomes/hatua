@@ -449,6 +449,44 @@ func TestACancelledRunFinishesEverythingItStarted(t *testing.T) {
 	}
 }
 
+// cancellingObserver cancels the run's context from StepStarted.
+type cancellingObserver struct {
+	NopObserver
+	cancel context.CancelFunc
+}
+
+func (o cancellingObserver) StepStarted(ctx context.Context, _ StepInfo) context.Context {
+	o.cancel()
+	return ctx
+}
+
+func TestACancellationDuringStepStartedCancelsTheRunInsteadOfEndingIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store, _ := newTestStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(cancellingObserver{cancel: cancel}))
+	def := loadDefinition(t, `
+id: wf_end
+name: End
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: done
+    use: core.end@1
+`)
+
+	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
+		t.Fatalf("status = %s, want cancelled", result.Status)
+	}
+	result, err := engine.Resume(context.Background(), def, "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %+v, %v, want the unfinished run to resume and succeed", result, err)
+	}
+}
+
 func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing.T) {
 	store, storeClock := newSpyStore()
 	handlers := standardHandlers(&recorder{})

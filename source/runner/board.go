@@ -172,6 +172,13 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 		}
 		finish(err, !returned)
 	}()
+	if ctx.Err() != nil {
+		at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
+		err = interruption(ctx, at, fmt.Errorf("runner: run cancelled %s: %w", at, context.Cause(ctx)))
+		b.record.cancelBefore(b.walk, step, err)
+		returned = true
+		return flowNext, err
+	}
 	b.record.start(b.walk, step)
 	b.persist.start(path)
 	next, err = b.execute(ctx, scope, step, path)
