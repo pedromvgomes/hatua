@@ -718,8 +718,10 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	}
 	// release only stops the keepalive until RunStarted has returned, and from
 	// then on also closes the Session on RunStarted's context. The cleanup
-	// below is deferred before RunStarted is called, so nothing between the
-	// keepalive starting and the run's end can leave it renewing.
+	// below is deferred before RunStarted is called, and the close is wired
+	// the moment RunStarted returns, before anything else that can panic (the
+	// Host's log handler) runs, so a panic anywhere after the keepalive
+	// starts cannot leave the Session held or the keepalive renewing.
 	release := func() {}
 	if persist.session != nil {
 		release = sync.OnceFunc(keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
@@ -747,11 +749,11 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
 	ctx, own = e.runStarted(ctx, info)
-	e.logRunStarted(ctx, resumed)
-	began = time.Now()
 	if persist.session != nil {
 		release = releaseSession(ctx, persist.session, e.sessionTTL, release)
 	}
+	e.logRunStarted(ctx, resumed)
+	began = time.Now()
 
 	run := &boardRun{engine: e, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}, record: rec, persist: persist, runBranches: make(chan struct{}, e.maxRunBranches)}
 	next, err := run.steps(ctx, scope, def.Steps)

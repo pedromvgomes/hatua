@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -14,6 +16,8 @@ import (
 
 	hatua "hatua.dev/go"
 	"hatua.dev/go/expressions"
+
+	"go.vipengele.org/commons/logging"
 )
 
 // spyStore is a MemoryStore whose Sessions record every Commit that succeeds,
@@ -1366,6 +1370,35 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
 			}
 		})
+	}
+}
+
+// panicOnStart is a log handler that panics on the "run started" record.
+type panicOnStart struct{ slog.Handler }
+
+func (h panicOnStart) Handle(ctx context.Context, rec slog.Record) error {
+	if rec.Message == "run started" {
+		panic("the log handler broke")
+	}
+	return h.Handler.Handle(ctx, rec)
+}
+
+func TestALogHandlerPanicOnRunStartedReleasesTheRunsSession(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store, _ := newTestStore()
+	logger := logging.Wrap(panicOnStart{slog.NewTextHandler(io.Discard, nil)}, logging.HandlerOptions{})
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithLogger(logger))
+
+	run := func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+	if got := recovered(run); got != "the log handler broke" {
+		t.Fatalf("Run panicked with %v, want the log handler's panic", got)
+	}
+	// The Resume reaches the same handler and panics again; it is refused as
+	// held only when the first run left its Session open.
+	var err error
+	got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") })
+	if errors.Is(err, ErrSessionHeld) || got != "the log handler broke" {
+		t.Fatalf("Resume after the panic = %v, panic %v; want the Session released", err, got)
 	}
 }
 
