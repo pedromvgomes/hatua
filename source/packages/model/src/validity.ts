@@ -251,7 +251,8 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
   }
 
   for (const { step, board } of walkDocument(doc)) {
-    if (!parseUse(step.use)) {
+    const parsed = parseUse(step.use)
+    if (!parsed) {
       out.push(
         raise('COMPONENT_MALFORMED', { stepId: step.id, ...boardOn(board) }, { use: step.use }),
       )
@@ -266,7 +267,7 @@ export function unknownComponents(doc: WorkflowDefinition, manifests: ManifestIn
       continue
     }
 
-    const unimplementedCore = parseUse(step.use)?.root === 'core' && !CORE_STEP_VERBS.has(step.use)
+    const unimplementedCore = parsed.root === 'core' && !CORE_STEP_VERBS.has(step.use)
     if (manifests.has(step.use) && !unimplementedCore) continue
     out.push(
       raise(

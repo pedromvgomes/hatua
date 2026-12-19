@@ -364,7 +364,8 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 	}
 
 	WalkDocument(doc, func(ref StepRef, step Step) {
-		if _, ok := ParseUse(step.Use); !ok {
+		use, ok := ParseUse(step.Use)
+		if !ok {
 			out = append(out, raise(
 				CodeComponentMalformed,
 				Diagnostic{StepID: step.ID, BlockID: ref.Board},
@@ -383,7 +384,6 @@ func UnknownComponents(doc Definition, byUse map[string]Manifest) []Diagnostic {
 			))
 			return
 		}
-		use, _ := ParseUse(step.Use)
 		if _, held := byUse[step.Use]; held && (use.Root != "core" || coreStepVerbs[step.Use]) {
 			return
 		}
