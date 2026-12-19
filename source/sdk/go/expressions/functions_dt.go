@@ -43,6 +43,25 @@ func normalizeSeparators(text string) string {
 	return string(out)
 }
 
+// parseInstant reads strict RFC 3339 with an offset. RFC 3339 permits a
+// lowercase `t` and `z`, and the shared regex accepts them; time.Parse does
+// not, while Date.parse does. Upper-casing the two separators is what makes the
+// pair agree.
+func parseInstant(text string) (time.Time, bool) {
+	if !rfc3339.MatchString(text) {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339, normalizeSeparators(text))
+	return parsed, err == nil
+}
+
+// ValidInstantText reports whether `dt.parse` accepts text: RFC 3339 with an
+// offset, naming a moment that exists.
+func ValidInstantText(text string) bool {
+	_, ok := parseInstant(text)
+	return ok
+}
+
 func unitFactor(name, qualified string) time.Duration {
 	factor, ok := datetimeUnits[name]
 	if !ok {
@@ -65,14 +84,8 @@ func dtFunctions() map[string]FunctionImpl {
 
 		"dt.parse": func(args []Value, _ Context) Value {
 			text := args[0].(string)
-			if !rfc3339.MatchString(text) {
-				panic(badArgument("dt.parse", "value", text))
-			}
-			// RFC 3339 permits a lowercase `t` and `z`, and the shared regex
-			// accepts them; time.Parse does not, while Date.parse does. Upper-
-			// casing the two separators is what makes the pair agree.
-			parsed, err := time.Parse(time.RFC3339, normalizeSeparators(text))
-			if err != nil {
+			parsed, ok := parseInstant(text)
+			if !ok {
 				panic(badArgument("dt.parse", "value", text))
 			}
 			return parsed.UTC().Truncate(datetimePrecision)

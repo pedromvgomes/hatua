@@ -319,6 +319,24 @@ scenarios:
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: never, fieldKey: timeout }
       - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: before, fieldKey: timeout }
 
+  - name: a literal resume time that names no real moment is reported on its field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - { id: month, use: core.wait, with: { until: "2030-13-01T09:00:00Z" } }
+        - { id: hour, use: core.wait, with: { until: "2030-01-01T25:00:00Z" } }
+        - { id: day, use: core.wait, with: { until: "2030-02-30T09:00:00Z" } }
+        - { id: leap, use: core.wait, with: { until: "2031-02-29T09:00:00Z" } }
+        - { id: real, use: core.wait, with: { until: "2032-02-29T09:00:00+05:00" } }
+    expect:
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: month, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: hour, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: day, fieldKey: until }
+      - { code: WAIT_VALUE_INVALID, blocks: publish, stepId: leap, fieldKey: until }
+
   - name: a wait with both fields set reports the ambiguity before either value
     definition:
       id: wf

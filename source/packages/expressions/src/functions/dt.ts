@@ -34,6 +34,18 @@ function isRealDate(text: string): boolean {
   return day >= 1 && day <= length
 }
 
+/**
+ * Whether `text` is an instant `dt.parse` accepts: RFC 3339 with an offset,
+ * naming a day that exists. `Date.parse` rolls an impossible day forward rather
+ * than refusing it, so `2026-02-30` becomes 2 March — a date the user never
+ * wrote — while Go says "day out of range"; the calendar is checked against the
+ * *written* date, never the parsed instant's UTC date, which would refuse every
+ * timestamp whose offset crosses midnight.
+ */
+export function isInstantText(text: string): boolean {
+  return RFC3339.test(text) && !Number.isNaN(Date.parse(text)) && isRealDate(text)
+}
+
 const UNITS: Record<string, number> = {
   seconds: 1000,
   minutes: 60 * 1000,
@@ -61,22 +73,8 @@ export const dtFunctions: Record<string, FunctionImpl> = {
 
   'dt.parse': (args: readonly Value[]): Value => {
     const text = args[0] as string
-    const milliseconds = Date.parse(text)
-    if (!RFC3339.test(text) || Number.isNaN(milliseconds)) {
-      throw badArgument('dt.parse', 'value', text)
-    }
-
-    // `Date.parse` rolls an impossible day forward rather than refusing it, so
-    // `2026-02-30` becomes 2 March — a date the user never wrote — while Go
-    // says "day out of range". The regex only ever checked the *shape* of the
-    // digits, so the calendar has to be checked separately.
-    //
-    // Against the *written* date, never against the parsed instant's UTC date:
-    // comparing with `getUTCDate()` looked equivalent and refused every
-    // timestamp whose offset crosses midnight, so `2026-01-01T02:00:00+05:00`
-    // failed here and parsed fine in Go.
-    if (!isRealDate(text)) throw badArgument('dt.parse', 'value', text)
-    return new Date(milliseconds)
+    if (!isInstantText(text)) throw badArgument('dt.parse', 'value', text)
+    return new Date(Date.parse(text))
   },
 
   'dt.iso': (args: readonly Value[]): Value => datetimeToText(args[0] as Date),

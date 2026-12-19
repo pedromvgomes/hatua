@@ -3,7 +3,6 @@ package hatua
 import (
 	"fmt"
 	"math"
-	"regexp"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -398,9 +397,6 @@ type resumeField struct {
 	valid    func(any) bool
 }
 
-// rfc3339 is strict RFC 3339 with an offset — the shape `dt.parse` accepts.
-var rfc3339 = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$`)
-
 // Any string under a `number` field is a Template, and its Slot check owns it.
 func validDuration(value any) bool {
 	switch held := value.(type) {
@@ -423,7 +419,7 @@ func validDuration(value any) bool {
 // expression is typed by its Slot and checked when it runs.
 func validInstant(value any) bool {
 	text, ok := value.(string)
-	return ok && (strings.Contains(text, "{{") || rfc3339.MatchString(text))
+	return ok && (strings.Contains(text, "{{") || expressions.ValidInstantText(text))
 }
 
 const (

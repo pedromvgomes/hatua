@@ -3,6 +3,7 @@ import {
   diagnostic,
   type FunctionDeclarations,
   type FunctionSpec,
+  isInstantText,
   type ParamSpec,
   type ScopeEntry,
   type Slot,
@@ -515,9 +516,6 @@ const WAIT_FIELDS: readonly (readonly [string, ResumeValue])[] = [
 ]
 const SIGNAL_FIELDS: readonly (readonly [string, ResumeValue])[] = [['timeout', 'duration']]
 
-/** Strict RFC 3339 with an offset — the shape `dt.parse` accepts. */
-const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:\d{2})$/
-
 /**
  * Whether a filled resume field can name a moment. Any string under a `number`
  * field is a Template, and its Slot check owns it; a `text` field's value is
@@ -527,7 +525,7 @@ const RFC3339 = /^\d{4}-\d{2}-\d{2}[Tt]\d{2}:\d{2}:\d{2}(\.\d+)?([Zz]|[+-]\d{2}:
 const RESUME_VALUE_VALID: Readonly<Record<ResumeValue, (value: unknown) => boolean>> = {
   duration: (value) =>
     typeof value === 'string' || (typeof value === 'number' && Number.isFinite(value) && value > 0),
-  instant: (value) => typeof value === 'string' && (value.includes('{{') || RFC3339.test(value)),
+  instant: (value) => typeof value === 'string' && (value.includes('{{') || isInstantText(value)),
 }
 
 const RESUME_VALUE_EXPECTED: Readonly<Record<ResumeValue, string>> = {
