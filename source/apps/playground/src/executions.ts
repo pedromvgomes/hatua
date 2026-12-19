@@ -112,17 +112,16 @@ function childRecord(
   reachable: number,
   passShape: Shape,
   passFailed: boolean,
-  depth: number,
 ): WorkflowExecution['steps'][number] {
   if (position >= reachable) {
     return passShape === 'running' || passShape === 'waiting'
       ? ({ id: child.id, status: 'pending' } as WorkflowExecution['steps'][number])
-      : recordFor(child, passShape, null, false, depth + 1)
+      : recordFor(child, passShape, null, false, true)
   }
-  if (!passFailed) return recordFor(child, passShape, null, true, depth + 1)
+  if (!passFailed) return recordFor(child, passShape, null, true, true)
   return position === reachable - 1
-    ? recordFor(child, 'failed', child.id, true, depth + 1)
-    : recordFor(child, 'succeeded', null, true, depth + 1)
+    ? recordFor(child, 'failed', child.id, true, true)
+    : recordFor(child, 'succeeded', null, true, true)
 }
 
 /**
@@ -139,12 +138,12 @@ function childRecord(
  * `core.for_each` that succeeded with a body that always fails ran over an empty
  * list, because a pass would have failed the run; it has no passes.
  */
-function iterationsFor(step: Step, status: string, depth: number) {
+function iterationsFor(step: Step, status: string, nested: boolean) {
   const children = step.steps ?? []
   const bodyEnds = alwaysEnds(children, RUN_TERMINATORS)
   const emptyList =
     status === 'succeeded' && step.use === 'core.for_each' && alwaysEnds(children, FAILS_RUN)
-  const passes = emptyList ? 0 : bodyEnds ? 1 : depth === 0 ? 3 : 1
+  const passes = emptyList ? 0 : bodyEnds ? 1 : nested ? 1 : 3
   const end = children.findIndex((child) => alwaysEnds([child], RUN_TERMINATORS))
   const reachable = end < 0 ? children.length : end + 1
   return Array.from({ length: passes }, (_, index) => {
@@ -158,7 +157,7 @@ function iterationsFor(step: Step, status: string, depth: number) {
       status: passFailed ? 'failed' : passShape,
       duration_ms: jitter(`${step.id}${index}`, 60, 900),
       steps: children.map((child, position) =>
-        childRecord(child, position, reachable, passShape, passFailed, depth),
+        childRecord(child, position, reachable, passShape, passFailed),
       ),
     }
   })
@@ -177,7 +176,7 @@ function recordFor(
   shape: Shape,
   failingId: string | null,
   reached: boolean,
-  depth = 0,
+  nested = false,
 ): WorkflowExecution['steps'][number] {
   const failed = reached && step.id === failingId
   const status = !reached
@@ -220,7 +219,7 @@ function recordFor(
   }
 
   if (isLoop(step) && status !== 'skipped') {
-    record.iterations = iterationsFor(step, status, depth)
+    record.iterations = iterationsFor(step, status, nested)
   }
 
   return record as WorkflowExecution['steps'][number]
