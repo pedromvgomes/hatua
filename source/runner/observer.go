@@ -9,12 +9,14 @@ import (
 )
 
 // Failure is how an Observer is told a run, a Step or an attempt failed: the
-// code, the message and the error type the Workflow Execution record carries
-// for it. The message is the record's, so a lost Session and a cancellation
-// arrive with the fixed text the record gives them, never the text of the Go
-// error, which can quote a Store's error or a resolved input.
+// code the Workflow Execution record carries for it and its error type, which
+// identify it.
 type Failure struct {
-	Code    string
+	Code string
+	// Message is the record's text only where the runner fixes it: a lost
+	// Session, a cancellation and a panic. It is empty for every other
+	// failure, whose record quotes the Go error or a `core.fail`'s resolved
+	// message, either of which can carry a Store's error or a resolved input.
 	Message string
 	// ErrorType is the type a `core.try` handler's error names, as errorType
 	// reads it.

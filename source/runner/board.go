@@ -178,37 +178,53 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 
 // startStep tells the Engine's Observers that step starts at path, and
 // returns the context it runs under and the function telling them it ended:
-// with err, or unwound by a panic when panicking. Nothing is told, and the
-// clock is not read, when the Engine has no Observer.
+// with err, or unwound by a panic when panicking. The Step's end is logged
+// either way; nothing is told, and the clock is not read, when the Engine has
+// no Observer.
 func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, panicking bool)) {
-	if !b.engine.observed() {
-		return ctx, func(error, bool) {}
+	observed := b.engine.observed()
+	began := time.Now()
+	var info StepInfo
+	if observed {
+		info = StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
+		ctx = b.engine.stepStarted(ctx, info)
 	}
-	info := StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
-	ctx = b.engine.stepStarted(ctx, info)
 	return ctx, func(err error, panicking bool) {
-		end := StepEnd{StepInfo: info, Status: hatua.StepSucceeded, FinishedAt: b.engine.clock()}
-		end.Duration = end.FinishedAt.Sub(info.StartedAt)
-		end.Failure = observedFailure(err, b.persist)
+		failure := observedFailure(err, b.persist)
 		if panicking {
-			end.Failure = panicFailure()
+			failure = panicFailure()
 		}
-		if end.Failure != nil {
-			end.Status = hatua.StepFailed
+		status := hatua.StepSucceeded
+		if failure != nil {
+			status = hatua.StepFailed
 		}
-		b.engine.stepFinished(ctx, end)
+		if observed {
+			end := StepEnd{StepInfo: info, Status: status, FinishedAt: b.engine.clock(), Failure: failure}
+			end.Duration = end.FinishedAt.Sub(info.StartedAt)
+			b.engine.stepFinished(ctx, end)
+		}
+		b.engine.logStepFinished(ctx, path, step.Use, status, time.Since(began), failure)
 	}
 }
 
-// observedFailure is the Failure an Observer is told for err, derived as
-// outcome derives the error the record holds for it, so a lost Session and a
-// cancellation carry the record's fixed text; nil when err is nil.
+// observedFailure is the Failure an Observer is told for err, carrying the
+// code outcome gives the record for it; nil when err is nil. Its Message is
+// the record's only where the runner fixes that text — a lost Session and a
+// cancellation — and empty otherwise: every other record quotes the Go error
+// or a `core.fail`'s resolved message, either of which can carry a Store's
+// error or a resolved input.
 func observedFailure(err error, p *persister) *Failure {
-	_, recorded := outcome(err, p.ownsLoss(err), p.runOwner())
+	lost := p.ownsLoss(err)
+	_, recorded := outcome(err, lost, p.runOwner())
 	if recorded == nil {
 		return nil
 	}
-	return &Failure{Code: recorded.Code, Message: recorded.Message, ErrorType: errorType(err, p.runOwner())}
+	failure := &Failure{Code: recorded.Code, ErrorType: errorType(err, p.runOwner())}
+	var cancelled *cancelError
+	if lost || errors.As(err, &cancelled) {
+		failure.Message = recorded.Message
+	}
+	return failure
 }
 
 // panicFailure is the Failure an Observer is told for a run, a Step or an
@@ -601,6 +617,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 			return err
 		}
 		retried = err
+		b.engine.logRetry(ctx, path, observedFailure(err, b.persist), backoff)
 		if err := wait(ctx, step, backoff); err != nil {
 			return err
 		}

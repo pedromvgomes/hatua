@@ -714,6 +714,8 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		info.StartedAt = e.clock()
 	}
 	ctx = e.runStarted(ctx, info)
+	e.logRunStarted(ctx, resumed)
+	began := time.Now()
 	release := func() {}
 	if persist.session != nil {
 		release = releaseSession(ctx, persist.session, e.sessionTTL, keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) }))
@@ -724,14 +726,17 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	ended := false
 	defer func() {
 		release()
-		if !e.observed() {
-			return
-		}
 		if !ended {
-			end.FinishedAt, end.Failure = e.clock(), panicFailure()
+			end.Failure = panicFailure()
 		}
-		end.Duration = end.FinishedAt.Sub(info.StartedAt)
-		e.runFinished(ctx, end)
+		if e.observed() {
+			if !ended {
+				end.FinishedAt = e.clock()
+			}
+			end.Duration = end.FinishedAt.Sub(info.StartedAt)
+			e.runFinished(ctx, end)
+		}
+		e.logRunFinished(ctx, end.Status, time.Since(began), end.Failure)
 	}()
 
 	rec := newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
@@ -794,11 +799,9 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	}
 	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
-	if e.observed() {
-		end.Status, end.FinishedAt = result.Execution.Status, rec.finished
-		if result.Status != StatusSucceeded {
-			end.Failure = observedFailure(failure, persist)
-		}
+	end.Status, end.FinishedAt = result.Execution.Status, rec.finished
+	if result.Status != StatusSucceeded {
+		end.Failure = observedFailure(failure, persist)
 	}
 	ended = true
 	return result, err
