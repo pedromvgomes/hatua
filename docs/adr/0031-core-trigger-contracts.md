@@ -13,7 +13,7 @@ so the manifest cannot list it. The workflow does:
 ```yaml
 triggers:
   - id: by_hand
-    use: core.manual
+    use: core.manual@1
     with:
       inputs:
         - { k: customer, label: Customer, t: text }

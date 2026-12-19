@@ -130,10 +130,10 @@ blocks:
       - { key: attempt_note, value: "" }
     steps:
       - id: put
-        use: component.s3.upload
+        use: component.s3.upload@1
         with: { key: "{{ params.at }}", body: "{{ params.entry }}" }
       - id: ret
-        use: core.return
+        use: core.return@1
         with: { url: "{{ steps.put.location }}" }
 ```
 
@@ -210,11 +210,11 @@ unreachable.
 
 ```yaml
 - id: revise
-  use: core.repeat
+  use: core.repeat@1
   until: "{{ var.approved }}"
   steps:
-    - { id: draft, use: component.agent.act }
-    - { id: record, use: core.set_var, with: { key: approved, value: "{{ steps.draft.ok }}" } }
+    - { id: draft, use: component.agent.act@1 }
+    - { id: record, use: core.set_var@1, with: { key: approved, value: "{{ steps.draft.ok }}" } }
 ```
 
 **The body runs, then `until` is evaluated; false runs it again.** A pre-tested loop was the
@@ -266,18 +266,18 @@ ordinary output of itself**, read as `{{ steps.<container id>.<k> }}`.
 
 ```yaml
 - id: each
-  use: core.for_each
+  use: core.for_each@1
   with: { list: "{{ steps.fetch.messages }}" }
   steps:
-    - { id: send, use: component.email.send, with: { to: "{{ steps.each.item.address }}" } }
+    - { id: send, use: component.email.send@1, with: { to: "{{ steps.each.item.address }}" } }
 
 - id: guard
-  use: core.try
+  use: core.try@1
   with: { attempts: 3, backoff_ms: 500 }
   steps:
-    - { id: publish, use: component.s3.upload }
+    - { id: publish, use: component.s3.upload@1 }
   handler:
-    - { id: warn, use: component.chat.post, with: { text: "{{ steps.guard.error.message }}" } }
+    - { id: warn, use: component.chat.post@1, with: { text: "{{ steps.guard.error.message }}" } }
 ```
 
 **This costs no namespace root and no bare token, which is the whole reason it is the answer.**
@@ -379,7 +379,7 @@ and readable anywhere on it regardless of where it was written.
 
 ```yaml
 - id: record
-  use: core.set_var
+  use: core.set_var@1
   with: { key: approved, value: "{{ steps.draft.ok }}" }
 ```
 
