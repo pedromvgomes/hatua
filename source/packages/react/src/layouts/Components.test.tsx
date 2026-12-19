@@ -406,6 +406,19 @@ describe('Components', () => {
     expect(onSelect).toHaveBeenCalledWith({ use: 'component.email.send@1', name: 'Send email' })
   })
 
+  it('leaves an entry whose verb has no version a row to read, with no button or drag source', async () => {
+    const onSelect = vi.fn()
+    mount(<Components onSelect={onSelect} />, {
+      loadManifests: async () => [
+        { kind: 'component', name: 'Unversioned send', use: 'component.email.send' } as Manifest,
+      ],
+    })
+
+    await screen.findByText('Unversioned send')
+    expect(screen.queryByRole('button', { name: /Unversioned send/ })).toBeNull()
+    expect(document.querySelector('[draggable]')).toBeNull()
+  })
+
   it('leaves an entry with no verb a row to read rather than a button that does nothing', async () => {
     const onSelect = vi.fn()
     mount(<Components onSelect={onSelect} />, {

@@ -5,6 +5,7 @@ import {
   type Diagnostic,
   displayVerb,
   latestVersions,
+  parseUse,
   type ScopeEntry,
 } from '@hatua/model'
 import {
@@ -806,7 +807,16 @@ function Triggers({
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
 }) {
   const byUse = new Map(manifests.map((manifest) => [manifest.use, manifest]))
-  const addable = latestVersions(manifests.filter((manifest) => manifest.kind === 'trigger'))
+  // A Trigger whose verb is not a versioned core or component verb would be
+  // added as a Step-less malformed Trigger, so it is not offered.
+  const addable = latestVersions(
+    manifests.filter(
+      (manifest) =>
+        manifest.kind === 'trigger' &&
+        typeof manifest.use === 'string' &&
+        ['core', 'component'].includes(parseUse(manifest.use)?.root ?? ''),
+    ),
+  )
 
   return (
     <Section heading="Triggers">

@@ -5,6 +5,7 @@ import {
   type Diagnostic,
   displayVerb,
   latestVersions,
+  parseUse,
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
@@ -503,16 +504,19 @@ function Card({
   // about a broken manifest rather than something to call a Step.
   const declared = textOf(manifest.name)
   const name = declared ?? (use ? displayVerb(use) : 'Unnamed component')
+  const parsed = use ? parseUse(use) : null
+  const actionable = use !== undefined && parsed !== null && parsed.root !== 'block'
 
   return (
     <CatalogueCard
       icon={<IconCoin manifest={manifest} />}
       name={name}
       blurb={textOf(manifest.blurb)}
-      // An entry the Host malformed badly enough to have no verb is a row to
-      // read, never a control: there is nothing to write a Step with, so a
-      // button here would take a tab stop and answer a click by doing nothing.
-      drag={use ? { use, ...(declared ? { name: declared } : {}) } : undefined}
+      // An entry whose verb is missing or is not a versioned core or component
+      // verb is a row to read, never a control: a Step written from it is
+      // malformed, so a button here would add something the checker blocks
+      // editing over.
+      drag={actionable ? { use, ...(declared ? { name: declared } : {}) } : undefined}
       onSelect={onSelect}
     />
   )

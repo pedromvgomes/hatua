@@ -451,6 +451,16 @@ describe('triggers', () => {
     ])
   })
 
+  it('does not offer a Trigger type whose verb has no version', async () => {
+    const received = CATALOGUE.find((m) => m.use === 'component.email.received@1') as Manifest
+    mount(host(), [received, { ...received, use: 'component.email.received', name: 'Unversioned' }])
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
+      'component.email.received@1',
+    ])
+  })
+
   it('removes one, and every Reference to it goes stale rather than being repaired', async () => {
     const source = host()
     mount(source)
