@@ -1,3 +1,4 @@
+import { parseWorkflow } from '@hatua/document'
 import type { BoardId } from '@hatua/model'
 import type { Manifest } from '@hatua/schema'
 import type {
@@ -508,6 +509,12 @@ describe('triggers', () => {
     expect(source.writes[0]).toContain('use: component.mail.received@1')
     expect(source.writes[0]).not.toContain('Received')
     expect(source.writes[0]).not.toContain('en:')
+    const { triggers } = parseWorkflow(source.writes[0] as string).ast.toJS() as {
+      triggers: Record<string, unknown>[]
+    }
+    const added = triggers.find((t) => t.use === 'component.mail.received@1')
+    expect(added).toBeDefined()
+    expect(added).not.toHaveProperty('name')
   })
 
   it('removes one, and every Reference to it goes stale rather than being repaired', async () => {
