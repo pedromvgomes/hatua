@@ -1,6 +1,6 @@
 import { type StepExecution, workflowExecution } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
-import { parse } from 'yaml'
+import { parse, stringify } from 'yaml'
 import { createLocalExecutionSource } from './executions'
 import { createMemoryWorkflowStore, SEED } from './workflow-store'
 
@@ -85,6 +85,32 @@ describe('the fake run history', () => {
     const loop = execution.steps.find((one) => one.id === 's4')
     expect(loop?.iterations).toHaveLength(3)
     expect(loop?.iterations?.[0]?.steps?.[0]?.id).toBe('s5')
+  })
+
+  it('builds a record count linear in loop nesting, so a deep document does not stall', async () => {
+    const leaf = { id: 'leaf', use: 'component.agent.act@1' }
+    const nested = Array.from({ length: 15 }).reduceRight<unknown>(
+      (inner, _, index) => ({ id: `loop${index}`, use: 'core.repeat@1', steps: [inner] }),
+      leaf,
+    )
+    const definition = { id: 'wf_morning', steps: [nested] }
+    const runs = createLocalExecutionSource(createMemoryWorkflowStore(stringify(definition)))
+    const page = await runs.listExecutions('wf_morning')
+    const succeeded = page.items.find((one) => one.status === 'succeeded')
+    if (!succeeded) throw new Error('The fixture served no succeeded run.')
+
+    const execution = await runs.loadExecution(succeeded.runId)
+
+    let count = 0
+    const visit = (records: readonly StepExecution[]) => {
+      for (const record of records) {
+        count++
+        for (const pass of record.iterations ?? []) visit(pass.steps ?? [])
+      }
+    }
+    visit(execution.steps)
+    expect(count).toBeGreaterThan(15)
+    expect(count).toBeLessThan(100)
   })
 
   it('gives a skipped loop no iterations, because it never ran', async () => {

@@ -91,6 +91,7 @@ function recordFor(
   shape: Shape,
   failingId: string | null,
   reached: boolean,
+  depth = 0,
 ): WorkflowExecution['steps'][number] {
   const failed = reached && step.id === failingId
   const status = !reached
@@ -149,8 +150,13 @@ function recordFor(
      * `iterations` exists: a flat `stepId -> status` list cannot say "succeeded
      * three times and failed once". Three passes, with the last one carrying the
      * failure on a failed run, so the card shows the count beside the worst.
+     *
+     * Only the outermost loops expand to three passes. Each pass rebuilds every
+     * child, so expanding at every depth makes N nested loops yield 3^N records
+     * and a deeply nested document would freeze the tab that builds them; one
+     * pass below the top keeps the count linear in the nesting.
      */
-    const passes = 3
+    const passes = depth === 0 ? 3 : 1
     record.iterations = Array.from({ length: passes }, (_, index) => {
       const lastPass = index === passes - 1
       const passFailed = shape === 'failed' && lastPass
@@ -159,7 +165,13 @@ function recordFor(
         status: passFailed ? 'failed' : shape === 'running' && lastPass ? 'running' : 'succeeded',
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
         steps: (step.steps ?? []).map((child) =>
-          recordFor(child, passFailed ? 'failed' : shape, passFailed ? child.id : null, true),
+          recordFor(
+            child,
+            passFailed ? 'failed' : shape,
+            passFailed ? child.id : null,
+            true,
+            depth + 1,
+          ),
         ),
       }
     })
