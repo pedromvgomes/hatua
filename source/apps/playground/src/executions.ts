@@ -159,16 +159,24 @@ function recordFor(
     const passes = depth === 0 ? 3 : 1
     record.iterations = Array.from({ length: passes }, (_, index) => {
       const lastPass = index === passes - 1
-      const passFailed = shape === 'failed' && lastPass
+      // A pass's outcome comes from the loop's own status: the run-wide shape says
+      // nothing about a loop that finished before the failing or in-flight Step.
+      const passFailed = status === 'failed' && lastPass
+      const passStatus = passFailed
+        ? 'failed'
+        : status === 'running' && lastPass
+          ? 'running'
+          : 'succeeded'
+      const children = step.steps ?? []
       return {
         index,
-        status: passFailed ? 'failed' : shape === 'running' && lastPass ? 'running' : 'succeeded',
+        status: passStatus,
         duration_ms: jitter(`${step.id}${index}`, 60, 900),
-        steps: (step.steps ?? []).map((child) =>
+        steps: children.map((child) =>
           recordFor(
             child,
-            passFailed ? 'failed' : shape,
-            passFailed ? child.id : null,
+            passStatus,
+            passFailed && child === children[children.length - 1] ? child.id : null,
             true,
             depth + 1,
           ),

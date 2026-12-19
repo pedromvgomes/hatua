@@ -113,6 +113,65 @@ describe('the fake run history', () => {
     expect(count).toBeLessThan(100)
   })
 
+  describe('a loop that finishes before the failing or in-flight Step', () => {
+    const definition = {
+      id: 'wf_morning',
+      steps: [
+        {
+          id: 'outer',
+          use: 'core.repeat@1',
+          steps: [
+            {
+              id: 'inner',
+              use: 'core.repeat@1',
+              steps: [{ id: 'leaf', use: 'component.agent.act@1' }],
+            },
+          ],
+        },
+        { id: 'tail', use: 'component.agent.act@1' },
+      ],
+    }
+
+    const run = async (index: number) => {
+      const runs = createLocalExecutionSource(createMemoryWorkflowStore(stringify(definition)))
+      const page = await runs.listExecutions('wf_morning')
+      const runId = page.items[index]?.runId
+      if (!runId) throw new Error('The fixture served no runs.')
+      return runs.loadExecution(runId)
+    }
+
+    const statuses = (records: readonly StepExecution[]): string[] =>
+      records.flatMap((record) => [
+        record.status,
+        ...(record.iterations ?? []).flatMap((pass) => [
+          pass.status,
+          ...statuses(pass.steps ?? []),
+        ]),
+      ])
+
+    it('reports nothing failed inside a loop that succeeded before the failing Step', async () => {
+      const execution = await run(0)
+
+      expect(execution.steps.find((one) => one.id === 'tail')?.status).toBe('failed')
+      const outer = execution.steps.find((one) => one.id === 'outer')
+      expect(outer?.status).toBe('succeeded')
+      expect(statuses(outer ? [outer] : [])).not.toContain('failed')
+    })
+
+    it('reports every descendant of a completed pass succeeded in a running run', async () => {
+      const execution = await run(1)
+
+      const outer = execution.steps.find((one) => one.id === 'outer')
+      expect(outer?.status).toBe('running')
+      const completed = (outer?.iterations ?? []).slice(0, -1)
+      expect(completed.length).toBeGreaterThan(0)
+      for (const pass of completed) {
+        expect(pass.status).toBe('succeeded')
+        expect(new Set(statuses(pass.steps ?? []))).toEqual(new Set(['succeeded']))
+      }
+    })
+  })
+
   it('gives a skipped loop no iterations, because it never ran', async () => {
     const execution = await opened(0)
 
