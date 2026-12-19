@@ -705,11 +705,11 @@ type valueSession struct {
 	store *valueStore
 }
 
-func (s *valueSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *valueSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	if expected != NoRunStateVersion {
 		s.store.note(ctx, "Commit")
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func (s *valueSession) Close(ctx context.Context) error {

@@ -366,6 +366,9 @@ type persister struct {
 	owner *runOwner
 
 	state RunState
+	// schedule is the Schedule every commit records: running until finish sets
+	// how the run ended.
+	schedule Schedule
 	// pending is the journal entries the next commit appends, in order.
 	pending []JournalEntry
 	// started is when the Step running at each Path started.
@@ -408,6 +411,7 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		resources: e.resources,
 		cancel:    cancel,
 		owner:     &runOwner{runID: in.RunID},
+		schedule:  ScheduleRunning,
 		state: RunState{
 			Version:         NoRunStateVersion,
 			RunID:           in.RunID,
@@ -439,6 +443,7 @@ func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, 
 		resources: e.resources,
 		cancel:    cancel,
 		owner:     &runOwner{runID: state.RunID},
+		schedule:  ScheduleRunning,
 		state:     state,
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
@@ -561,7 +566,7 @@ func (p *persister) writeLocked(ctx context.Context) error {
 	next.JournalSeq += int64(len(entries))
 	commitCtx, cancel := detached(ctx, p.ttl)
 	defer cancel()
-	if err := p.session.Commit(commitCtx, p.state.Version, next, entries); err != nil {
+	if err := p.session.Commit(commitCtx, p.state.Version, next, Change{Schedule: p.schedule}, entries); err != nil {
 		return err
 	}
 	p.state = next
@@ -1066,16 +1071,21 @@ func (p *persister) endedWith() map[string]any {
 }
 
 // finish ends the run's persistence with its final commit, flushing the
-// journal. A run that succeeded is marked so, and is never resumed; any other
-// is left unfinished, so a resume runs again what failed or was interrupted.
+// journal. A run that succeeded is marked so and scheduled succeeded, and is
+// never resumed; one that failed is scheduled failed; a cancelled one stays
+// running, so it is due again.
 func (p *persister) finish(ctx context.Context, status Status) error {
 	if p == nil {
 		return nil
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if status == StatusSucceeded {
+	switch status {
+	case StatusSucceeded:
 		p.state.Status = StatusSucceeded
+		p.schedule = ScheduleSucceeded
+	case StatusFailed:
+		p.schedule = ScheduleFailed
 	}
 	return p.commitLocked(ctx)
 }

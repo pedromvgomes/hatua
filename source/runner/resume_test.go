@@ -793,7 +793,7 @@ func storeRunState(t *testing.T, store Store, state RunState) {
 		t.Fatalf("StartSession: %v", err)
 	}
 	defer session.Close(ctx)
-	if err := session.Commit(ctx, NoRunStateVersion, state, nil); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, state, running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 }

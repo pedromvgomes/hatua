@@ -38,6 +38,7 @@ type spyStore struct {
 type spyCommit struct {
 	expected int64
 	state    RunState
+	schedule Schedule
 	entries  []JournalEntry
 }
 
@@ -47,6 +48,10 @@ func (s *spyStore) StartSession(ctx context.Context, runID string, ttl time.Dura
 		return nil, err
 	}
 	return &spySession{Session: session, store: s}, nil
+}
+
+func (s *spyStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	return s.inner.Due(ctx, now, limit)
 }
 
 // accepted returns a copy of the Commits accepted so far.
@@ -61,7 +66,7 @@ type spySession struct {
 	store *spyStore
 }
 
-func (s *spySession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *spySession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	s.store.mu.Lock()
 	s.store.calls++
 	n, refuse := s.store.calls, s.store.refuse
@@ -71,7 +76,7 @@ func (s *spySession) Commit(ctx context.Context, expected int64, state RunState,
 			return err
 		}
 	}
-	if err := s.Session.Commit(ctx, expected, state, entries); err != nil {
+	if err := s.Session.Commit(ctx, expected, state, change, entries); err != nil {
 		return err
 	}
 	cloned := make([]JournalEntry, len(entries))
@@ -79,7 +84,7 @@ func (s *spySession) Commit(ctx context.Context, expected int64, state RunState,
 		cloned[i] = entry.clone()
 	}
 	s.store.mu.Lock()
-	s.store.commits = append(s.store.commits, spyCommit{expected: expected, state: state.clone(), entries: cloned})
+	s.store.commits = append(s.store.commits, spyCommit{expected: expected, state: state.clone(), schedule: change.Schedule, entries: cloned})
 	s.store.mu.Unlock()
 	return nil
 }
@@ -480,6 +485,45 @@ func TestRunWithAStoreKeepsTheCheckpointAndJournalOfAFailedStep(t *testing.T) {
 	}
 	if state := loadStored(t, store, "run_1"); state.Status != "" || state.Attempts["lookup"] != 1 {
 		t.Errorf("stored status %q, attempts %v; want unfinished with lookup at 1", state.Status, state.Attempts)
+	}
+}
+
+func TestARunCommitsRunningBeforeItsWalkAndItsEndAfter(t *testing.T) {
+	fails := func(context.Context, map[string]any) (map[string]any, error) { return nil, errors.New("crm is down") }
+	cancel := func() {}
+	cancelled := func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	for name, tc := range map[string]struct {
+		lookup Handler
+		want   Schedule
+	}{
+		"succeeded": {nil, ScheduleSucceeded},
+		"failed":    {fails, ScheduleFailed},
+		"cancelled": {cancelled, ScheduleRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			handlers := standardHandlers(&recorder{})
+			if tc.lookup != nil {
+				handlers["component.crm.lookup@1"] = tc.lookup
+			}
+			engine, _ := storeEngine(t, handlers, store)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			cancel = stop
+			engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+
+			commits := store.accepted()
+			if len(commits) < 2 || commits[0].expected != NoRunStateVersion || commits[0].schedule != ScheduleRunning {
+				t.Fatalf("first commit = %+v, want the new Run State scheduled running", commits)
+			}
+			if got := commits[len(commits)-1].schedule; got != tc.want {
+				t.Errorf("final schedule = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1482,7 +1526,7 @@ type boundSession struct {
 	store *boundStore
 }
 
-func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	s.store.observe(ctx, "Commit")
 	s.store.mu.Lock()
 	s.store.commits++
@@ -1492,7 +1536,7 @@ func (s *boundSession) Commit(ctx context.Context, expected int64, state RunStat
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func (s *boundSession) Renew(ctx context.Context) error {
@@ -1671,12 +1715,12 @@ type completionRefusingSession struct {
 	store *completionRefusingStore
 }
 
-func (s *completionRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *completionRefusingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	if _, completes := state.Outputs[s.store.path]; completes && s.store.refusing.Load() {
 		s.store.refusedAt.Add(1)
 		return errors.New("the backend is unreachable")
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 // settledFunctions declares ops.settled, which holds on its first call and
@@ -1769,11 +1813,11 @@ type untilRefusingSession struct {
 	store *untilRefusingStore
 }
 
-func (s *untilRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *untilRefusingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	if state.Loops[s.store.path].Done {
 		return errors.New("the backend is unreachable")
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func TestARefusedUntilHeldCommitFailsTheRepeatAsALostSession(t *testing.T) {

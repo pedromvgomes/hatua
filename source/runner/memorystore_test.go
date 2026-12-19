@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,8 @@ func (c *fakeClock) Advance(d time.Duration) {
 }
 
 const testTTL = 30 * time.Second
+
+var running = Change{Schedule: ScheduleRunning}
 
 func newTestStore() (*MemoryStore, *fakeClock) {
 	clock := newFakeClock()
@@ -88,10 +91,10 @@ func TestMemoryStoreCommitThenLoad(t *testing.T) {
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
 
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("a"), failed("b")}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("a"), failed("b")}); err != nil {
 		t.Fatalf("first Commit: %v", err)
 	}
-	if err := session.Commit(ctx, 0, testState(1), []JournalEntry{succeeded("c")}); err != nil {
+	if err := session.Commit(ctx, 0, testState(1), running, []JournalEntry{succeeded("c")}); err != nil {
 		t.Fatalf("second Commit: %v", err)
 	}
 	got, err := session.Load(ctx)
@@ -115,7 +118,7 @@ func TestMemoryStoreCopiesWhatItStoresAndReturns(t *testing.T) {
 	state := testState(0)
 	entry := succeeded("a")
 	entry.Output = map[string]any{"k": "v"}
-	if err := session.Commit(ctx, NoRunStateVersion, state, []JournalEntry{entry}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, state, running, []JournalEntry{entry}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	state.Vars["n"] = "mutated after commit"
@@ -142,22 +145,22 @@ func TestMemoryStoreCommitVersionConflict(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 
 	// A stale expected version, and NoRunStateVersion once a state exists.
-	if err := session.Commit(ctx, 5, testState(6), nil); !errors.Is(err, ErrVersionConflict) {
+	if err := session.Commit(ctx, 5, testState(6), running, nil); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("stale version = %v, want ErrVersionConflict", err)
 	}
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), nil); !errors.Is(err, ErrVersionConflict) {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, nil); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("create over existing = %v, want ErrVersionConflict", err)
 	}
 	// A state expected to exist where none does.
 	other := startSession(t, store, "run-2")
 	absent := testState(1)
 	absent.RunID = "run-2"
-	if err := other.Commit(ctx, 0, absent, nil); !errors.Is(err, ErrVersionConflict) {
+	if err := other.Commit(ctx, 0, absent, running, nil); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("update of absent state = %v, want ErrVersionConflict", err)
 	}
 }
@@ -166,7 +169,7 @@ func TestMemoryStoreCommitRefusesAStateVersionThatIsNotExpectedPlusOne(t *testin
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	err := session.Commit(ctx, NoRunStateVersion, testState(3), nil)
+	err := session.Commit(ctx, NoRunStateVersion, testState(3), running, nil)
 	if err == nil || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Commit = %v, want a plain refusal", err)
 	}
@@ -179,14 +182,14 @@ func TestMemoryStoreFailedCommitChangesNothing(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("a")}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("a")}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := session.SaveCheckpoint(ctx, "b", []byte("keep")); err != nil {
 		t.Fatalf("SaveCheckpoint: %v", err)
 	}
 
-	err := session.Commit(ctx, 7, testState(8), []JournalEntry{succeeded("b"), succeeded("c")})
+	err := session.Commit(ctx, 7, testState(8), running, []JournalEntry{succeeded("b"), succeeded("c")})
 	if !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("Commit = %v, want ErrVersionConflict", err)
 	}
@@ -242,7 +245,7 @@ func TestMemoryStoreCommitDeletesCheckpointsOfSucceededEntriesOnly(t *testing.T)
 			t.Fatalf("SaveCheckpoint(%q): %v", path, err)
 		}
 	}
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("ok"), failed("bad")}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("ok"), failed("bad")}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	for path, want := range map[Path]bool{"ok": false, "bad": true, "pending": true} {
@@ -346,7 +349,7 @@ func TestMemoryStoreTakeoverAfterExpiry(t *testing.T) {
 	ctx := context.Background()
 	store, clock := newTestStore()
 	old := startSession(t, store, "run-1")
-	if err := old.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+	if err := old.Commit(ctx, NoRunStateVersion, testState(0), running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	clock.Advance(testTTL)
@@ -399,7 +402,7 @@ func TestMemoryStoreCloseKeepsRunState(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("a")}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("a")}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	session.Close(ctx)
@@ -429,7 +432,7 @@ func TestMemoryStoreASessionThatWritesNothingLeavesNothingBehind(t *testing.T) {
 	if _, found, err := session.LoadCheckpoint(ctx, "a"); found || err != nil {
 		t.Fatalf("LoadCheckpoint = %v, %v; want not found", found, err)
 	}
-	if err := session.Commit(ctx, 3, testState(4), nil); !errors.Is(err, ErrVersionConflict) {
+	if err := session.Commit(ctx, 3, testState(4), running, nil); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("Commit = %v, want ErrVersionConflict", err)
 	}
 	if runs, _ := storedRuns(store); runs != 0 {
@@ -445,7 +448,7 @@ func TestMemoryStoreCommitRefusesAStateNamingAnotherRun(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-2")
-	err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("a")})
+	err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("a")})
 	if err == nil || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Commit of run-1's state = %v, want a plain refusal", err)
 	}
@@ -470,7 +473,7 @@ func TestMemoryStoreCreatesARunOnItsFirstWrite(t *testing.T) {
 	committed := startSession(t, store, "run-2")
 	created := testState(0)
 	created.RunID = "run-2"
-	if err := committed.Commit(ctx, NoRunStateVersion, created, nil); err != nil {
+	if err := committed.Commit(ctx, NoRunStateVersion, created, running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if runs, _ := storedRuns(store); runs != 2 {
@@ -482,7 +485,7 @@ func TestMemoryStoreForgetRemovesARun(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{failed("a")}); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{failed("a")}); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := session.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
@@ -512,7 +515,7 @@ func TestMemoryStoreForgetIsRefusedWhileASessionHoldsTheRun(t *testing.T) {
 	ctx := context.Background()
 	store, clock := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), nil); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := store.Forget("run-1"); !errors.Is(err, ErrSessionHeld) {
@@ -553,7 +556,7 @@ func assertSessionLost(t *testing.T, session Session) {
 	if _, err := session.Load(ctx); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("Load = %v, want ErrSessionLost", err)
 	}
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{succeeded("lost")}); !errors.Is(err, ErrSessionLost) {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("lost")}); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("Commit = %v, want ErrSessionLost", err)
 	}
 	if err := session.SaveCheckpoint(ctx, "lost", []byte("x")); !errors.Is(err, ErrSessionLost) {
@@ -587,7 +590,7 @@ func TestMemoryStoreConcurrentCommitsAdmitExactlyOneWriterPerVersion(t *testing.
 		go func() {
 			defer wg.Done()
 			path := Path(fmt.Sprintf("step%d", i))
-			err := session.Commit(ctx, NoRunStateVersion, testState(0), []JournalEntry{
+			err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{
 				{Path: path, Status: hatua.StepSucceeded},
 			})
 			mu.Lock()
@@ -665,7 +668,7 @@ func TestMemoryStoreConcurrentStartSessionAdmitsOneHolder(t *testing.T) {
 func TestMemoryStoreForgetOfALapsedRunKeepsNoHolder(t *testing.T) {
 	store, clock := newTestStore()
 	session := startSession(t, store, "run-1")
-	if err := session.Commit(context.Background(), NoRunStateVersion, testState(0), nil); err != nil {
+	if err := session.Commit(context.Background(), NoRunStateVersion, testState(0), running, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	clock.Advance(testTTL)
@@ -688,5 +691,113 @@ func TestMemoryStoreLoadCheckpointOnALostSessionFindsNothing(t *testing.T) {
 	data, found, err := session.LoadCheckpoint(ctx, "a")
 	if !errors.Is(err, ErrSessionLost) || found || data != nil {
 		t.Fatalf("LoadCheckpoint = %q, %t, %v; want nothing, not found, ErrSessionLost", data, found, err)
+	}
+}
+
+// commitSchedule commits a first Run State for runID with schedule, then lets
+// the run's session go when closeAfter is set.
+func commitSchedule(t *testing.T, store *MemoryStore, runID string, schedule Schedule, closeAfter bool) {
+	t.Helper()
+	session := startSession(t, store, runID)
+	state := testState(0)
+	state.RunID = runID
+	if err := session.Commit(context.Background(), NoRunStateVersion, state, Change{Schedule: schedule}, nil); err != nil {
+		t.Fatalf("Commit(%q): %v", runID, err)
+	}
+	if closeAfter {
+		if err := session.Close(context.Background()); err != nil {
+			t.Fatalf("Close(%q): %v", runID, err)
+		}
+	}
+}
+
+func due(t *testing.T, store *MemoryStore, limit int) []string {
+	t.Helper()
+	ids, err := store.Due(context.Background(), time.Time{}, limit)
+	if err != nil {
+		t.Fatalf("Due: %v", err)
+	}
+	return ids
+}
+
+func TestMemoryStoreDueNeedsNoLiveSession(t *testing.T) {
+	store, clock := newTestStore()
+	commitSchedule(t, store, "closed", ScheduleRunning, true)
+	commitSchedule(t, store, "expired", ScheduleRunning, false)
+	commitSchedule(t, store, "live", ScheduleRunning, false)
+	// Renew only "live": "expired" lapses on the store's clock.
+	clock.Advance(testTTL - time.Second)
+	store.mu.Lock()
+	store.holders["live"].expiresAt = clock.Now().Add(testTTL)
+	store.mu.Unlock()
+	clock.Advance(2 * time.Second)
+
+	if got := due(t, store, 10); !slices.Equal(got, []string{"closed", "expired"}) {
+		t.Fatalf("Due = %v, want [closed expired]", got)
+	}
+}
+
+func TestMemoryStoreDueIgnoresTheRunnersNow(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "live", ScheduleRunning, false)
+	ids, err := store.Due(context.Background(), time.Now().Add(24*time.Hour), 10)
+	if err != nil || len(ids) != 0 {
+		t.Fatalf("Due = %v, %v; want none for a run with a live session", ids, err)
+	}
+}
+
+func TestMemoryStoreDueNeverReturnsAStoppedRun(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "failed", ScheduleFailed, true)
+	commitSchedule(t, store, "succeeded", ScheduleSucceeded, true)
+	commitSchedule(t, store, "queued", ScheduleQueued, true)
+	if got := due(t, store, 10); !slices.Equal(got, []string{"queued"}) {
+		t.Fatalf("Due = %v, want [queued]", got)
+	}
+}
+
+func TestMemoryStoreDueOldestScheduleChangeFirstAndLimited(t *testing.T) {
+	ctx := context.Background()
+	store, _ := newTestStore()
+	commitSchedule(t, store, "b", ScheduleQueued, true)
+	commitSchedule(t, store, "a", ScheduleQueued, true)
+	commitSchedule(t, store, "c", ScheduleQueued, true)
+
+	// A commit that leaves the Schedule as it is does not move the run.
+	session := startSession(t, store, "b")
+	state := testState(1)
+	state.RunID = "b"
+	if err := session.Commit(ctx, 0, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	session.Close(ctx)
+
+	if got := due(t, store, 10); !slices.Equal(got, []string{"b", "a", "c"}) {
+		t.Fatalf("Due = %v, want [b a c]", got)
+	}
+	if got := due(t, store, 2); !slices.Equal(got, []string{"b", "a"}) {
+		t.Fatalf("Due limit 2 = %v, want [b a]", got)
+	}
+	if got := due(t, store, 0); len(got) != 0 {
+		t.Fatalf("Due limit 0 = %v, want none", got)
+	}
+
+	// Changing a Schedule moves the run behind the others.
+	session = startSession(t, store, "b")
+	state.Version = 2
+	if err := session.Commit(ctx, 1, state, running, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	session.Close(ctx)
+	if got := due(t, store, 10); !slices.Equal(got, []string{"a", "c", "b"}) {
+		t.Fatalf("Due = %v, want [a c b]", got)
+	}
+}
+
+func TestMemoryStoreCommitRefusesUnknownSchedule(t *testing.T) {
+	store, _ := newTestStore()
+	session := startSession(t, store, "run-1")
+	if err := session.Commit(context.Background(), NoRunStateVersion, testState(0), Change{}, nil); err == nil {
+		t.Fatal("Commit with no Schedule succeeded")
 	}
 }

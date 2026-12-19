@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -32,6 +33,9 @@ type MemoryStore struct {
 	// holder that has expired still sits here until a new Session replaces it
 	// or Forget removes it; a closed one is removed as it closes.
 	holders map[string]*memorySession
+	// changes counts the Schedule changes the store has recorded; each run
+	// keeps the count of its latest, which orders Due.
+	changes int64
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -61,6 +65,8 @@ func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
 // memoryRun is everything stored for one run.
 type memoryRun struct {
 	state       *RunState
+	schedule    Schedule
+	changedAt   int64
 	journal     []JournalEntry
 	checkpoints map[Path][]byte
 }
@@ -99,6 +105,31 @@ func (s *MemoryStore) Forget(runID string) error {
 	}
 	delete(s.runs, runID)
 	return nil
+}
+
+// Due implements Store.
+func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	var due []string
+	for id, run := range s.runs {
+		if run.state == nil || (run.schedule != ScheduleQueued && run.schedule != ScheduleRunning) {
+			continue
+		}
+		if holder := s.holders[id]; holder != nil && holder.live(now) {
+			continue
+		}
+		due = append(due, id)
+	}
+	slices.SortFunc(due, func(a, b string) int { return cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt) })
+	if limit < 0 {
+		limit = 0
+	}
+	return due[:min(limit, len(due))], nil
 }
 
 // run is the data stored for runID, created when create is set and there is
@@ -159,7 +190,7 @@ func (m *memorySession) Load(ctx context.Context) (RunState, error) {
 // Commit implements Session. Every check runs before anything is written, so a
 // refused Commit leaves the Run State, the journal and the Checkpoints as they
 // were, and creates nothing for a run that had nothing stored.
-func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state RunState, entries []JournalEntry) error {
+func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state RunState, change Change, entries []JournalEntry) error {
 	m.store.mu.Lock()
 	defer m.store.mu.Unlock()
 	if err := m.guard(ctx); err != nil {
@@ -171,6 +202,9 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	if state.Version != expectedVersion+1 {
 		return fmt.Errorf("runner: commit of run %q: state version %d is not expected version %d plus one",
 			m.runID, state.Version, expectedVersion)
+	}
+	if !change.Schedule.valid() {
+		return fmt.Errorf("runner: commit of run %q: unknown schedule %q", m.runID, change.Schedule)
 	}
 	stored := NoRunStateVersion
 	if run := m.store.run(m.runID, false); run != nil && run.state != nil {
@@ -184,6 +218,10 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	run := m.store.run(m.runID, true)
 	cloned := state.clone()
 	run.state = &cloned
+	if run.schedule != change.Schedule {
+		m.store.changes++
+		run.schedule, run.changedAt = change.Schedule, m.store.changes
+	}
 	for _, entry := range entries {
 		run.journal = append(run.journal, entry.clone())
 		if entry.Status == hatua.StepSucceeded {

@@ -195,6 +195,10 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	persist := resumedPersister(e, state, session, scope, cancel)
+	if err := persist.write(ctx); err != nil {
+		closeSession(ctx, session, e.sessionTTL)
+		return Result{}, fmt.Errorf("runner: resume run %q: schedule run: %w", runID, err)
+	}
 	return e.walk(ctx, def, in, handlers, scope, persist, true)
 }
 

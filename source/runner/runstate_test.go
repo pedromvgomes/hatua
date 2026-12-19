@@ -751,6 +751,7 @@ func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
 		ttl:      testTTL,
 		cancel:   func(error) {},
 		owner:    &runOwner{runID: "run_1"},
+		schedule: ScheduleRunning,
 		state:    RunState{Version: NoRunStateVersion, RunID: "run_1"},
 		started:  map[Path]time.Time{},
 		rootVars: &variables{},
