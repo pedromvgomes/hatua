@@ -57,11 +57,12 @@ func (e *UnresumableBranchError) Error() string {
 // Unwrap exposes ErrUnresumableBranch.
 func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 
-// Resume carries on the run runID of def from the Run State its last Commit
-// stored, on the Engine's Store: the run a failure, a cancellation, a lost
-// Execution Session or a crashed worker stopped. It executes at least once
-// every Step whose success was not committed, and never one whose success
-// was.
+// Resume carries on the run runID from the Run State its last Commit stored,
+// on the Engine's Store: the run a failure, a cancellation, a lost Execution
+// Session or a crashed worker stopped. It executes the Workflow Definition the
+// Run State holds, the one the run started with, so no resume meets another.
+// It executes at least once every Step whose success was not committed, and
+// never one whose success was.
 //
 // Before any Step runs, Resume refuses the run, returning a zero Result and an
 // error, when:
@@ -73,13 +74,13 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //   - no Run State is stored for runID: ErrNoRunState;
 //   - the Run State the Session loaded names a run other than runID:
 //     *RunIDMismatchError;
-//   - def's id or version is not the one the Run State names:
-//     *VersionMismatchError;
+//   - the Run State holds no definition, or one hatua.LoadDefinition refuses:
+//     *InvalidRunStateError;
 //   - the Run State is marked finished: ErrRunFinished;
 //   - the Run State holds a `core.repeat` or `core.for_each` whose Next pass
 //     is below 0, or a `core.for_each` of def whose Next pass is past the end
 //     of the list it stored: *InvalidRunStateError;
-//   - def is refused as Run refuses it: *InvalidDefinitionError,
+//   - the definition is refused as Run refuses it: *InvalidDefinitionError,
 //     *UnsupportedStepError, *MissingHandlersError
 //     or *UnsafeIDError;
 //   - a Branch of a concurrent fork in progress holds progress whose writes
@@ -96,14 +97,15 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // them. A variable a failed `core.try` attempt wrote after that Commit is not
 // among them: what was not committed did not happen.
 //
-// It then walks def from the root Board as Run does, by Path:
+// It then walks the definition from the root Board as Run does, by Path:
 //
 //   - a Step whose success the Run State holds is not run: the output it
 //     recorded is replayed into the Scope, and a container or Block call so
 //     held is skipped whole;
 //   - a `core.fork` with `concurrent: false` in progress runs the Branches it
 //     selected, evaluating no `when`, from the first that had not finished,
-//     each finished one's writes already in the Board's variables;
+//     each finished one's writes already in the Board's variables and its
+//     Steps' accounts already in the record;
 //   - a concurrent `core.fork` in progress runs every Branch it selected,
 //     evaluating no `when`, each from the Board's variables as the fork
 //     started, finished Branches included. Within a Branch a Step whose
@@ -115,10 +117,12 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //     fork's starting variables and the outputs replayed before it — true
 //     unless it calls an impure function;
 //   - a `core.repeat` or `core.for_each` in progress continues at the pass it
-//     stored, a `core.for_each` over the list it stored, and a `core.repeat`
-//     counting the passes it already ran against its ceiling;
+//     stored, after the passes it completed in the record, a `core.for_each`
+//     over the list it stored, and a `core.repeat` counting the passes it
+//     already ran against its ceiling;
 //   - a `core.try` whose handler had started runs its handler again with the
-//     failure it caught, never its body; any other `core.try` in progress
+//     failure it caught, never its body, the record holding the body's
+//     accounts as its last attempt left them; any other `core.try` in progress
 //     runs its body from its first attempt, with a fresh budget of
 //     `attempts`;
 //   - a Block call in progress is re-entered with the params and variables it
@@ -156,31 +160,34 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // journal entry numbered on from the stored JournalSeq, and the run ends,
 // returns and reports its error exactly as Run does.
 //
-// The resumed run's Workflow Execution is built afresh, and emitted through
-// WithRecorder as it changes, as a fresh run's is: it starts when Resume
-// does, and holds what this walk did. A Step it replayed is marked succeeded
-// with the output it recorded, and no resolved input; the Steps inside a
-// container it skipped whole, which the Run State no longer holds, are
-// skipped; a loop lists the passes this walk ran, each under its own index.
-// Result.Steps lists replayed Steps as completed, where the walk reached them.
-func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string) (Result, error) {
+// The resumed run's Workflow Execution is continuous with the one the run
+// emitted before it stopped, and emitted through WithRecorder as it changes:
+// it starts when the run started, and a Step whose success the Run State
+// holds keeps the account it was given as it succeeded — its resolved input,
+// its output, how long it ran, and for a container its children's and its
+// passes' — as does each Step listed flat after it. A container in progress
+// is restarted in the record as the walk re-enters it, keeping what it
+// recorded at its last commit point. Result.Steps lists replayed Steps as
+// completed, where the walk reached them.
+func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	if runID == "" {
 		return Result{}, ErrNoRunID
 	}
 	if e.store == nil {
 		return Result{}, ErrNoStoreToResume
 	}
-	ctx, end := enterRun(ctx, def, runID)
+	ctx, end := enterRun(ctx, runID)
 	defer end()
 	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
 	if err != nil {
 		return Result{}, fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
 	}
-	state, handlers, err := e.resumable(ctx, session, def, runID)
+	state, def, handlers, err := e.resumable(ctx, session, runID)
 	if err != nil {
 		closeSession(ctx, session, e.sessionTTL)
 		return Result{}, err
 	}
+	setWorkflow(ctx, def)
 
 	in := RunInput{RunID: runID, Trigger: state.Trigger, Payload: state.Payload, Run: state.Run, Now: state.Now}
 	triggerKey.Set(ctx, in.Trigger)
@@ -202,35 +209,51 @@ func (e *Engine) Resume(ctx context.Context, def hatua.Definition, runID string)
 	return e.walk(ctx, def, in, handlers, scope, persist, true)
 }
 
-// resumable loads the Run State of runID through session and checks def may
-// carry it on, returning the Handlers check looked up for def.
-func (e *Engine) resumable(ctx context.Context, session Session, def hatua.Definition, runID string) (RunState, map[string]Handler, error) {
+// resumable loads the Run State of runID through session, and the definition
+// it holds, and checks the run may be carried on, returning the Handlers
+// check looked up for the definition.
+func (e *Engine) resumable(ctx context.Context, session Session, runID string) (RunState, hatua.Definition, map[string]Handler, error) {
 	state, err := session.Load(ctx)
 	if err != nil {
-		return RunState{}, nil, fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
+		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
 	}
 	if state.RunID != runID {
-		return RunState{}, nil, &RunIDMismatchError{RunID: runID, Stored: state.RunID}
+		return RunState{}, hatua.Definition{}, nil, &RunIDMismatchError{RunID: runID, Stored: state.RunID}
 	}
-	stored := hatua.WorkflowRef{ID: state.WorkflowID, Version: state.WorkflowVersion}
-	given := hatua.WorkflowRef{ID: def.ID, Version: def.Version}
-	if stored != given {
-		return RunState{}, nil, &VersionMismatchError{RunID: runID, Stored: stored, Given: given}
+	def, err := snapshot(runID, state.Definition)
+	if err != nil {
+		return RunState{}, hatua.Definition{}, nil, err
 	}
 	if state.Status != "" {
-		return RunState{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
+		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
 	if err := validLoops(def, runID, state.Loops); err != nil {
-		return RunState{}, nil, err
+		return RunState{}, hatua.Definition{}, nil, err
 	}
 	handlers, err := e.check(def)
 	if err != nil {
-		return RunState{}, nil, err
+		return RunState{}, hatua.Definition{}, nil, err
 	}
 	if err := rederivable(def, runID, state); err != nil {
-		return RunState{}, nil, err
+		return RunState{}, hatua.Definition{}, nil, err
 	}
-	return state, handlers, nil
+	return state, def, handlers, nil
+}
+
+// snapshot loads source, the definition a Run State holds, refusing with an
+// *InvalidRunStateError a Run State holding none or one the SDK refuses.
+func snapshot(runID, source string) (hatua.Definition, error) {
+	invalid := &InvalidRunStateError{RunID: runID, Field: "definition"}
+	if source == "" {
+		invalid.Reason = "is empty: there is no definition to resume"
+		return hatua.Definition{}, invalid
+	}
+	def, err := hatua.LoadDefinition([]byte(source))
+	if err != nil {
+		invalid.Reason = fmt.Sprintf("does not load: %v", err)
+		return hatua.Definition{}, invalid
+	}
+	return *def, nil
 }
 
 // rederivable refuses, with an *UnresumableBranchError, a Run State holding

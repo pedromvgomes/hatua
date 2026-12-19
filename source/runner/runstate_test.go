@@ -365,7 +365,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 		t.Error("handlerContext changed the context")
 	}
 	p.start("s")
-	p.succeeded(nil, step, "s", nil)
+	p.succeeded(nil, nil, step, "s", nil)
 	p.ended(step, "s", nil)
 	p.forked("s", []int{0}, nil, false)
 	p.enterBranch(&walk{fork: "s"}, &variables{})
@@ -373,11 +373,11 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.enterBody(nil, "s")
 	p.leaveBody(nil, "s")
 	p.retry(nil, "s")
-	p.handling(nil, "s", map[string]any{"message": "x"})
+	p.handling(nil, nil, hatua.Step{}, "s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
 	for name, err := range map[string]error{
-		"passed":   p.passed(ctx, nil, "s", 1),
-		"branched": p.branched(ctx, nil, "s", 1),
+		"passed":   p.passed(ctx, nil, nil, hatua.Step{}, "s", 1),
+		"branched": p.branched(ctx, nil, nil, hatua.Step{}, "s", 1),
 		"commit":   p.commit(ctx),
 		"finish":   p.finish(ctx, StatusSucceeded),
 	} {
@@ -429,7 +429,7 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 		t.Errorf("a re-entered Block call's variables = %v, want o = 1", got)
 	}
 
-	p.succeeded(nil, hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
+	p.succeeded(nil, nil, hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
 	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the call succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
 	}
@@ -461,7 +461,7 @@ func TestAFinishedBranchLeavesNoLiveVariablesBehind(t *testing.T) {
 		t.Fatalf("the running Branch's variables = %v, want b = 1", got)
 	}
 
-	if err := p.branched(context.Background(), nil, "split", 1); err != nil {
+	if err := p.branched(context.Background(), nil, nil, hatua.Step{}, "split", 1); err != nil {
 		t.Fatalf("branched: %v", err)
 	}
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
@@ -479,7 +479,7 @@ func TestAFinishedForkLeavesNoLiveVariablesBehind(t *testing.T) {
 	branch.set("b", 1)
 	p := branchPersister(branch)
 
-	p.succeeded(nil, hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
+	p.succeeded(nil, nil, hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the fork succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
 	}
@@ -543,13 +543,15 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		},
 		"a fork's finished Branch": func(p *persister, path Path) {
 			p.forked(path, []int{0, 1}, nil, false)
-			_ = p.branched(ctx, nil, path, 1)
+			_ = p.branched(ctx, nil, nil, hatua.Step{}, path, 1)
 		},
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
-		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, path, 1) },
-		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, path, 1) },
-		"a try's handling":       func(p *persister, path Path) { p.handling(nil, path, map[string]any{"message": "x"}) },
-		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
+		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, nil, hatua.Step{}, path, 1) },
+		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, nil, hatua.Step{}, path, 1) },
+		"a try's handling": func(p *persister, path Path) {
+			p.handling(nil, nil, hatua.Step{}, path, map[string]any{"message": "x"})
+		},
+		"a Block call": func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
@@ -574,7 +576,7 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *testing.T) {
 	paths := []Path{"rep", "rep#1.a", "rep#1.inner#0.x", "rep#1.call.block/y", "next"}
 	p := indexedPersister(paths)
-	if err := p.untilHeld(context.Background(), nil, "rep", 2); err != nil {
+	if err := p.untilHeld(context.Background(), nil, nil, hatua.Step{}, "rep", 2); err != nil {
 		t.Fatalf("untilHeld: %v", err)
 	}
 	kept := []Path{"next", "rep"}
@@ -724,12 +726,12 @@ func driveWalk(ctx context.Context, p *persister, i int) error {
 		}
 		p.start(path)
 		vars.set("v", pass)
-		p.succeeded(w, step, path, map[string]any{"pass": pass})
+		p.succeeded(nil, w, step, path, map[string]any{"pass": pass})
 		p.ended(step, path, nil)
 		if err := p.commit(ctx); err != nil {
 			return err
 		}
-		if err := p.passed(ctx, w, loop, pass+1); err != nil {
+		if err := p.passed(ctx, nil, w, hatua.Step{}, loop, pass+1); err != nil {
 			return err
 		}
 	}

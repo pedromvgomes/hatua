@@ -27,14 +27,26 @@ func TestSessionLostErrorNamesTheRunAndWhatTheSessionReported(t *testing.T) {
 	}
 }
 
-func TestVersionMismatchErrorNamesTheRunAndBothDefinitions(t *testing.T) {
-	err := &VersionMismatchError{
-		RunID:  "run_1",
-		Stored: hatua.WorkflowRef{ID: "wf", Version: 1},
-		Given:  hatua.WorkflowRef{ID: "wf", Version: 2},
-	}
-	if got, want := err.Error(), `runner: run "run_1" executes workflow "wf" version 1, not "wf" version 2`; got != want {
-		t.Errorf("Error() = %q, want %q", got, want)
+func TestInvalidRunStateErrorNamesTheRunTheFieldAndWhy(t *testing.T) {
+	for name, c := range map[string]struct {
+		err  *InvalidRunStateError
+		want string
+	}{
+		"a field of the run": {
+			&InvalidRunStateError{RunID: "run_1", Field: "definition", Reason: "is empty: there is no definition to resume"},
+			`runner: resume run "run_1": run state definition is empty: there is no definition to resume`,
+		},
+		"an entry at a Path": {
+			&InvalidRunStateError{RunID: "run_1", Path: "each", Field: "loops.next", Value: -1, Reason: "is below 0"},
+			`runner: resume run "run_1": run state loops.next at "each" is -1, which is below 0`,
+		},
+	} {
+		if got := c.err.Error(); got != c.want {
+			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)
+		}
+		if !errors.Is(c.err, ErrInvalidRunState) {
+			t.Errorf("%s: does not match ErrInvalidRunState", name)
+		}
 	}
 }
 

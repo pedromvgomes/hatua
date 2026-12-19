@@ -2,15 +2,20 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	hatua "hatua.dev/go"
 )
@@ -307,7 +312,7 @@ func TestResumeCarriesOnARunInterruptedAtEachStepKind(t *testing.T) {
 			h := newResumeHarness(tc.stopAt)
 			engine, store := interrupt(t, h, def)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 			}
@@ -346,7 +351,7 @@ func TestResumeRetriesAStepWhoseSuccessWasNotCommitted(t *testing.T) {
 		t.Fatalf("Run = %s, %v; want failed with a lost session", first.Status, err)
 	}
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -371,7 +376,7 @@ func TestResumeReplaysCommittedStepsIntoTheRecord(t *testing.T) {
 	engine, _ := interrupt(t, h, def, WithRecorder(func(x hatua.Execution) { emitted = append(emitted, x) }))
 	emitted = nil
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
@@ -383,19 +388,22 @@ func TestResumeReplaysCommittedStepsIntoTheRecord(t *testing.T) {
 		t.Errorf("record names run %q, workflow %+v, trigger %+v", x.RunID, x.Workflow, x.Trigger)
 	}
 	lookup := stepRun(t, x.Steps, "lookup")
-	if lookup.Status != hatua.StepSucceeded || lookup.ResolvedInput != nil ||
+	if lookup.Status != hatua.StepSucceeded || !reflect.DeepEqual(lookup.ResolvedInput, map[string]any{"name": "Ada"}) ||
 		!reflect.DeepEqual(lookup.Output, map[string]any{"customer": "cust-Ada"}) {
-		t.Errorf("replayed lookup = %+v, want succeeded with its output and no input", lookup)
+		t.Errorf("replayed lookup = %+v, want succeeded with the input it resolved and its output", lookup)
 	}
 	if split := stepRun(t, x.Steps, "split"); split.Status != hatua.StepSucceeded {
 		t.Errorf("replayed fork = %s, want succeeded", split.Status)
 	}
-	if vip := stepRun(t, x.Steps, "vip"); vip.Status != hatua.StepSkipped {
-		t.Errorf("a Step inside a container replayed whole = %s, want skipped", vip.Status)
+	if vip := stepRun(t, x.Steps, "vip"); vip.Status != hatua.StepSucceeded || !reflect.DeepEqual(vip.ResolvedInput, map[string]any{"to": "cust-Ada"}) {
+		t.Errorf("a Step inside a container replayed whole = %+v, want succeeded with the input it resolved", vip)
 	}
-	for id, status := range map[string]hatua.StepStatus{"inside": hatua.StepSkipped, "warn": hatua.StepSucceeded, "guard": hatua.StepSucceeded} {
+	if passes := stepRun(t, x.Steps, "loop").Iterations; len(passes) != 3 {
+		t.Errorf("replayed repeat lists %d passes, want the 3 it ran", len(passes))
+	}
+	for id, status := range map[string]hatua.StepStatus{"inside": hatua.StepSucceeded, "risky": hatua.StepFailed, "warn": hatua.StepSucceeded, "guard": hatua.StepSucceeded} {
 		if got := stepRun(t, x.Steps, id).Status; got != status {
-			t.Errorf("%s = %s, want %s", id, got, status)
+			t.Errorf("%s = %s, want %s, as the try's last attempt left it", id, got, status)
 		}
 	}
 	ids := []string{}
@@ -442,7 +450,7 @@ func TestResumeHoldsARepeatToTheCeilingItStartedCounting(t *testing.T) {
 
 	h := newResumeHarness("spin#1.ping")
 	engine, _ := interrupt(t, h, def, ceiling)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if !errors.As(err, &ceilingErr) || result.FailedStep != "spin" {
 		t.Fatalf("Resume = %v at %q, want the repeat ceiling at spin", err, result.FailedStep)
 	}
@@ -453,7 +461,7 @@ func TestResumeHoldsARepeatToTheCeilingItStartedCounting(t *testing.T) {
 
 	// A run stopped by the ceiling is unfinished, and resuming it reaches the
 	// ceiling again without running another pass.
-	again, err := engine.Resume(context.Background(), def, "run_1")
+	again, err := engine.Resume(context.Background(), "run_1")
 	if !errors.As(err, &ceilingErr) || !reflect.DeepEqual(again.Vars, want.Vars) {
 		t.Fatalf("second Resume = %v with vars %v, want the ceiling at once", err, again.Vars)
 	}
@@ -468,14 +476,14 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 	t.Run("no run id", func(t *testing.T) {
 		store, _ := newSpyStore()
 		engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
-		if _, err := engine.Resume(context.Background(), def, ""); !errors.Is(err, ErrNoRunID) {
+		if _, err := engine.Resume(context.Background(), ""); !errors.Is(err, ErrNoRunID) {
 			t.Fatalf("Resume = %v, want ErrNoRunID", err)
 		}
 	})
 
 	t.Run("no store", func(t *testing.T) {
 		engine, _ := storeEngine(t, standardHandlers(&recorder{}), nil)
-		if _, err := engine.Resume(context.Background(), def, "run_1"); !errors.Is(err, ErrNoStoreToResume) {
+		if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrNoStoreToResume) {
 			t.Fatalf("Resume = %v, want ErrNoStoreToResume", err)
 		}
 	})
@@ -483,7 +491,7 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 	t.Run("no run state", func(t *testing.T) {
 		store, _ := newSpyStore()
 		engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
-		result, err := engine.Resume(context.Background(), def, "run_1")
+		result, err := engine.Resume(context.Background(), "run_1")
 		if !errors.Is(err, ErrNoRunState) || !reflect.DeepEqual(result, Result{}) {
 			t.Fatalf("Resume = %+v, %v; want the zero Result and ErrNoRunState", result, err)
 		}
@@ -494,25 +502,32 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		session.Close(context.Background())
 	})
 
-	t.Run("another definition", func(t *testing.T) {
-		h := newResumeHarness("notify")
-		engine, store := interrupt(t, h, def)
-		other := def
-		other.Version = 2
-		_, err := engine.Resume(context.Background(), other, "run_1")
-		var mismatch *VersionMismatchError
-		if !errors.As(err, &mismatch) {
-			t.Fatalf("Resume = %v, want a *VersionMismatchError", err)
-		}
-		wantErr := VersionMismatchError{RunID: "run_1", Stored: hatua.WorkflowRef{ID: "wf_flow", Version: 1}, Given: hatua.WorkflowRef{ID: "wf_flow", Version: 2}}
-		if *mismatch != wantErr {
-			t.Errorf("mismatch = %+v, want %+v", *mismatch, wantErr)
-		}
-		if h.calls["notify"] != 1 {
-			t.Errorf("notify ran %d times, want only the interrupted call", h.calls["notify"])
-		}
-		loadStored(t, store, "run_1")
-	})
+	for name, c := range map[string]struct {
+		definition string
+		reason     string
+	}{
+		"no definition":                {"", "is empty"},
+		"a definition that won't load": {"id: wf_flow\nsteps: oops\n", "does not load"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store := NewMemoryStore()
+			commitRunState(t, store, RunState{RunID: "run_1", Definition: c.definition, Trigger: "start", Now: startInput().Now})
+			rec := &recorder{}
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+			result, err := engine.Resume(context.Background(), "run_1")
+			var invalid *InvalidRunStateError
+			if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalidRunState) || !reflect.DeepEqual(result, Result{}) {
+				t.Fatalf("Resume = %+v, %v; want the zero Result and an *InvalidRunStateError", result, err)
+			}
+			if invalid.Field != "definition" || invalid.Path != "" || !strings.HasPrefix(invalid.Reason, c.reason) {
+				t.Errorf("refused with %+v, want the definition refused as %q", *invalid, c.reason)
+			}
+			if got := rec.verbs(); len(got) != 0 {
+				t.Errorf("handlers called = %v, want none", got)
+			}
+			loadStored(t, store, "run_1")
+		})
+	}
 
 	t.Run("a finished run", func(t *testing.T) {
 		store, _ := newSpyStore()
@@ -521,7 +536,7 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 			t.Fatalf("Run: %v", err)
 		}
-		if _, err := engine.Resume(context.Background(), def, "run_1"); !errors.Is(err, ErrRunFinished) {
+		if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrRunFinished) {
 			t.Fatalf("Resume = %v, want ErrRunFinished", err)
 		}
 		if got := len(rec.verbs()); got != 2 {
@@ -538,19 +553,19 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 			t.Fatalf("StartSession: %v", err)
 		}
 		defer held.Close(context.Background())
-		if _, err := engine.Resume(context.Background(), def, "run_1"); !errors.Is(err, ErrSessionHeld) {
+		if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrSessionHeld) {
 			t.Fatalf("Resume = %v, want ErrSessionHeld", err)
 		}
 	})
 
 	t.Run("another run's state", func(t *testing.T) {
 		inner := NewMemoryStore()
-		storeRunState(t, inner, RunState{
-			RunID: "run_2", WorkflowID: "wf_flow", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+		storeRunState(t, inner, def, RunState{
+			RunID: "run_2", Trigger: "start", Now: startInput().Now,
 		})
 		rec := &recorder{}
 		engine, _ := storeEngine(t, standardHandlers(rec), misKeyedStore{Store: inner, run: "run_2"})
-		result, err := engine.Resume(context.Background(), def, "run_1")
+		result, err := engine.Resume(context.Background(), "run_1")
 		var mismatch *RunIDMismatchError
 		if !errors.As(err, &mismatch) || !errors.Is(err, ErrRunIDMismatch) || !reflect.DeepEqual(result, Result{}) {
 			t.Fatalf("Resume = %+v, %v; want the zero Result and a *RunIDMismatchError", result, err)
@@ -567,13 +582,14 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		loadStored(t, inner, "run_2")
 	})
 
-	t.Run("an invalid definition", func(t *testing.T) {
-		h := newResumeHarness("notify")
-		engine, store := interrupt(t, h, def)
-		broken := def
-		broken.Steps = append([]hatua.Step{{ID: "lookup", Use: "component.crm.lookup@1"}}, def.Steps...)
+	t.Run("a definition the engine refuses", func(t *testing.T) {
+		store := NewMemoryStore()
+		broken := loadDefinition(t, flowDefinition)
+		broken.Steps[0].Use = "component.crm.unknown@1"
+		storeRunState(t, store, broken, RunState{RunID: "run_1", Trigger: "start", Now: startInput().Now})
+		engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
 		var invalid *InvalidDefinitionError
-		if _, err := engine.Resume(context.Background(), broken, "run_1"); !errors.As(err, &invalid) {
+		if _, err := engine.Resume(context.Background(), "run_1"); !errors.As(err, &invalid) {
 			t.Fatalf("Resume = %v, want an *InvalidDefinitionError", err)
 		}
 		loadStored(t, store, "run_1")
@@ -598,7 +614,7 @@ func TestResumeOfARunThatFailedRunsTheFailedStepAgain(t *testing.T) {
 		t.Fatalf("Run = %s, want failed", result.Status)
 	}
 	fail = false
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || !result.Ended {
 		t.Fatalf("Resume = %+v, %v; want succeeded at the end", result, err)
 	}
@@ -613,22 +629,23 @@ func TestResumeOfARunThatFailedRunsTheFailedStepAgain(t *testing.T) {
 }
 
 func TestResumeRefusesAnIDHoldingAPathSeparator(t *testing.T) {
-	def := loadDefinition(t, flowDefinition)
-	h := newResumeHarness("notify")
-	engine, store := interrupt(t, h, def)
+	h := newResumeHarness("")
+	store := NewMemoryStore()
 	unsafe := loadDefinition(t, flowDefinition)
 	unsafe.Steps[2].ID = "do.ne"
+	storeRunState(t, store, unsafe, RunState{RunID: "run_1", Trigger: "start", Now: startInput().Now})
+	engine, _ := storeEngine(t, h.handlers(), store)
 
-	result, err := engine.Resume(context.Background(), unsafe, "run_1")
-	var refused *UnsafeIDError
-	if !errors.As(err, &refused) || !errors.Is(err, ErrUnsafeID) || !reflect.DeepEqual(result, Result{}) {
-		t.Fatalf("Resume = %+v, %v; want the zero Result and an *UnsafeIDError", result, err)
+	result, err := engine.Resume(context.Background(), "run_1")
+	var refused *InvalidRunStateError
+	if !errors.As(err, &refused) || !reflect.DeepEqual(result, Result{}) {
+		t.Fatalf("Resume = %+v, %v; want the zero Result and an *InvalidRunStateError", result, err)
 	}
-	if refused.ID != "do.ne" {
-		t.Errorf("refused id %q, want do.ne", refused.ID)
+	if refused.Field != "definition" || !strings.Contains(refused.Reason, `"do.ne"`) {
+		t.Errorf("refused %+v, want the definition refused for do.ne", *refused)
 	}
-	if h.calls["notify"] != 1 {
-		t.Errorf("notify ran %d times, want only the interrupted call", h.calls["notify"])
+	if len(h.calls) != 0 {
+		t.Errorf("handler calls = %v, want none", h.calls)
 	}
 	loadStored(t, store, "run_1")
 }
@@ -636,7 +653,7 @@ func TestResumeRefusesAnIDHoldingAPathSeparator(t *testing.T) {
 func TestResumeOfAnUnknownRunLeavesNothingInAMemoryStore(t *testing.T) {
 	store := NewMemoryStore()
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
-	if _, err := engine.Resume(context.Background(), loadDefinition(t, flowDefinition), "run_1"); !errors.Is(err, ErrNoRunState) {
+	if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Resume = %v, want ErrNoRunState", err)
 	}
 	if runs, holders := storedRuns(store); runs != 0 || holders != 0 {
@@ -644,24 +661,24 @@ func TestResumeOfAnUnknownRunLeavesNothingInAMemoryStore(t *testing.T) {
 	}
 }
 
-func TestResumeMarksAReplayedStepRunningThenSucceededInTheRecord(t *testing.T) {
+func TestResumeRestoresAReplayedStepAsItRanAndNeverMarksItRunning(t *testing.T) {
 	def := loadDefinition(t, flowDefinition)
 	h := newResumeHarness("notify")
 	var emitted emissions
 	engine, _ := interrupt(t, h, def, WithClock(tickingClock()), WithRecorder(emitted.emit))
+	before := stepRun(t, emitted.got[len(emitted.got)-1].Steps, "lookup")
 	emitted.got = nil
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
-	lookup := stepRun(t, result.Execution.Steps, "lookup")
-	if lookup.Status != hatua.StepSucceeded || lookup.DurationMS != 1 {
-		t.Errorf("replayed lookup = %s after %vms, want succeeded after the 1ms between its start and its end", lookup.Status, lookup.DurationMS)
+	if lookup := stepRun(t, result.Execution.Steps, "lookup"); !reflect.DeepEqual(lookup, before) {
+		t.Errorf("replayed lookup = %+v, want it as the interrupted run recorded it: %+v", lookup, before)
 	}
 	outlines := emitted.outlines()
-	if !slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "lookup=running") }) {
-		t.Errorf("emitted %v, want lookup marked running before it succeeded", outlines)
+	if slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "lookup=running") }) {
+		t.Errorf("emitted %v, want lookup never running again", outlines)
 	}
 }
 
@@ -705,7 +722,7 @@ func TestResumeReplaysTheOutputsOfACoreMapAndABlockCallIntoTheScope(t *testing.T
 	h := newResumeHarness("notify")
 	engine, _ := interrupt(t, h, def)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -728,7 +745,7 @@ func TestResumeRecordsTheInputAContainerInProgressStored(t *testing.T) {
 		t.Run(c.step, func(t *testing.T) {
 			h := newResumeHarness(c.stopAt)
 			engine, _ := interrupt(t, h, def)
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil {
 				t.Fatalf("Resume: %v", err)
 			}
@@ -783,9 +800,22 @@ func (s misKeyedStore) StartSession(ctx context.Context, _ string, ttl time.Dura
 	return s.Store.StartSession(ctx, s.run, ttl)
 }
 
-// storeRunState commits state as the Run State of state.RunID in store, as a
-// worker that stopped after its first commit leaves it.
-func storeRunState(t *testing.T, store Store, state RunState) {
+// storeRunState commits state, holding def as its definition, as the Run State
+// of state.RunID in store, as a worker that stopped after its first commit
+// leaves it.
+func storeRunState(t *testing.T, store Store, def hatua.Definition, state RunState) {
+	t.Helper()
+	source, err := yaml.Marshal(def)
+	if err != nil {
+		t.Fatalf("write the definition: %v", err)
+	}
+	state.Definition = string(source)
+	commitRunState(t, store, state)
+}
+
+// commitRunState commits state as the Run State of state.RunID in store,
+// whatever definition it holds.
+func commitRunState(t *testing.T, store Store, state RunState) {
 	t.Helper()
 	ctx := context.Background()
 	session, err := store.StartSession(ctx, state.RunID, testTTL)
@@ -803,14 +833,14 @@ func TestResumeOfAForkWhoseStoredBranchIsNoneOfItsBranchesRunsNone(t *testing.T)
 	for _, taken := range []int{-1, 2} {
 		t.Run(fmt.Sprint(taken), func(t *testing.T) {
 			store := NewMemoryStore()
-			storeRunState(t, store, RunState{
-				RunID: "run_1", WorkflowID: "wf_fork", WorkflowVersion: 1, Trigger: "start",
+			storeRunState(t, store, def, RunState{
+				RunID: "run_1", Trigger: "start",
 				Now: startInput().Now, Vars: map[string]any{"flag": true}, Forks: map[Path]ForkState{"split": {Branches: []int{taken}}},
 			})
 			rec := &recorder{}
 			engine, _ := storeEngine(t, standardHandlers(rec), store)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 			}
@@ -888,7 +918,7 @@ func TestResumeOfAForkCarriesOnFromTheBranchThatWasRunning(t *testing.T) {
 			h := newResumeHarness(stopAt)
 			engine, store := interrupt(t, h, def)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 			}
@@ -901,7 +931,7 @@ func TestResumeOfAForkCarriesOnFromTheBranchThatWasRunning(t *testing.T) {
 	}
 }
 
-func TestRunCommitsAFinishedBranchWithTheBoardVariablesItMerged(t *testing.T) {
+func TestRunCommitsAFinishedBranchWithTheBoardVariablesAndTheRecordItLeft(t *testing.T) {
 	store, _ := newSpyStore()
 	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
 	if _, err := engine.Run(context.Background(), loadDefinition(t, branchesDefinition), startInput()); err != nil {
@@ -919,6 +949,18 @@ func TestRunCommitsAFinishedBranchWithTheBoardVariablesItMerged(t *testing.T) {
 		t.Fatal("no commit records the first Branch finished")
 	}
 	fork := between.Forks["split"]
+	statuses := map[string]hatua.StepStatus{}
+	for _, account := range fork.Record {
+		statuses[account.ID] = account.Status
+	}
+	wantStatuses := map[string]hatua.StepStatus{
+		"split": hatua.StepRunning, "one": hatua.StepSucceeded, "first_wrote": hatua.StepSucceeded, "first_mark": hatua.StepSucceeded,
+		"saw": hatua.StepPending, "two": hatua.StepPending, "second_wrote": hatua.StepPending,
+	}
+	if !reflect.DeepEqual(statuses, wantStatuses) {
+		t.Errorf("fork record = %v, want %v", statuses, wantStatuses)
+	}
+	fork.Record = nil
 	wantFork := ForkState{Branches: []int{0, 1}, Next: 1, Base: map[string]any{"last": "start", "seen": "", "first": ""}}
 	if !reflect.DeepEqual(fork, wantFork) {
 		t.Errorf("fork progress =\n%#v\nwant\n%#v", fork, wantFork)
@@ -1006,8 +1048,8 @@ func TestAForkCommitsBetweenItsSelectedBranchesAndNeverAfterTheLast(t *testing.T
 func TestResumeBetweenBranchesRunsOnlyTheBranchesNotFinished(t *testing.T) {
 	def := loadDefinition(t, branchesDefinition)
 	store := NewMemoryStore()
-	storeRunState(t, store, RunState{
-		RunID: "run_1", WorkflowID: "wf_branches", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+	storeRunState(t, store, def, RunState{
+		RunID: "run_1", Trigger: "start", Now: startInput().Now,
 		Vars: map[string]any{"last": "to one", "seen": "", "first": "done"},
 		Forks: map[Path]ForkState{"split": {
 			Branches: []int{0, 1}, Next: 1,
@@ -1017,7 +1059,7 @@ func TestResumeBetweenBranchesRunsOnlyTheBranchesNotFinished(t *testing.T) {
 	h := newResumeHarness("")
 	engine, _ := storeEngine(t, h.handlers(), store)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1058,7 +1100,7 @@ func TestResumeReadsTheRunContextAndInstantTheRunStartedWith(t *testing.T) {
 
 	h := newResumeHarness("lookup")
 	engine, _ := interrupt(t, h, def)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1100,7 +1142,7 @@ func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 		t.Fatalf("interrupted run = %s, want cancelled", result.Status)
 	}
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	var lost *SessionLostError
 	if !errors.As(cause, &lost) {
 		t.Fatalf("handler's context cause = %v, want a *SessionLostError", cause)
@@ -1162,7 +1204,7 @@ steps:
 // returns it.
 func loopsState(loops map[Path]LoopState) RunState {
 	return RunState{
-		RunID: "run_1", WorkflowID: "wf_loops", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+		RunID: "run_1", Trigger: "start", Now: startInput().Now,
 		Vars: map[string]any{"items": []any{"a", "b"}, "done": true}, Loops: loops,
 	}
 }
@@ -1207,11 +1249,11 @@ func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := NewMemoryStore()
-			storeRunState(t, store, loopsState(c.loops))
+			storeRunState(t, store, def, loopsState(c.loops))
 			rec := &recorder{}
 			engine, _ := storeEngine(t, standardHandlers(rec), store)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			var invalid *InvalidRunStateError
 			if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalidRunState) || !reflect.DeepEqual(result, Result{}) {
 				t.Fatalf("Resume = %+v, %v; want the zero Result and an *InvalidRunStateError", result, err)
@@ -1233,14 +1275,14 @@ func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
 func TestResumeCarriesOnAForEachWhoseStoredProgressIsTheEndOfItsList(t *testing.T) {
 	def := loadDefinition(t, loopsDefinition)
 	store := NewMemoryStore()
-	storeRunState(t, store, loopsState(map[Path]LoopState{
+	storeRunState(t, store, def, loopsState(map[Path]LoopState{
 		"each":  {Next: 2, Items: []any{"a", "b"}},
 		"again": {Next: 1},
 	}))
 	rec := &recorder{}
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1279,11 +1321,11 @@ func TestResumeRunsALoopFromItsFirstPassWhenStoredProgressIsZero(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			store := NewMemoryStore()
-			storeRunState(t, store, loopsState(c.loops))
+			storeRunState(t, store, def, loopsState(c.loops))
 			rec := &recorder{}
 			engine, _ := storeEngine(t, standardHandlers(rec), store)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			var invalid *InvalidRunStateError
 			if errors.As(err, &invalid) {
 				t.Fatalf("Resume refused progress 0: %v", err)
@@ -1358,7 +1400,7 @@ func TestResumeEndsWithTheOutcomeOfAnUninterruptedRun(t *testing.T) {
 				t.Fatalf("interrupted run stored outcome %#v, want none", state.Outcome)
 			}
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded || !result.Ended {
 				t.Fatalf("Resume = %s, ended %t, %v; want succeeded at the end", result.Status, result.Ended, err)
 			}
@@ -1389,7 +1431,7 @@ func TestAFinishedRunStoresItsOutcomeAndIsNotResumed(t *testing.T) {
 	if state.Status != StatusSucceeded || !reflect.DeepEqual(state.Outcome, result.Outcome) || state.Outcome == nil {
 		t.Fatalf("stored run state = %q with outcome %#v, want succeeded with %#v", state.Status, state.Outcome, result.Outcome)
 	}
-	if _, err := engine.Resume(context.Background(), def, "run_1"); !errors.Is(err, ErrRunFinished) {
+	if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrRunFinished) {
 		t.Fatalf("Resume = %v, want ErrRunFinished", err)
 	}
 }
@@ -1404,7 +1446,7 @@ func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"done": nil}
 	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
@@ -1454,7 +1496,7 @@ func TestResumeOfARunACoreFailOrStopEndedRaisesTheSameErrorAgain(t *testing.T) {
 				t.Fatalf("journal = %v, want %v", got, want)
 			}
 
-			resumed, err := engine.Resume(context.Background(), def, "run_1")
+			resumed, err := engine.Resume(context.Background(), "run_1")
 			if err == nil || resumed.Status != StatusFailed || resumed.FailedStep != "halt" {
 				t.Fatalf("Resume = %s at %q, %v; want failed at halt again", resumed.Status, resumed.FailedStep, err)
 			}
@@ -1488,7 +1530,7 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"refuse": nil}
 	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
@@ -1522,7 +1564,7 @@ func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
 		t.Fatalf("Run = %s, %v; want cancelled during attempt 2", result.Status, err)
 	}
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1603,7 +1645,7 @@ func TestResumeOfAConcurrentForkEndsWithTheVariablesOfAnUninterruptedRun(t *test
 		t.Fatal("the second Branch's first write was not committed before the stop")
 	}
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1620,8 +1662,8 @@ func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testin
 	// The first Branch has committed every Step, and the second none: its
 	// mark_y may have written y, but the Run State holds only the fork's Base.
 	store := NewMemoryStore()
-	storeRunState(t, store, RunState{
-		RunID: "run_1", WorkflowID: "wf_concurrent", WorkflowVersion: 1, Trigger: "start",
+	storeRunState(t, store, def, RunState{
+		RunID: "run_1", Trigger: "start",
 		Payload: startInput().Payload, Now: startInput().Now,
 		Vars: map[string]any{"x": "base", "y": "base"},
 		Outputs: map[Path]map[string]any{
@@ -1639,7 +1681,7 @@ func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testin
 	h := newResumeHarness("")
 	engine, _ := storeEngine(t, h.handlers(), store)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1662,7 +1704,7 @@ func TestResumeCarriesOnAConcurrentBranchLoopThatWritesNoVariable(t *testing.T) 
 	h := newResumeHarness("split.each#1.ping")
 	engine, store := interrupt(t, h, def, WithMaxConcurrentBranches(1))
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1716,7 +1758,7 @@ func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T
 			engine, _ := interrupt(t, h, def, WithMaxConcurrentBranches(1))
 			before := maps.Clone(h.calls)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			var unresumable *UnresumableBranchError
 			if !errors.As(err, &unresumable) || !errors.Is(err, ErrUnresumableBranch) {
 				t.Fatalf("Resume = %s, %v; want an *UnresumableBranchError", result.Status, err)
@@ -1735,7 +1777,7 @@ func TestResumeRefusesAConcurrentBranchWhoseWritesCannotBeRederived(t *testing.T
 // concurrent fork split, which selected branches, holding outputs.
 func concurrentRunState(branches []int, outputs map[Path]map[string]any) RunState {
 	return RunState{
-		RunID: "run_1", WorkflowID: "wf_concurrent", WorkflowVersion: 1, Trigger: "start",
+		RunID: "run_1", Trigger: "start",
 		Payload: startInput().Payload, Now: startInput().Now,
 		Vars:    map[string]any{"x": "base", "y": "base"},
 		Outputs: outputs,
@@ -1749,7 +1791,7 @@ func concurrentRunState(branches []int, outputs map[Path]map[string]any) RunStat
 func TestResumeRecordsAndTracesEveryRewrittenVariableOfAConcurrentBranch(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	store := NewMemoryStore()
-	storeRunState(t, store, concurrentRunState([]int{0, 1}, map[Path]map[string]any{
+	storeRunState(t, store, def, concurrentRunState([]int{0, 1}, map[Path]map[string]any{
 		"lookup":       {"customer": "cust-Ada"},
 		"split.mark_x": nil,
 		"split.one":    {"sent": "to cust-Ada"},
@@ -1760,7 +1802,7 @@ func TestResumeRecordsAndTracesEveryRewrittenVariableOfAConcurrentBranch(t *test
 	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store,
 		WithClock(tickingClock()), WithRecorder(emitted.emit), WithMaxConcurrentBranches(1))
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1783,7 +1825,7 @@ func TestResumeFailsTheForkAtARewrittenVariableThatNoLongerResolves(t *testing.T
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	store := NewMemoryStore()
 	// note_x reads steps.one.sent, which the output one committed lacks.
-	storeRunState(t, store, concurrentRunState([]int{0}, map[Path]map[string]any{
+	storeRunState(t, store, def, concurrentRunState([]int{0}, map[Path]map[string]any{
 		"lookup":       {"customer": "cust-Ada"},
 		"split.mark_x": nil,
 		"split.one":    {"other": "to cust-Ada"},
@@ -1791,7 +1833,7 @@ func TestResumeFailsTheForkAtARewrittenVariableThatNoLongerResolves(t *testing.T
 	}))
 	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	var stepErr *StepError
 	if !errors.As(err, &stepErr) || stepErr.StepID != "note_x" || result.FailedStep != "note_x" {
 		t.Fatalf("Resume = %s at %q, %v; want failed at note_x", result.Status, result.FailedStep, err)
@@ -1807,13 +1849,13 @@ func TestResumeFailsTheForkAtARewrittenVariableThatNoLongerResolves(t *testing.T
 func TestResumeRunsNothingForABranchIndexTheForkDoesNotHave(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	store := NewMemoryStore()
-	storeRunState(t, store, concurrentRunState([]int{-1, 1, 2}, map[Path]map[string]any{
+	storeRunState(t, store, def, concurrentRunState([]int{-1, 1, 2}, map[Path]map[string]any{
 		"lookup": {"customer": "cust-Ada"},
 	}))
 	h := newResumeHarness("")
 	engine, _ := storeEngine(t, h.handlers(), store)
 
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1855,7 +1897,7 @@ func guardedFork(id string) string {
 // fork down to the loop reaches it.
 func guardedForksRunState(forks ...string) RunState {
 	state := RunState{
-		RunID: "run_1", WorkflowID: "wf_fork", WorkflowVersion: 1, Trigger: "start",
+		RunID: "run_1", Trigger: "start",
 		Payload: startInput().Payload, Now: startInput().Now,
 		Vars:    map[string]any{"x": "base", "y": "base"},
 		Outputs: map[Path]map[string]any{},
@@ -1877,14 +1919,14 @@ func TestResumeRefusesTheOutermostUnrederivableStepOfTheFirstFork(t *testing.T) 
 	state := guardedForksRunState("first", "second")
 	// A position naming no Step of the definition refuses nothing.
 	state.Outputs["first.a_ghost"] = nil
-	storeRunState(t, store, state)
+	storeRunState(t, store, def, state)
 	h := newResumeHarness("")
 	engine, _ := storeEngine(t, h.handlers(), store)
 
 	// Each Resume reads the forks out of a map afresh, so repeating it shows
 	// the refusal does not depend on the order the map yields them in.
 	for range 32 {
-		_, err := engine.Resume(context.Background(), def, "run_1")
+		_, err := engine.Resume(context.Background(), "run_1")
 		var unresumable *UnresumableBranchError
 		if !errors.As(err, &unresumable) {
 			t.Fatalf("Resume = %v; want an *UnresumableBranchError", err)
@@ -1907,10 +1949,10 @@ func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	rec := &recorder{}
 	store, _ := newSpyStore()
 	engine, def := unsupportedTriggerEngine(t, rec, WithStore(store))
-	storeRunState(t, store, RunState{
-		RunID: "run_1", WorkflowID: "wf_v2", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+	storeRunState(t, store, def, RunState{
+		RunID: "run_1", Trigger: "start", Now: startInput().Now,
 	})
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	wantUnknownTriggerVersion(t, result, err, rec)
 }
 
@@ -1920,13 +1962,181 @@ func TestResumeRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 			rec := &recorder{}
 			store, _ := newSpyStore()
 			engine, def := r.versionEngine(t, rec, WithStore(store))
-			storeRunState(t, store, RunState{
-				RunID: "run_1", WorkflowID: "wf_versions", WorkflowVersion: 1, Trigger: "start", Now: startInput().Now,
+			storeRunState(t, store, def, RunState{
+				RunID: "run_1", Trigger: "start", Now: startInput().Now,
 			})
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			r.check(t, err)
 			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {
 				t.Fatalf("result = %+v, handlers = %v; want the zero Result and none called", result, rec.verbs())
+			}
+		})
+	}
+}
+
+func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRun(t *testing.T) {
+	def := loadDefinition(t, resumeDefinition)
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	engine := func(store Store, clock time.Time) *Engine {
+		engine, _ := storeEngine(t, newResumeHarness("").handlers(), store, WithClock(func() time.Time { return clock }))
+		return engine
+	}
+	counted := &boundaryStore{MemoryStore: NewMemoryStore(), at: -1}
+	want, err := engine(counted, started).Run(context.Background(), def, startInput())
+	if err != nil {
+		t.Fatalf("reference run: %v", err)
+	}
+	for at := range counted.commits - 1 {
+		ctx, cancel := context.WithCancel(context.Background())
+		store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
+		got, _ := engine(store, started).Run(ctx, def, startInput())
+		cancel()
+		if got.Status == StatusCancelled {
+			got, _ = engine(store, started.Add(time.Hour)).Resume(context.Background(), "run_1")
+		}
+		if !reflect.DeepEqual(ended(got.Execution), ended(want.Execution)) {
+			t.Errorf("record after a resume at commit %d =\n%#v\nwant the uninterrupted run's\n%#v", at, ended(got.Execution), ended(want.Execution))
+		}
+	}
+}
+
+// boundaryStore is a MemoryStore whose Sessions write every Run State they
+// commit through encoding/json, as a Store serialising one does, and cancel
+// the run with stop once the commit numbered at, counted from 0, is stored.
+type boundaryStore struct {
+	*MemoryStore
+	at   int
+	stop context.CancelFunc
+
+	mu      sync.Mutex
+	commits int
+}
+
+func (s *boundaryStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &boundarySession{Session: session, store: s}, nil
+}
+
+type boundarySession struct {
+	Session
+	store *boundaryStore
+}
+
+func (s *boundarySession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	encoded, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	var decoded RunState
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		return err
+	}
+	if err := s.Session.Commit(ctx, expected, decoded, change, entries); err != nil {
+		return err
+	}
+	s.store.mu.Lock()
+	n := s.store.commits
+	s.store.commits++
+	s.store.mu.Unlock()
+	if n == s.store.at && s.store.stop != nil {
+		s.store.stop()
+	}
+	return nil
+}
+
+// corpusRun is one run of a behaviour corpus case. Its Handlers answer from
+// one script, so a run and its resume share it, as a Host's backends would.
+type corpusRun struct {
+	c         conformanceCase
+	manifests []hatua.Manifest
+	def       hatua.Definition
+	script    *hostScript
+}
+
+func loadCorpusRun(t *testing.T, path string) *corpusRun {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c conformanceCase
+	if err := yaml.Unmarshal(data, &c); err != nil {
+		t.Fatalf("decode case: %v", err)
+	}
+	return &corpusRun{c: c, manifests: nodeManifests(t, c.Manifests), def: nodeDefinition(t, c.Workflow), script: &hostScript{results: c.Host, next: map[string]int{}}}
+}
+
+// engine is an Engine running the case on store, whose clock always reads
+// clock.
+func (r *corpusRun) engine(t *testing.T, store Store, clock time.Time) *Engine {
+	t.Helper()
+	reg := NewRegistry()
+	for verb := range r.c.Host {
+		if err := reg.Register(verb, r.script.handler(verb)); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	opts := []Option{WithRunContext(r.c.Context), WithStore(store), WithClock(func() time.Time { return clock })}
+	if r.c.RepeatCeiling != nil {
+		opts = append(opts, WithRepeatCeiling(*r.c.RepeatCeiling))
+	}
+	engine, err := NewEngine(reg, r.manifests, opts...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return engine
+}
+
+func (r *corpusRun) run(ctx context.Context, engine *Engine) (Result, error) {
+	return engine.Run(ctx, r.def, RunInput{RunID: "run_1", Trigger: r.c.Trigger, Payload: r.c.Payload, Run: r.c.Run, Now: startInput().Now})
+}
+
+// ended is x without when it finished and how long it took, which a resumed
+// run's record reads from the clock of the worker that ended it.
+func ended(x hatua.Execution) hatua.Execution {
+	x.FinishedAt, x.DurationMS = "", 0
+	return x
+}
+
+func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(t *testing.T) {
+	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	resumed := started.Add(time.Hour)
+	paths, err := filepath.Glob(filepath.Join(corpusDir, "*.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range paths {
+		t.Run(strings.TrimSuffix(filepath.Base(path), ".yaml"), func(t *testing.T) {
+			reference := loadCorpusRun(t, path)
+			if reference.c.Expect.Status == "refused" {
+				t.Skip("the run is refused before it commits anything")
+			}
+			counted := &boundaryStore{MemoryStore: NewMemoryStore(), at: -1}
+			want, _ := reference.run(context.Background(), reference.engine(t, counted, started))
+			// The last commit ends the run, so there is nothing to resume after it.
+			for at := range counted.commits - 1 {
+				t.Run(fmt.Sprint(at), func(t *testing.T) {
+					r := loadCorpusRun(t, path)
+					ctx, cancel := context.WithCancel(context.Background())
+					defer cancel()
+					store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
+					got, _ := r.run(ctx, r.engine(t, store, started))
+					if got.Status == StatusCancelled {
+						got, _ = r.engine(t, store, resumed).Resume(context.Background(), "run_1")
+					}
+					// A `core.try` resumed mid-retry starts a fresh budget of
+					// attempts, so its Handlers can be called more often than an
+					// uninterrupted run calls them, and take another path.
+					if !reflect.DeepEqual(r.script.next, reference.script.next) || len(r.script.problems()) > 0 {
+						t.Skipf("the resumed run called its Handlers %v times, the uninterrupted run %v", r.script.next, reference.script.next)
+					}
+					if !reflect.DeepEqual(ended(got.Execution), ended(want.Execution)) {
+						t.Errorf("record after a resume at commit %d =\n%#v\n%#v\nwant the uninterrupted run's\n%#v\n%#v", at, ended(got.Execution), got.Execution.Trigger, ended(want.Execution), want.Execution.Trigger)
+					}
+				})
 			}
 		})
 	}

@@ -236,7 +236,7 @@ func TestAResumeStartsNodesOnlyForTheStepsItRuns(t *testing.T) {
 	}
 	first := len(obs.calls)
 
-	if result, err := engine.Resume(context.Background(), def, "run_1"); err != nil || result.Status != StatusSucceeded {
+	if result, err := engine.Resume(context.Background(), "run_1"); err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v", result.Status, err)
 	}
 	resumed := obs.calls[first:]

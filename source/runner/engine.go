@@ -647,9 +647,10 @@ type RunInput struct {
 // renewed about every third of its ttl, and closed when the run ends — a
 // Handler's panic included, which Run lets through once it has stopped the
 // renewal and closed the Session, making no final commit. It
-// creates the run's Run State at Version 0, holding the Trigger, the Run
-// Context, the run's instant and the seeded variables, and commits it again,
-// one Version higher each time, at every commit point: a Step's success, a
+// creates the run's Run State at Version 0, holding def as YAML source, when
+// the run started, the Trigger, the Run Context, the run's instant and the
+// seeded variables, and commits it again, one Version higher each time, at
+// every commit point: a Step's success, with its account in the record, a
 // loop's pass boundary, and the start of each attempt of a Host Step. Each
 // commit appends the journal entries of the Steps that ended since the last,
 // failures included, and deletes the Checkpoint of each Step it records
@@ -686,8 +687,9 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
 	}
-	ctx, end := enterRun(ctx, def, in.RunID)
+	ctx, end := enterRun(ctx, in.RunID)
 	defer end()
+	setWorkflow(ctx, def)
 	handlers, err := e.check(def)
 	if err != nil {
 		return Result{}, err
@@ -719,7 +721,10 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	persist := newPersister(e, def, in, now, scope, cancel)
+	persist, err := newPersister(e, def, in, now, scope, cancel)
+	if err != nil {
+		return Result{}, err
+	}
 	if e.store != nil {
 		if err := e.openSession(ctx, persist); err != nil {
 			return Result{}, err
@@ -796,7 +801,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		info.StartedAt = e.clock()
 		end.StartedAt = info.StartedAt
 	}
-	rec = newRecord(e, def, in, persist.ownsLoss, persist.runOwner())
+	rec = newRecord(e, def, in, persist.startedAt(), persist.ownsLoss, persist.runOwner())
 	ctx, own = e.runStarted(ctx, info)
 	closeCtx = ctx
 	e.logRunStarted(ctx, resumed)

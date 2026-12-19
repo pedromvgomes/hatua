@@ -3,12 +3,15 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"gopkg.in/yaml.v3"
 
 	hatua "hatua.dev/go"
 )
@@ -90,11 +93,14 @@ type RunState struct {
 
 	// RunID names the run, as RunInput.RunID did.
 	RunID string `json:"run_id"`
-	// WorkflowID and WorkflowVersion name the Workflow Definition the run
-	// executes. A resume against any other is refused with a
-	// *VersionMismatchError.
-	WorkflowID      string `json:"workflow_id"`
-	WorkflowVersion int    `json:"workflow_version"`
+	// Definition is the Workflow Definition the run executes, as YAML source
+	// hatua.LoadDefinition reads. Every resume executes it, so no resume meets
+	// a definition other than the one the run started with; a Run State
+	// without one is an *InvalidRunStateError.
+	Definition string `json:"definition"`
+	// StartedAt is when the run started, as its record's `started_at` reads
+	// it: a resumed run's record starts there too.
+	StartedAt time.Time `json:"started_at"`
 	// Status is empty while the run is unfinished, and how it finished once
 	// it has. A finished run is never resumed.
 	Status Status `json:"status,omitempty"`
@@ -103,9 +109,10 @@ type RunState struct {
 	// ended by running out of Steps or at a `core.end` declaring no entries.
 	Outcome map[string]any `json:"outcome,omitempty"`
 
-	// Trigger and Payload are the Trigger that fired and what it delivered.
+	// Trigger and Payload are the Trigger that fired and what it delivered,
+	// which the record names; an empty payload stays one, not none.
 	Trigger string         `json:"trigger"`
-	Payload map[string]any `json:"payload,omitempty"`
+	Payload map[string]any `json:"payload"`
 	// Run is the Host's Run Context.
 	Run map[string]any `json:"run,omitempty"`
 	// Now is the instant dt.now() reads throughout the run, fixed when it
@@ -120,6 +127,13 @@ type RunState struct {
 	// skipped by a re-walk, its output replayed into the Scope; a Step that
 	// succeeded recording no output has an entry holding nil.
 	Outputs map[Path]map[string]any `json:"outputs,omitempty"`
+	// Records is the account the run's record gave each committed Step as it
+	// succeeded, by Path, followed by the account of each Step listed flat
+	// after it: a container's Branches, body and handler. A re-walk restores
+	// them in place of the Step's, so a resumed run's record shows what an
+	// uninterrupted run's does. A Step of a Block has none: the record does not
+	// list it.
+	Records map[Path][]StepRecord `json:"records,omitempty"`
 	// Forks is the progress of each `core.fork` the run is inside, by Path.
 	Forks map[Path]ForkState `json:"forks,omitempty"`
 	// Loops is the progress of each `core.repeat` and `core.for_each` the
@@ -155,6 +169,10 @@ type LoopState struct {
 	// it would add runs its body's Steps once more. A `core.for_each` is
 	// never Done.
 	Done bool `json:"done,omitempty"`
+	// Record is the loop's account in the run's record at its last pass
+	// boundary, holding every pass it completed; a resumed loop restores it
+	// before running its next pass.
+	Record []StepRecord `json:"record,omitempty"`
 }
 
 // ForkState is how far one `core.fork` has run.
@@ -185,6 +203,11 @@ type ForkState struct {
 	// Base.
 	Vars  map[string]any `json:"vars,omitempty"`
 	Wrote []string       `json:"wrote,omitempty"`
+	// Record is the account in the run's record of a fork with
+	// `concurrent: false`, and of every Step of its Branches, as the last of
+	// its Next Branches finished. The Run State keeps nothing else of a
+	// finished Branch, so a resumed fork restores it before running the next.
+	Record []StepRecord `json:"record,omitempty"`
 }
 
 // TryState is how far one `core.try` has run.
@@ -196,6 +219,44 @@ type TryState struct {
 	// Error is the failure the handler reads as `steps.<id>.error`, set once
 	// Handling is.
 	Error map[string]any `json:"error,omitempty"`
+	// Record is the account in the run's record of the try, and of every
+	// Step of its body and handler, as its handler started: the body's
+	// accounts are of the attempt that failed last, which the Run State keeps
+	// nothing else of. A resumed try that is handling restores it.
+	Record []StepRecord `json:"record,omitempty"`
+}
+
+// StepRecord is one Step's account in a run's record, as a Run State keeps
+// it: what the record's `steps` entry for the Step holds.
+type StepRecord struct {
+	ID         string           `json:"id"`
+	Status     hatua.StepStatus `json:"status"`
+	DurationMS float64          `json:"duration_ms,omitempty"`
+	// Input is the Step's `resolved_input`, every secret field masked as the
+	// record masks it, and Output its `output`. Each keeps an empty object
+	// apart from none.
+	Input  any            `json:"input"`
+	Output any            `json:"output"`
+	Error  *RecordedError `json:"error,omitempty"`
+	// Passes is each pass of a loop, in the order they ran.
+	Passes []PassRecord `json:"passes,omitempty"`
+}
+
+// PassRecord is one pass of a loop in a StepRecord: what the record's
+// iteration holds.
+type PassRecord struct {
+	Index      int              `json:"index"`
+	Status     hatua.StepStatus `json:"status"`
+	DurationMS float64          `json:"duration_ms,omitempty"`
+	Steps      []StepRecord     `json:"steps,omitempty"`
+	Error      *RecordedError   `json:"error,omitempty"`
+}
+
+// RecordedError is the `error` a StepRecord or a PassRecord holds.
+type RecordedError struct {
+	Message string         `json:"message"`
+	Code    string         `json:"code,omitempty"`
+	Payload map[string]any `json:"payload,omitempty"`
 }
 
 // Frame is one Block call in progress: what its Scope holds beyond the Run
@@ -247,6 +308,12 @@ func (s RunState) clone() RunState {
 			out.Outputs[path] = copyMap(output)
 		}
 	}
+	if s.Records != nil {
+		out.Records = make(map[Path][]StepRecord, len(s.Records))
+		for path, records := range s.Records {
+			out.Records[path] = copyRecords(records)
+		}
+	}
 	if s.Forks != nil {
 		out.Forks = make(map[Path]ForkState, len(s.Forks))
 		for path, fork := range s.Forks {
@@ -254,6 +321,7 @@ func (s RunState) clone() RunState {
 			fork.Base = copyMap(fork.Base)
 			fork.Vars = copyMap(fork.Vars)
 			fork.Wrote = slices.Clone(fork.Wrote)
+			fork.Record = copyRecords(fork.Record)
 			out.Forks[path] = fork
 		}
 	}
@@ -264,6 +332,7 @@ func (s RunState) clone() RunState {
 			if loop.Items != nil {
 				loop.Items = copyValue(loop.Items).([]any)
 			}
+			loop.Record = copyRecords(loop.Record)
 			out.Loops[path] = loop
 		}
 	}
@@ -271,6 +340,7 @@ func (s RunState) clone() RunState {
 		out.Tries = make(map[Path]TryState, len(s.Tries))
 		for path, try := range s.Tries {
 			try.Error = copyMap(try.Error)
+			try.Record = copyRecords(try.Record)
 			out.Tries[path] = try
 		}
 	}
@@ -283,6 +353,39 @@ func (s RunState) clone() RunState {
 		}
 	}
 	return out
+}
+
+// copyRecords is a deep copy of records, sharing no map or slice with it.
+func copyRecords(records []StepRecord) []StepRecord {
+	if records == nil {
+		return nil
+	}
+	out := make([]StepRecord, len(records))
+	for i, record := range records {
+		record.Input, record.Output = copyValue(record.Input), copyValue(record.Output)
+		record.Error = record.Error.clone()
+		if record.Passes != nil {
+			passes := make([]PassRecord, len(record.Passes))
+			for j, pass := range record.Passes {
+				pass.Steps = copyRecords(pass.Steps)
+				pass.Error = pass.Error.clone()
+				passes[j] = pass
+			}
+			record.Passes = passes
+		}
+		out[i] = record
+	}
+	return out
+}
+
+// clone is a deep copy of e, sharing no map with it.
+func (e *RecordedError) clone() *RecordedError {
+	if e == nil {
+		return nil
+	}
+	out := *e
+	out.Payload = copyMap(e.Payload)
+	return &out
 }
 
 // clone is a deep copy of e, sharing no map or slice with it.
@@ -324,11 +427,12 @@ func (p Path) within(root Path) bool {
 //
 // A persister with no Session keeps the Run State in memory and commits
 // nothing, so attempt numbers count the same with or without a Store. It keeps
-// no journal and never reads the clock, so a run without a Store reads the
-// clock exactly as its record does. Nor does it snapshot variables or copy
-// anything: a run without a Store never revisits a Path whose output, list or
-// params it would read back, so it keeps no outputs, no `core.for_each` lists
-// and no Block call params at all. A nil *persister keeps nothing.
+// no journal and reads the clock only for the run's start, which the record
+// takes from it, so a run without a Store reads the clock exactly as its
+// record does. Nor does it snapshot variables or copy anything: a run without
+// a Store never revisits a Path whose output, list, params or account in the
+// record it would read back, so it keeps no outputs, no `core.for_each` lists,
+// no Block call params and no records at all. A nil *persister keeps nothing.
 //
 // Each Path an entry is made at is indexed under its parent's, so pruning
 // what lies beneath a Path visits only that Path's descendants, never the
@@ -400,10 +504,21 @@ type persister struct {
 }
 
 // newPersister starts the Run State of the run of def fired as in, at the
-// instant now, reading the root Board's variables from scope. It holds no
-// Session until the run is given one, and its Run State is not yet created:
-// its first commit creates it, at Version 0.
-func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) *persister {
+// instant now, reading the root Board's variables from scope. The run starts
+// as the Engine's clock reads now. It holds no Session until the run is given
+// one, and its Run State is not yet created: its first commit creates it, at
+// Version 0.
+//
+// On an Engine with a Store the Run State holds def as YAML source, which the
+// SDK reloads as def; it fails only when def cannot be written as YAML.
+func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
+	var source []byte
+	if e.store != nil {
+		var err error
+		if source, err = yaml.Marshal(def); err != nil {
+			return nil, fmt.Errorf("runner: run %q: write the definition: %w", in.RunID, err)
+		}
+	}
 	return &persister{
 		runID:     in.RunID,
 		clock:     e.clock,
@@ -413,21 +528,28 @@ func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, s
 		owner:     &runOwner{runID: in.RunID},
 		schedule:  ScheduleRunning,
 		state: RunState{
-			Version:         NoRunStateVersion,
-			RunID:           in.RunID,
-			WorkflowID:      def.ID,
-			WorkflowVersion: def.Version,
-			Trigger:         in.Trigger,
-			Payload:         copyMap(normalizeMap(in.Payload)),
-			Run:             copyMap(normalizeMap(in.Run)),
-			Now:             now,
+			Version:    NoRunStateVersion,
+			RunID:      in.RunID,
+			Definition: string(source),
+			StartedAt:  e.clock(),
+			Trigger:    in.Trigger,
+			Payload:    copyMap(normalizeMap(in.Payload)),
+			Run:        copyMap(normalizeMap(in.Run)),
+			Now:        now,
 		},
 		started:   map[Path]time.Time{},
 		rootVars:  scope.vars,
 		frameVars: map[Path]*variables{},
 		forkVars:  map[Path]map[*walk]*variables{},
 		children:  map[Path]map[Path]struct{}{},
-	}
+	}, nil
+}
+
+// startedAt is when the run started.
+func (p *persister) startedAt() time.Time {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state.StartedAt
 }
 
 // resumedPersister carries on the Run State state, loaded through session,
@@ -483,6 +605,18 @@ func (p *persister) committedOutput(path Path) (map[string]any, bool) {
 	defer p.mu.Unlock()
 	output, ok := p.state.Outputs[path]
 	return output, ok
+}
+
+// recordAt is the account the run's record gave the Step at path, and each
+// Step listed flat after it, as its success was committed; nil when the Run
+// State holds none.
+func (p *persister) recordAt(path Path) []StepRecord {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state.Records[path]
 }
 
 // forkAt is the progress of the fork at path, and whether it has any: a fork
@@ -706,23 +840,32 @@ func (p *persister) start(path Path) {
 }
 
 // succeeded enters the success of step at path, with the output it recorded
-// under `steps.<id>`, in the Run State and the journal, for the next commit.
-// A Step that holds others — a container or a Block call — has finished with
-// them, so everything beneath it is dropped: its own output is what a re-walk
-// replays, and nothing its children recorded is readable after it. w is the
-// walk step ran on.
-func (p *persister) succeeded(w *walk, step hatua.Step, path Path, output map[string]any) {
+// under `steps.<id>`, in the Run State and the journal, for the next commit,
+// with its account in rec, the record of the Board it ran on. A Step that
+// holds others — a container or a Block call — has finished with them, so
+// everything beneath it is dropped: its own output and account are what a
+// re-walk replays, and nothing its children recorded is readable after it. w
+// is the walk step ran on.
+func (p *persister) succeeded(rec *record, w *walk, step hatua.Step, path Path, output map[string]any) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	var now time.Time
 	if p.session != nil {
+		now = p.clock()
 		output = copyMap(normalizeMap(output))
 		if p.state.Outputs == nil {
 			p.state.Outputs = map[Path]map[string]any{}
 		}
 		p.state.Outputs[path] = output
+		if account := rec.completed(w, step, output, now); account != nil {
+			if p.state.Records == nil {
+				p.state.Records = map[Path][]StepRecord{}
+			}
+			p.state.Records[path] = account
+		}
 		p.track(path)
 	}
 	if holdsSteps(step) {
@@ -735,7 +878,7 @@ func (p *persister) succeeded(w *walk, step hatua.Step, path Path, output map[st
 		p.dropForkVars(path)
 	}
 	if p.session != nil {
-		p.pending = append(p.pending, p.entry(step, path, hatua.StepSucceeded, output))
+		p.pending = append(p.pending, p.entry(step, path, hatua.StepSucceeded, output, now))
 	}
 }
 
@@ -750,7 +893,7 @@ func (p *persister) ended(step hatua.Step, path Path, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if err != nil && !p.interrupted(err) {
-		p.pending = append(p.pending, p.entry(step, path, hatua.StepFailed, nil))
+		p.pending = append(p.pending, p.entry(step, path, hatua.StepFailed, nil, p.clock()))
 	}
 	delete(p.started, path)
 }
@@ -764,8 +907,9 @@ func (p *persister) interrupted(err error) bool {
 	return (errors.As(err, &cancelled) && !stoppedBySibling(err)) || p.ownsLoss(err)
 }
 
-// entry is the journal entry of step ending at path with status and output.
-func (p *persister) entry(step hatua.Step, path Path, status hatua.StepStatus, output map[string]any) JournalEntry {
+// entry is the journal entry of step ending at path, at finished, with status
+// and output.
+func (p *persister) entry(step hatua.Step, path Path, status hatua.StepStatus, output map[string]any, finished time.Time) JournalEntry {
 	return JournalEntry{
 		Path:       path,
 		StepID:     step.ID,
@@ -773,7 +917,7 @@ func (p *persister) entry(step hatua.Step, path Path, status hatua.StepStatus, o
 		Status:     status,
 		Output:     output,
 		StartedAt:  p.started[path],
-		FinishedAt: p.clock(),
+		FinishedAt: finished,
 	}
 }
 
@@ -881,12 +1025,13 @@ func (p *persister) enterBranch(w *walk, vars *variables) {
 	delete(p.snapped, vars)
 }
 
-// branched commits that the fork with `concurrent: false` at path has finished
-// next of the Branches it selected, the last of them merged into the Board's variables, dropping
-// everything that Branch entered beneath the fork. The Board's variables and
-// the count are committed together, so a resume neither runs that Branch again
-// nor loses what it wrote. w is the walk the fork runs on.
-func (p *persister) branched(ctx context.Context, w *walk, path Path, next int) error {
+// branched commits that the fork step with `concurrent: false` at path has
+// finished next of the Branches it selected, the last of them merged into the
+// Board's variables, dropping everything that Branch entered beneath the fork.
+// The Board's variables, the count and the fork's account in rec are
+// committed together, so a resume neither runs that Branch again nor loses
+// what it wrote or recorded. w is the walk the fork runs on.
+func (p *persister) branched(ctx context.Context, rec *record, w *walk, step hatua.Step, path Path, next int) error {
 	if p == nil {
 		return nil
 	}
@@ -895,6 +1040,9 @@ func (p *persister) branched(ctx context.Context, w *walk, path Path, next int) 
 	p.dropForkVars(path)
 	fork := p.state.Forks[path]
 	fork.Next, fork.Vars, fork.Wrote = next, nil, nil
+	if p.session != nil {
+		fork.Record = rec.progress(w, step)
+	}
 	p.state.Forks[path] = fork
 	p.prune(w, path, true)
 	return p.commitLocked(ctx)
@@ -921,10 +1069,10 @@ func (p *persister) enterLoop(path Path, items []any) {
 	p.track(path)
 }
 
-// passed commits that the loop at path has completed n passes, dropping
-// everything its last pass's body entered: a later pass reads nothing an
-// earlier one recorded. w is the walk the loop runs on.
-func (p *persister) passed(ctx context.Context, w *walk, path Path, n int) error {
+// passed commits that the loop step at path has completed n passes, with its
+// account in rec, dropping everything its last pass's body entered: a later
+// pass reads nothing an earlier one recorded. w is the walk the loop runs on.
+func (p *persister) passed(ctx context.Context, rec *record, w *walk, step hatua.Step, path Path, n int) error {
 	if p == nil {
 		return nil
 	}
@@ -935,18 +1083,22 @@ func (p *persister) passed(ctx context.Context, w *walk, path Path, n int) error
 	}
 	loop := p.state.Loops[path]
 	loop.Next = n
+	if p.session != nil {
+		loop.Record = rec.progress(w, step)
+	}
 	p.state.Loops[path] = loop
 	p.track(path)
 	p.prune(w, path.pass(n-1), true)
 	return p.commitLocked(ctx)
 }
 
-// untilHeld commits that the `core.repeat` at path has run n passes and its
-// `until` held after the last, dropping everything that pass's body entered.
-// It commits before the repeat's own completion, so a run that stops between
-// the two resumes into a repeat that completes without evaluating `until`
-// again. w is the walk the repeat runs on.
-func (p *persister) untilHeld(ctx context.Context, w *walk, path Path, n int) error {
+// untilHeld commits that the `core.repeat` step at path has run n passes and
+// its `until` held after the last, with its account in rec, dropping
+// everything that pass's body entered. It commits before the repeat's own
+// completion, so a run that stops between the two resumes into a repeat that
+// completes without evaluating `until` again. w is the walk the repeat runs
+// on.
+func (p *persister) untilHeld(ctx context.Context, rec *record, w *walk, step hatua.Step, path Path, n int) error {
 	if p == nil {
 		return nil
 	}
@@ -955,7 +1107,11 @@ func (p *persister) untilHeld(ctx context.Context, w *walk, path Path, n int) er
 	if p.state.Loops == nil {
 		p.state.Loops = map[Path]LoopState{}
 	}
-	p.state.Loops[path] = LoopState{Next: n, Done: true}
+	loop := LoopState{Next: n, Done: true}
+	if p.session != nil {
+		loop.Record = rec.progress(w, step)
+	}
+	p.state.Loops[path] = loop
 	p.track(path)
 	p.prune(w, path.pass(n-1), true)
 	return p.commitLocked(ctx)
@@ -1006,9 +1162,10 @@ func (p *persister) retry(w *walk, path Path) {
 	p.prune(w, path, false)
 }
 
-// handling enters that the try at path, on w, is running its handler, which
-// reads failure as `steps.<id>.error`, and drops what its body entered.
-func (p *persister) handling(w *walk, path Path, failure map[string]any) {
+// handling enters that the try step at path, on w, is running its handler,
+// which reads failure as `steps.<id>.error`, with its account in rec, and
+// drops what its body entered.
+func (p *persister) handling(rec *record, w *walk, step hatua.Step, path Path, failure map[string]any) {
 	if p == nil {
 		return
 	}
@@ -1018,7 +1175,11 @@ func (p *persister) handling(w *walk, path Path, failure map[string]any) {
 	if p.state.Tries == nil {
 		p.state.Tries = map[Path]TryState{}
 	}
-	p.state.Tries[path] = TryState{Handling: true, Error: copyMap(failure)}
+	try := TryState{Handling: true, Error: copyMap(failure)}
+	if p.session != nil {
+		try.Record = rec.progress(w, step)
+	}
+	p.state.Tries[path] = try
 	p.track(path)
 }
 
@@ -1115,6 +1276,7 @@ func (p *persister) prune(w *walk, root Path, attempts bool) {
 // indexed; everything else leaves the index.
 func (p *persister) dropBeneath(path Path, attempts bool) (kept bool) {
 	delete(p.state.Outputs, path)
+	delete(p.state.Records, path)
 	delete(p.state.Forks, path)
 	delete(p.state.Loops, path)
 	delete(p.state.Tries, path)

@@ -300,15 +300,21 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 	commits := store.accepted()
 	created := commits[0]
 	want := RunState{
-		Version:         0,
-		RunID:           in.RunID,
-		WorkflowID:      "wf_store",
-		WorkflowVersion: 3,
-		Trigger:         "start",
-		Payload:         map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
-		Run:             map[string]any{"tenant": "acme"},
-		Now:             in.Now,
-		Vars:            map[string]any{"count": float64(0)},
+		Version:    0,
+		RunID:      in.RunID,
+		Definition: created.state.Definition,
+		StartedAt:  created.state.StartedAt,
+		Trigger:    "start",
+		Payload:    map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
+		Run:        map[string]any{"tenant": "acme"},
+		Now:        in.Now,
+		Vars:       map[string]any{"count": float64(0)},
+	}
+	if snapshot, err := hatua.LoadDefinition([]byte(created.state.Definition)); err != nil || snapshot.ID != "wf_store" || snapshot.Version != 3 {
+		t.Fatalf("created run state holds a definition that loads as %+v, %v; want wf_store version 3", snapshot, err)
+	}
+	if created.state.StartedAt.IsZero() {
+		t.Error("created run state holds no start time")
 	}
 	if created.expected != NoRunStateVersion || len(created.entries) != 0 || !reflect.DeepEqual(created.state, want) {
 		t.Fatalf("first commit = expected %d, %d entries, state\n%#v\nwant expected %d, no entries, state\n%#v",
@@ -329,8 +335,12 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 		t.Errorf("repeat progress in its second pass = %+v, want Next 1", got)
 	}
 	second := commitWith(t, commits, "each#1.item", hatua.StepSucceeded).state
-	if got, want := second.Loops["each"], (LoopState{Next: 1, Items: []any{"a", "b"}}); !reflect.DeepEqual(got, want) {
-		t.Errorf("for_each progress in its second pass = %+v, want %+v", got, want)
+	progress := second.Loops["each"]
+	if progress.Next != 1 || !reflect.DeepEqual(progress.Items, []any{"a", "b"}) {
+		t.Errorf("for_each progress in its second pass = %+v, want Next 1 over [a b]", progress)
+	}
+	if record := progress.Record; len(record) != 1 || len(record[0].Passes) != 1 || record[0].Passes[0].Status != hatua.StepSucceeded {
+		t.Errorf("for_each record in its second pass = %+v, want its first pass succeeded", record)
 	}
 	if _, kept := second.Outputs["each#0.item"]; kept {
 		t.Errorf("the first pass's output is kept into the second pass")
@@ -1378,7 +1388,7 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 				t.Fatal("Run with a failing lookup succeeded")
 			}
 			fail.Store(false)
-			return func() { _, _ = engine.Resume(context.Background(), def, "run_1") }
+			return func() { _, _ = engine.Resume(context.Background(), "run_1") }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1409,7 +1419,7 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 			clock.mu.Unlock()
 			checkKeepaliveStopped(t, last)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
 			}
@@ -1440,7 +1450,7 @@ func TestALogHandlerPanicOnRunStartedReleasesTheRunsSession(t *testing.T) {
 	// The Resume reaches the same handler and panics again; it is refused as
 	// held only when the first run left its Session open.
 	var err error
-	got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") })
+	got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") })
 	if errors.Is(err, ErrSessionHeld) || got != "the log handler broke" {
 		t.Fatalf("Resume after the panic = %v, panic %v; want the Session released", err, got)
 	}
@@ -1467,7 +1477,7 @@ func TestARecorderPanicOnTheFirstSnapshotReleasesTheRunsSession(t *testing.T) {
 	checkKeepaliveStopped(t, last)
 
 	panics.Store(false)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if errors.Is(err, ErrSessionHeld) || err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume after the panic = %s, %v; want succeeded with the Session released", result.Status, err)
 	}
@@ -1780,7 +1790,7 @@ steps:
 	}
 
 	store.refusing.Store(false)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}

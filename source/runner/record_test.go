@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -901,6 +902,54 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	}
 }
 
+func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	if err := reg.Register("component.vault.call@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	store, _ := newSpyStore()
+	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), WithRunContext(engineContextKeys), WithStore(store))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b", "https://vault.example/c"}}
+	if _, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	commits := store.accepted()
+	masked := map[string]any{"url": "https://vault.example/Ada", "token": SecretPlaceholder, "extra": SecretPlaceholder}
+	if got := commits[len(commits)-1].state.Records["call"][0].Input; !reflect.DeepEqual(got, masked) {
+		t.Errorf("stored account of call resolved %#v, want %#v", got, masked)
+	}
+	passed := commitWith(t, commits, "each#1.again", hatua.StepSucceeded).state.Loops["each"].Record
+	if len(passed) != 1 || len(passed[0].Passes) != 1 {
+		t.Fatalf("stored account of each in its second pass = %+v, want its first pass", passed)
+	}
+	if got := passed[0].Passes[0].Steps[0].Input; !reflect.DeepEqual(got, map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}) {
+		t.Errorf("stored account of the first pass's call resolved %#v, want its token masked", got)
+	}
+	// The definition is the one place the token is written, as its author
+	// wrote it: nothing the run resolved from it keeps it.
+	for i, c := range commits {
+		c.state.Definition = ""
+		text, err := json.Marshal(c.state)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") {
+			t.Fatalf("commit %d stores a secret:\n%s", i, text)
+		}
+	}
+}
+
 // greetBlock is a Block that mails its param and returns what was sent.
 const greetBlock = `
   - id: greet
@@ -1738,7 +1787,7 @@ func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 		{ID: "after", Use: "component.crm.lookup@1"},
 	}}
 	engine := &Engine{clock: tickingClock(), emit: emit}
-	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, func(error) bool { return false }, &runOwner{runID: "run_1"})
+	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, engine.clock(), func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 
 func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {

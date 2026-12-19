@@ -403,7 +403,7 @@ func TestAResumedRunTellsObserversNothingOfTheStepsItReplays(t *testing.T) {
 	log.lines = nil
 	fail.Store(false)
 
-	if _, err := engine.Resume(context.Background(), def, "run_1"); err != nil {
+	if _, err := engine.Resume(context.Background(), "run_1"); err != nil {
 		t.Fatalf("Resume: %v", err)
 	}
 	requireLines(t, log, []string{
@@ -486,7 +486,7 @@ steps:
 	if done.Status != hatua.StepFailed || done.Error == nil || done.Error.Code != ErrorCodeCancelled {
 		t.Errorf("record of done = %s, %+v, want failed with code %s", done.Status, done.Error, ErrorCodeCancelled)
 	}
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %+v, %v, want the unfinished run to resume and succeed", result, err)
 	}
@@ -665,7 +665,7 @@ func TestARunRefusedBeforeItsWalkTellsObserversNothing(t *testing.T) {
 		t.Fatalf("Run on a held Session = %v", err)
 	}
 	_ = held.Close(context.Background())
-	if _, err := engine.Resume(context.Background(), def, "run_2"); !errors.Is(err, ErrNoRunState) {
+	if _, err := engine.Resume(context.Background(), "run_2"); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Resume of a run never started = %v", err)
 	}
 	requireLines(t, log, nil)
@@ -1441,7 +1441,7 @@ func TestAPanickingLogHandlerCannotEscapeTheObserverGuard(t *testing.T) {
 		t.Fatalf("Run panicked with %v, want the Observer and log handler panics contained", got)
 	}
 	var err error
-	if got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+	if got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
 	}
 }
@@ -1463,7 +1463,7 @@ func TestAPanickingClockCannotLeaveTheSessionOpen(t *testing.T) {
 		t.Fatalf("Run panicked with %v, want the clock's panic", got)
 	}
 	var err error
-	if got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+	if got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
 	}
 }
