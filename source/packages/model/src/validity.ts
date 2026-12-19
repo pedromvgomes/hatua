@@ -295,6 +295,17 @@ export function malformedContainers(
       out.push(raise('CONCURRENT_ON_NON_FORK', subject))
     }
 
+    // Exactly one of `for` and `until` says when the run resumes, and no
+    // manifest can state "one of". Both are manifest fields, so an empty string
+    // and an absent key read the same.
+    const waitWith = step.with as Record<string, unknown> | undefined
+    if (
+      step.use === WAIT_VERB &&
+      unfilled(own(waitWith, 'for')) === unfilled(own(waitWith, 'until'))
+    ) {
+      out.push(raise('WAIT_DURATION_AMBIGUOUS', subject))
+    }
+
     // One code for both loop verbs: the mistake is the same and so is the fix,
     // and the message names neither.
     if (
@@ -474,44 +485,66 @@ function alwaysEnds(steps: readonly Step[], terminators: ReadonlySet<string>): b
 /** The verb that ends the run and carries its outcome out. */
 const END_VERB = 'core.end'
 
+/** The verbs that park the run until a time passes or a signal arrives. */
+const WAIT_VERB = 'core.wait'
+const SIGNAL_VERB = 'core.signal'
+
 /**
- * A `core.return` or `core.end` anywhere in a branch of a concurrent fork,
- * nested forks included. Both carry a value out, and which branch's would win
- * depends on timing. `core.fail` and `core.stop` stay legal: the first failure
- * cancels the siblings and fails the fork.
+ * Anywhere in a branch of a concurrent fork, nested forks included, a
+ * `core.return` or `core.end` (RETURN_IN_CONCURRENT_BRANCH) and a `core.wait`
+ * or `core.signal` (WAIT_IN_CONCURRENT_BRANCH). The first two carry a value
+ * out, and which branch's would win depends on timing; a parked branch would
+ * need a resume state of its own beside the others. `core.fail` and
+ * `core.stop` stay legal: the first failure cancels the siblings and fails the
+ * fork.
  *
  * A `core.return` in a Block a branch calls returns from that Block, not from
- * the fork's Board, so it is not reported. A `core.end` in that Block, or in
- * any Block it calls in turn, ends the whole run, so it races exactly as one
- * written in the branch does: it is reported once, on the call, because the
- * same Block may be called legally from outside a concurrent branch
- * (ADR-0039).
+ * the fork's Board, so it is not reported. A `core.end` or a wait in that
+ * Block, or in any Block it calls in turn, ends or parks the whole run, so it
+ * races exactly as one written in the branch does: it is reported once, on the
+ * call, because the same Block may be called legally from outside a concurrent
+ * branch (ADR-0039, ADR-0042).
  */
 export function returnsInConcurrentBranches(doc: WorkflowDefinition): Diagnostic[] {
   const out: Diagnostic[] = []
-  // Whether a `core.end` is reachable from a Block, through every region and
-  // every Block it calls. `seen` holds the Blocks this search has entered, so
-  // a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
-  const blockEnds = (id: string, seen: Set<string>): boolean => {
+  // Whether a step matching is reachable from a Block, through every region
+  // and every Block it calls. `seen` holds the Blocks this search has entered,
+  // so a cycle terminates; an unknown id is BLOCK_UNKNOWN's to report.
+  const blockReaches = (
+    id: string,
+    matching: (use: string) => boolean,
+    seen: Set<string>,
+  ): boolean => {
     const block = blockOf(doc, id)
     if (block === undefined || seen.has(id)) return false
     seen.add(id)
     for (const step of walkSteps(block.steps)) {
       const called = blockIdOf(step.use)
-      if (step.use === END_VERB || (called !== null && blockEnds(called, seen))) return true
+      if (matching(step.use) || (called !== null && blockReaches(called, matching, seen))) {
+        return true
+      }
     }
     return false
   }
+  const ends = (use: string) => use === END_VERB
+  const waits = (use: string) => use === WAIT_VERB || use === SIGNAL_VERB
   const walk = (board: BoardId, steps: readonly Step[], concurrent: boolean) => {
     for (const step of steps) {
       const called = blockIdOf(step.use)
+      const subject = { stepId: step.id, ...boardOn(board) }
       if (
         concurrent &&
         (step.use === RETURN_VERB ||
-          step.use === END_VERB ||
-          (called !== null && blockEnds(called, new Set())))
+          ends(step.use) ||
+          (called !== null && blockReaches(called, ends, new Set())))
       ) {
-        out.push(raise('RETURN_IN_CONCURRENT_BRANCH', { stepId: step.id, ...boardOn(board) }))
+        out.push(raise('RETURN_IN_CONCURRENT_BRANCH', subject))
+      }
+      if (
+        concurrent &&
+        (waits(step.use) || (called !== null && blockReaches(called, waits, new Set())))
+      ) {
+        out.push(raise('WAIT_IN_CONCURRENT_BRANCH', subject))
       }
       // Once inside a concurrent branch, everything below is: a nested
       // `concurrent: false` fork still runs beside its enclosing siblings.
