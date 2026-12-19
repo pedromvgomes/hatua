@@ -1188,15 +1188,16 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 // failed: left open, the pass hides the loop step from the record's finish, and
 // the pass and the loop both stay running in a failed run's record.
 func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, path Path, index int) (flow, error) {
-	b.record.beginPass(b.walk, step, index)
+	pass := b.record.beginPass(b.walk, step, index)
 	returned := false
 	defer func() {
 		if !returned {
-			b.record.endPass(b.walk, errPanicked)
+			b.record.endPass(b.walk, pass, errPanicked)
 		}
 	}()
+	b.record.announce()
 	next, err := b.stepsAt(ctx, scope, step.Steps, path.pass(index))
-	b.record.endPass(b.walk, err)
+	b.record.endPass(b.walk, pass, err)
 	returned = true
 	return next, err
 }

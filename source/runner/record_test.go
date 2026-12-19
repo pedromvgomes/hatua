@@ -500,6 +500,73 @@ func TestRecordMarksAPanickedLoopBodyFailedAtEveryLevel(t *testing.T) {
 	}
 }
 
+const nestedEachDefinition = `
+id: wf_nested
+name: Nested
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: outer
+    use: core.for_each@1
+    with: { list: "{{triggers.start.items}}" }
+    steps:
+      - id: inner
+        use: core.for_each@1
+        with: { list: "{{triggers.start.items}}" }
+        steps:
+          - id: send
+            use: component.mail.send@1
+            with: { to: "{{steps.inner.item}}" }
+`
+
+// panicOnce is a recorder that keeps every record and panics on the first one
+// whose outline contains marker.
+func panicOnce(seen *emissions, marker string) func(hatua.Execution) {
+	fired := false
+	return func(x hatua.Execution) {
+		seen.emit(x)
+		if !fired && strings.Contains(outline(x.Steps), marker) {
+			fired = true
+			panic("recorder boom")
+		}
+	}
+}
+
+func TestRecordEndsALoopWhoseRecorderPanicsOnItsFirstSnapshotOfAnIteration(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(panicOnce(seen, "[0=running")))
+	in := startInput()
+	in.Payload = map[string]any{"items": []any{"a"}}
+
+	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
+		t.Fatal("Run returned, want the recorder's panic to unwind it")
+	}
+	x := seen.got[len(seen.got)-1]
+	want := "each=failed[0=failed(send=skipped find=skipped)] after=skipped"
+	if x.Status != hatua.RunFailed || outline(x.Steps) != want {
+		t.Fatalf("record = %s: %s, want failed: %s", x.Status, outline(x.Steps), want)
+	}
+}
+
+func TestRecordKeepsTheEnclosingPassWhenTheRecorderPanicsClosingAnInnerOne(t *testing.T) {
+	seen := &emissions{}
+	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(panicOnce(seen, "inner=running[0=succeeded")))
+	in := startInput()
+	in.Payload = map[string]any{"items": []any{"a"}}
+
+	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, nestedEachDefinition), in) }) == nil {
+		t.Fatal("Run returned, want the recorder's panic to unwind it")
+	}
+	x := seen.got[len(seen.got)-1]
+	want := "outer=failed[0=failed(inner=failed[0=succeeded(send=succeeded)])]"
+	if x.Status != hatua.RunFailed || outline(x.Steps) != want {
+		t.Fatalf("record = %s: %s, want failed: %s", x.Status, outline(x.Steps), want)
+	}
+}
+
 // recordTryDefinition retries lookup and notify up to attempts times, mailing
 // a warning from its handler once they run out.
 func recordTryDefinition(attempts int) string {
@@ -1655,14 +1722,14 @@ func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
 
 	r.start(nil, split)
 	r.start(a, spin)
-	r.beginPass(a, spin, 0)
+	pass := r.beginPass(a, spin, 0)
 	// b's Step runs while a is inside a pass: it is listed beside the fork,
 	// never in a's pass.
 	r.start(b, plain)
 	r.finish(b, plain, nil)
 	r.start(a, inner)
 	r.finish(a, inner, nil)
-	r.endPass(a, nil)
+	r.endPass(a, pass, nil)
 	r.finish(a, spin, nil)
 	r.finish(nil, split, nil)
 
@@ -1702,10 +1769,11 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 			w := (*walk)(nil).branch("split")
 			r.start(w, loop)
 			for pass := range walkPasses {
-				r.beginPass(w, loop, pass)
+				p := r.beginPass(w, loop, pass)
+				r.announce()
 				r.start(w, loop.Steps[0])
 				r.finish(w, loop.Steps[0], nil)
-				r.endPass(w, nil)
+				r.endPass(w, p, nil)
 			}
 			r.finish(w, loop, nil)
 			plain := branches[i].Steps[1]

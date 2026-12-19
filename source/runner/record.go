@@ -349,10 +349,13 @@ func (r *record) skip(w *walk, steps []hatua.Step) {
 }
 
 // beginPass starts pass index of loop, walked by w, with every Step of its
-// body pending, and makes its list the one w stands in until endPass.
-func (r *record) beginPass(w *walk, loop hatua.Step, index int) {
+// body pending, and makes its list the one w stands in until endPass. It
+// returns the pass and hands the Host nothing: the caller registers endPass for
+// the pass, then announces it, so a recorder that panics on that first snapshot
+// leaves no pass on the stack.
+func (r *record) beginPass(w *walk, loop hatua.Step, index int) *iterationEntry {
 	if r == nil {
-		return
+		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -364,26 +367,44 @@ func (r *record) beginPass(w *walk, loop hatua.Step, index int) {
 		r.passes = map[*walk][]*iterationEntry{}
 	}
 	r.passes[w] = append(r.passes[w], pass)
-	r.changed()
+	return pass
 }
 
-// endPass ends the pass beginPass last started on w: succeeded, or failed
-// with err, and every Step of it still pending skipped.
-func (r *record) endPass(w *walk, err error) {
+// announce hands the Host the record as it stands.
+func (r *record) announce() {
 	if r == nil {
 		return
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	passes := r.passes[w]
-	if len(passes) == 0 {
+	r.changed()
+}
+
+// endPass ends pass, which beginPass started on w: succeeded, or failed with
+// err, and every Step of it still pending skipped. The pass leaves the stack
+// before the Host is handed the record, and a pass no longer on the stack is
+// left alone, so a recorder that panics while the pass closes cannot make a
+// second call end the pass enclosing it.
+func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
+	if r == nil || pass == nil {
 		return
 	}
-	pass := passes[len(passes)-1]
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	passes := r.passes[w]
+	at := -1
+	for i, p := range passes {
+		if p == pass {
+			at = i
+		}
+	}
+	if at < 0 {
+		return
+	}
 	if len(passes) == 1 {
 		delete(r.passes, w)
 	} else {
-		r.passes[w] = passes[:len(passes)-1]
+		r.passes[w] = append(passes[:at:at], passes[at+1:]...)
 	}
 	pass.durationMS = since(pass.started, r.clock())
 	pass.status, pass.err = outcome(err, r.lost(err), r.owner)
