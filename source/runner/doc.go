@@ -75,6 +75,16 @@
 // fields; NewAESGCMSealer (aesgcm.go) is the default, AES-256-GCM over a
 // keyring the Host holds.
 //
+// # Queueing runs
+//
+// A Runner (runner.go) holds an Engine and queues runs on a Store instead of
+// executing them in the caller. Submit validates a definition as Engine.Run
+// does, commits the run's Run State with the Schedule ScheduleQueued and
+// returns its id; a RunInput.RunID is an idempotency key, and an id that
+// exists returns that run. Resume puts a failed run back on the queue and
+// refuses a succeeded one with ErrRunFinished, and Await returns the Result of
+// a run the Runner ended, for the WithAwaitRetention most recent.
+//
 // # Observing a run
 //
 // WithObserver registers an Observer (observer.go), which is told seven events

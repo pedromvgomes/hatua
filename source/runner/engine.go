@@ -700,42 +700,13 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	ctx, end := enterRun(ctx, in.RunID)
 	defer end()
 	setWorkflow(ctx, def)
-	handlers, err := e.check(def)
+	prep, err := e.prepare(def, in)
 	if err != nil {
 		return Result{}, err
 	}
-	if e.store != nil {
-		if def, err = roundTrip(def, in.RunID); err != nil {
-			return Result{}, err
-		}
-		if handlers, err = e.check(def); err != nil {
-			return Result{}, err
-		}
-	}
-	at := slices.IndexFunc(def.Triggers, func(t hatua.Trigger) bool { return t.ID == in.Trigger })
-	if at < 0 {
-		return Result{}, fmt.Errorf("%w: %q", ErrUnknownTrigger, in.Trigger)
-	}
-	if err := checkPayload(def.Triggers[at], in.Payload); err != nil {
-		return Result{}, err
-	}
-
+	def = prep.def
 	triggerKey.Set(ctx, in.Trigger)
-	scope := newScope(e.functions)
-	scope.SetTrigger(in.Trigger, in.Payload)
-	scope.SetRun(in.Run)
-	now := in.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	scope.SetNow(now)
-	for _, v := range def.Vars {
-		value, err := seedValue(scope, v)
-		if err != nil {
-			return Result{}, err
-		}
-		scope.SetVar(v.Key, value)
-	}
+	scope, now := prep.scope, prep.now
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -748,7 +719,64 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 			return Result{}, err
 		}
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, false, nil)
+	return e.walk(ctx, def, in, prep.handlers, scope, persist, false, nil)
+}
+
+// prepared is a definition the Engine has accepted for a run, and the run's
+// starting Scope.
+type prepared struct {
+	// def is the definition the run executes: the reload from YAML on an Engine
+	// with a Store.
+	def      hatua.Definition
+	handlers map[string]Handler
+	scope    *Scope
+	// now is the instant dt.now() reads throughout the run.
+	now time.Time
+}
+
+// prepare makes every refusal Run makes before a Step runs and before any
+// Execution Session starts: the definition's, the Trigger's and the payload's,
+// and a root variable's that does not resolve. It returns the definition, the
+// Handlers it checked and the Scope seeded with the Trigger, the Run Context,
+// the run's instant and the root variables. Submit holds a definition to the
+// same checks, so a run it queues is one Run would have started.
+func (e *Engine) prepare(def hatua.Definition, in RunInput) (prepared, error) {
+	handlers, err := e.check(def)
+	if err != nil {
+		return prepared{}, err
+	}
+	if e.store != nil {
+		if def, err = roundTrip(def, in.RunID); err != nil {
+			return prepared{}, err
+		}
+		if handlers, err = e.check(def); err != nil {
+			return prepared{}, err
+		}
+	}
+	at := slices.IndexFunc(def.Triggers, func(t hatua.Trigger) bool { return t.ID == in.Trigger })
+	if at < 0 {
+		return prepared{}, fmt.Errorf("%w: %q", ErrUnknownTrigger, in.Trigger)
+	}
+	if err := checkPayload(def.Triggers[at], in.Payload); err != nil {
+		return prepared{}, err
+	}
+
+	scope := newScope(e.functions)
+	scope.SetTrigger(in.Trigger, in.Payload)
+	scope.SetRun(in.Run)
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	scope.SetNow(now)
+	for _, v := range def.Vars {
+		value, err := seedValue(scope, v)
+		if err != nil {
+			return prepared{}, err
+		}
+		scope.SetVar(v.Key, value)
+	}
+	return prepared{def: def, handlers: handlers, scope: scope, now: now}, nil
 }
 
 // observed reports whether the Engine has an Observer. Without one no event

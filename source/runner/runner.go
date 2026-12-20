@@ -1,0 +1,351 @@
+package runner
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	hatua "hatua.dev/go"
+)
+
+// DefaultPollInterval is how often a Runner asks its Store which runs are due,
+// unless WithPollInterval sets another.
+const DefaultPollInterval = 30 * time.Second
+
+// DefaultMaxConcurrentRuns is the most whole runs a Runner executes at once,
+// unless WithMaxConcurrentRuns sets another.
+const DefaultMaxConcurrentRuns = 5
+
+// DefaultAwaitRetention is how many ended runs a Runner keeps the Result of for
+// Await, unless WithAwaitRetention sets another.
+const DefaultAwaitRetention = 1024
+
+// Errors a Runner reports before it does anything.
+var (
+	// ErrNilStore reports a Runner constructed without a Store.
+	ErrNilStore = errors.New("runner: store is nil")
+	// ErrNilClock reports a Clock given through WithSchedulerClock with a nil Now or
+	// AfterFunc.
+	ErrNilClock = errors.New("runner: clock needs both Now and AfterFunc")
+	// ErrNilErrorHook reports a nil hook given through WithErrorHook.
+	ErrNilErrorHook = errors.New("runner: error hook is nil")
+	// ErrPollInterval reports a poll interval of zero or less given through
+	// WithPollInterval.
+	ErrPollInterval = errors.New("runner: poll interval must be greater than zero")
+	// ErrMaxConcurrentRuns reports a bound below 1 given through
+	// WithMaxConcurrentRuns.
+	ErrMaxConcurrentRuns = errors.New("runner: max concurrent runs must be at least 1")
+	// ErrAwaitRetention reports a retention below 1 given through
+	// WithAwaitRetention.
+	ErrAwaitRetention = errors.New("runner: await retention must be at least 1")
+)
+
+// Clock is the Runner's source of time: Now reads it, and AfterFunc runs f once
+// d has passed on it, returning a stop that cancels f and reports whether it
+// did so before f started. A Host gives its own to drive a Runner's timers
+// without waiting on the wall clock.
+type Clock struct {
+	Now       func() time.Time
+	AfterFunc func(d time.Duration, f func()) (stop func() bool)
+}
+
+// wallClock is the Clock of the system's time.
+func wallClock() Clock {
+	return Clock{
+		Now: time.Now,
+		AfterFunc: func(d time.Duration, f func()) func() bool {
+			return time.AfterFunc(d, f).Stop
+		},
+	}
+}
+
+// RunnerOption configures a Runner. Every Option configures the Engine inside
+// the Runner, and the With options below configure the Runner itself.
+type RunnerOption interface {
+	applyRunner(*runnerConfig)
+}
+
+// runnerConfig is what NewRunner collects from its options before it builds
+// anything, so an Engine option is validated by NewEngine as it always is.
+type runnerConfig struct {
+	engine         []Option
+	pollInterval   time.Duration
+	maxRuns        int
+	errorHook      func(runID string, err error)
+	awaitRetention int
+	clock          Clock
+	nilErrorHook   bool
+}
+
+func (o Option) applyRunner(c *runnerConfig) { c.engine = append(c.engine, o) }
+
+type runnerOption func(*runnerConfig)
+
+func (o runnerOption) applyRunner(c *runnerConfig) { o(c) }
+
+// WithPollInterval sets how often the Runner asks its Store which runs are due;
+// DefaultPollInterval when not given. NewRunner refuses an interval of zero or
+// less with ErrPollInterval.
+func WithPollInterval(d time.Duration) RunnerOption {
+	return runnerOption(func(c *runnerConfig) { c.pollInterval = d })
+}
+
+// WithMaxConcurrentRuns bounds the whole runs a Runner executes at once;
+// DefaultMaxConcurrentRuns when not given. It is separate from the per-run
+// Branch budget WithMaxRunBranches sets. NewRunner refuses a bound below 1 with
+// ErrMaxConcurrentRuns.
+func WithMaxConcurrentRuns(n int) RunnerOption {
+	return runnerOption(func(c *runnerConfig) { c.maxRuns = n })
+}
+
+// WithErrorHook gives the Runner a function that receives, once per run, the
+// refusal of a resume the Runner attempted on its own. NewRunner refuses a nil
+// hook with ErrNilErrorHook.
+func WithErrorHook(hook func(runID string, err error)) RunnerOption {
+	return runnerOption(func(c *runnerConfig) {
+		c.errorHook = hook
+		c.nilErrorHook = hook == nil
+	})
+}
+
+// WithAwaitRetention sets how many ended runs the Runner keeps the Result of
+// for Await, the most recent ones; DefaultAwaitRetention when not given.
+// NewRunner refuses a retention below 1 with ErrAwaitRetention.
+func WithAwaitRetention(n int) RunnerOption {
+	return runnerOption(func(c *runnerConfig) { c.awaitRetention = n })
+}
+
+// WithSchedulerClock gives the Runner the Clock its timers and wake times read; the
+// wall clock when not given. NewRunner refuses a Clock missing either function
+// with ErrNilClock.
+func WithSchedulerClock(clock Clock) RunnerOption {
+	return runnerOption(func(c *runnerConfig) { c.clock = clock })
+}
+
+// Runner queues Workflow Definitions as runs on a Store and reports how they
+// end. It holds an Engine, which validates a definition and executes a run, and
+// the queue the Store keeps: Submit puts a run on it, and Resume puts a failed
+// one back.
+//
+// A Runner is safe for concurrent use.
+type Runner struct {
+	engine         *Engine
+	store          Store
+	pollInterval   time.Duration
+	maxRuns        int
+	errorHook      func(runID string, err error)
+	awaitRetention int
+	clock          Clock
+
+	// results is guarded by mu. order lists the runs it holds, oldest first,
+	// and waiting the Await callers' rendezvous by run.
+	mu      sync.Mutex
+	results map[string]Result
+	order   []string
+	waiting map[string]*awaited
+}
+
+// awaited is what the Await calls on one run wait for: result is set before
+// done is closed.
+type awaited struct {
+	done   chan struct{}
+	result Result
+}
+
+// NewRunner returns a Runner that validates definitions against manifests,
+// executes Steps with reg's Handlers and queues runs on store. It takes the
+// options NewEngine takes, and the Runner's own; WithStore is overridden by
+// store.
+//
+// It returns ErrNilStore when store is nil, ErrNilClock, ErrNilErrorHook,
+// ErrPollInterval, ErrMaxConcurrentRuns or ErrAwaitRetention for an option
+// naming one of them, and what NewEngine returns for the rest.
+func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...RunnerOption) (*Runner, error) {
+	if holdsNil(store) {
+		return nil, ErrNilStore
+	}
+	cfg := runnerConfig{
+		pollInterval:   DefaultPollInterval,
+		maxRuns:        DefaultMaxConcurrentRuns,
+		awaitRetention: DefaultAwaitRetention,
+		clock:          wallClock(),
+	}
+	for _, opt := range opts {
+		opt.applyRunner(&cfg)
+	}
+	switch {
+	case cfg.nilErrorHook:
+		return nil, ErrNilErrorHook
+	case cfg.clock.Now == nil || cfg.clock.AfterFunc == nil:
+		return nil, ErrNilClock
+	case cfg.pollInterval <= 0:
+		return nil, fmt.Errorf("%w: %s", ErrPollInterval, cfg.pollInterval)
+	case cfg.maxRuns < 1:
+		return nil, fmt.Errorf("%w: %d", ErrMaxConcurrentRuns, cfg.maxRuns)
+	case cfg.awaitRetention < 1:
+		return nil, fmt.Errorf("%w: %d", ErrAwaitRetention, cfg.awaitRetention)
+	}
+	engine, err := NewEngine(reg, manifests, append(cfg.engine, WithStore(store))...)
+	if err != nil {
+		return nil, err
+	}
+	return &Runner{
+		engine:         engine,
+		store:          store,
+		pollInterval:   cfg.pollInterval,
+		maxRuns:        cfg.maxRuns,
+		errorHook:      cfg.errorHook,
+		awaitRetention: cfg.awaitRetention,
+		clock:          cfg.clock,
+		results:        map[string]Result{},
+		waiting:        map[string]*awaited{},
+	}, nil
+}
+
+// Submit validates def, commits the run's initial Run State, holding def
+// sealed as its snapshot, with the Schedule ScheduleQueued, and returns the
+// run's id: in.RunID when it is set, a generated one otherwise. It does not
+// wait for the run.
+//
+// A run whose id already exists is returned as it is: Submit compares nothing
+// of def or in against it, and validates neither, so a Host retrying a Submit
+// that may have landed gets the run it made.
+//
+// Submit refuses what Engine.Run refuses before it runs a Step (see
+// Engine.Run) and returns the error, queueing nothing: an invalid definition, a
+// Trigger the definition does not declare, a payload that does not fit it, a
+// root variable that does not resolve, a secret field that cannot be sealed. A
+// Store that refuses the Commit fails Submit alike.
+func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) (string, error) {
+	if in.RunID == "" {
+		in.RunID = rand.Text()
+	}
+	runID := in.RunID
+	ctx, end := enterRun(ctx, runID)
+	defer end()
+	setWorkflow(ctx, def)
+
+	e := r.engine
+	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
+	if errors.Is(err, ErrSessionHeld) {
+		return runID, nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
+	}
+	defer closeSession(ctx, session, e.sessionTTL)
+	if _, err := session.Load(ctx); err == nil {
+		return runID, nil
+	} else if !errors.Is(err, ErrNoRunState) {
+		return "", fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
+	}
+
+	prep, err := e.prepare(def, in)
+	if err != nil {
+		return "", err
+	}
+	persist, err := newPersister(ctx, e, prep.def, in, prep.now, prep.scope, func(error) {})
+	if err != nil {
+		return "", err
+	}
+	persist.session = session
+	persist.schedule = ScheduleQueued
+	if err := persist.write(ctx); err != nil {
+		if errors.Is(err, ErrVersionConflict) {
+			return runID, nil
+		}
+		return "", fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
+	}
+	return runID, nil
+}
+
+// Resume puts the run runID back on the queue with the Schedule ScheduleQueued,
+// its Run State otherwise as its last Commit left it: the way to carry on a run
+// that failed. It refuses, queueing nothing:
+//
+//   - an empty runID: ErrNoRunID;
+//   - a run no Run State is stored for: ErrNoRunState;
+//   - a run that succeeded: ErrRunFinished;
+//   - a run another Session holds: ErrSessionHeld.
+//
+// A Run State does not say which unfinished Schedule it was left at, so Resume
+// queues a run that is queued, running or parked as it does a failed one.
+func (r *Runner) Resume(ctx context.Context, runID string) error {
+	if runID == "" {
+		return ErrNoRunID
+	}
+	ctx, end := enterRun(ctx, runID)
+	defer end()
+	e := r.engine
+	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
+	if err != nil {
+		return fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
+	}
+	defer closeSession(ctx, session, e.sessionTTL)
+	state, err := session.Load(ctx)
+	if err != nil {
+		return fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
+	}
+	if state.RunID != runID {
+		return &RunIDMismatchError{RunID: runID, Stored: state.RunID}
+	}
+	if state.Status != "" {
+		return fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
+	}
+	commitCtx, cancel := detached(ctx, e.sessionTTL)
+	defer cancel()
+	expected := state.Version
+	state.Version++
+	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
+		return fmt.Errorf("runner: resume run %q: queue run: %w", runID, err)
+	}
+	return nil
+}
+
+// Await returns the Result of the run runID once this Runner has ended it,
+// whether that was before or after the call. It returns ctx's error when ctx
+// ends first. A Result is kept for the WithAwaitRetention most recent runs the
+// Runner ended, so a run another Runner ended, one the Runner has not ended
+// yet, and one older than the retention wait until ctx ends.
+func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
+	r.mu.Lock()
+	if result, ok := r.results[runID]; ok {
+		r.mu.Unlock()
+		return result, nil
+	}
+	wait, ok := r.waiting[runID]
+	if !ok {
+		wait = &awaited{done: make(chan struct{})}
+		r.waiting[runID] = wait
+	}
+	r.mu.Unlock()
+	select {
+	case <-wait.done:
+		return wait.result, nil
+	case <-ctx.Done():
+		return Result{}, context.Cause(ctx)
+	}
+}
+
+// retain keeps result as the Result of the run runID, evicting the oldest kept
+// beyond the retention, and wakes the Await calls waiting on it.
+func (r *Runner) retain(runID string, result Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.results[runID]; !ok {
+		r.order = append(r.order, runID)
+	}
+	r.results[runID] = result
+	for len(r.order) > r.awaitRetention {
+		delete(r.results, r.order[0])
+		r.order = r.order[1:]
+	}
+	if wait, ok := r.waiting[runID]; ok {
+		wait.result = result
+		close(wait.done)
+		delete(r.waiting, runID)
+	}
+}
