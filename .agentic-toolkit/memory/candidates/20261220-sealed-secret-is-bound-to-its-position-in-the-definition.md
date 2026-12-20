@@ -14,7 +14,9 @@ saw:
   sealed value could be moved by anyone with write access to the stored definition into another
   secret field of the same run, one whose step they control, and that Handler would receive the
   plaintext. ADR-0043 states the binding.
-- The cost of the binding: positions change when steps are inserted, removed or reordered, so a
-  sealed value opens only against the definition it was sealed in. The definition a run resumes
+- The cost of the binding: a value opens only under the run id, position, field key and `use` it
+  was sealed with. An edit that inserts, removes or reorders steps changes positions and so
+  invalidates the values whose position it changes; an edit that leaves a value's scope intact does
+  not. The definition a run resumes
   must be the snapshot it sealed, which ADR-0041's stored source provides. Re-sealing a stored
   definition must open with the old positions and seal with the new ones.
