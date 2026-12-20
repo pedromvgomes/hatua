@@ -1,0 +1,53 @@
+# A secret field is sealed before the runner persists it
+
+A component field of `kind: secret` holds a literal the author typed: an API token, a password. The runner persists the
+definition a run started with ([ADR-0041](0041-the-runner-schedules-its-runs-and-replaces-the-engine.md)), so without a
+decision that literal sits in plaintext in the **Run State**, in whatever backend the **Host** keeps it in.
+[ADR-0035](0035-the-runner-persists-a-run-state-and-journal-through-a-host-store.md) said no port encrypts anything; that
+holds for the **Store** and for **Checkpoints**, and this decision adds a separate port for secrets.
+
+## The decision
+
+**A secret field stays a literal.** The kind is unchanged in the SDK, the TypeScript model and the designer. Making it
+accept an expression was rejected: a secret would then have to enter through the **Run Context**, and every place a
+resolved value lands (variables, **Block** parameters, outputs) would have to be closed against it. A rule that needs
+that much machinery to stay true is a rule nobody can state in one sentence.
+
+**The runner seals before it saves and opens after it loads.** Through a **Sealer** the **Host** supplies, the runner
+replaces the value of every `kind: secret` field in the definition it persists with its sealed form, and puts the plaintext
+back when it loads. It works on a copy of the SDK's `Definition`, so a run's live state is always plaintext, and the
+runner serialises the sealed copy. That amends [ADR-0041](0041-the-runner-schedules-its-runs-and-replaces-the-engine.md)'s
+stored source "as authored": the stored text is the authored definition with its secret values sealed. The runner finds the
+fields through the manifests it already holds, in every step and trigger, including those inside forks, loops, try handlers
+and blocks.
+
+**The port.** `Seal(ctx, runID, plaintext []byte) ([]byte, error)` and `Open(ctx, runID, sealed []byte) ([]byte, error)`.
+The context is there because a **Host** may seal through a key service. The runner base64url-encodes the bytes, so the sealed
+form is a string that survives the YAML round-trip.
+
+**What is sealed.** The UTF-8 bytes of the field's string value. A blank or absent value holds no secret and is left as it
+is.
+
+**No Sealer, no persisted secret.** A run whose definition has a non-blank secret field and whose engine has no **Sealer**
+refuses to persist it, rather than store the value in plaintext.
+
+**The default sealer** is AES-256-GCM, standard library only. Each value gets a random 96-bit nonce and the run id is the
+associated data, so a value copied from one run does not open under another. A version byte and a key id prefix the
+ciphertext, so a **Host** can rotate keys: the sealer takes a keyring of 32-byte keys and an active key id, seals under the
+active one and opens under whichever the prefix names. A value that cannot be opened fails with an error that names the
+field's position and never the value or a key. A field that is secret in the manifest but holds a value that was never
+sealed fails the same way and is never handed to a **Handler**.
+
+## What it does not cover
+
+The runner seals what a manifest declares secret. A **Handler** that copies a secret into its output, or a definition that
+copies one into a variable, stores it in plaintext, because the runner cannot tell a secret from any other string once it
+leaves the field. The run id alone is the associated data, so a sealed value moved to another secret field of the same run
+still opens. A **Host** that needs that closed encrypts in its **Store**.
+
+## Considered options
+
+- **Encrypting inside the Store.** The runner's guarantee would depend on a backend it does not see, and a **Store**
+  cannot tell which values are secrets.
+- **Tracking secrets through expressions.** See above: it cannot be completed for what a **Handler** returns, and it
+  promises more than it keeps.
