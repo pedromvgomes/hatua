@@ -3,11 +3,15 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"go.vipengele.org/commons/logging"
+	"go.vipengele.org/commons/logging/logtest"
 	hatua "hatua.dev/go"
 )
 
@@ -237,14 +241,13 @@ func TestRetryPollsTakeTurnsAmongRefusedRunsSoNoneHoldsTheOnlySlot(t *testing.T)
 	}
 	store.down = map[string]bool{"older": true, "newer": true}
 	serve(t, runner)
+	// Neither run has been refused when Serve starts, so the freed slot after
+	// the older run's refusal takes the newer one without a tick. A tick firing
+	// meanwhile would hand the slot back to the refused older run.
 	eventually(t, "both runs refused", func() bool {
 		_, older := reports.Load("older")
 		_, newer := reports.Load("newer")
-		if older && newer {
-			return true
-		}
-		clock.fire(t)
-		return false
+		return older && newer
 	})
 
 	store.recover("newer")
@@ -528,5 +531,158 @@ func TestAStoppedRefusalCommittedAsServeShutsDownIsAwaited(t *testing.T) {
 	var invalid *InvalidRunStateError
 	if result.Status != StatusFailed || !errors.As(result.Err, &invalid) {
 		t.Fatalf("result = %q, %v; want failed with an *InvalidRunStateError", result.Status, result.Err)
+	}
+}
+
+// With one slot kept busy by a steady stream of fresh runs, every tick lands
+// while the slot is held, and every freed slot has a fresh run to take. The
+// retry waits for the freed slot, and the refused run takes it first, so a run
+// whose backend recovers is carried on within a few intervals.
+func TestARefusedRunIsRetriedUnderASteadyStreamOfFreshRuns(t *testing.T) {
+	store := &downRunsStore{Store: NewMemoryStore()}
+	clock := &manualClock{}
+	started, release := make(chan string, 16), make(chan struct{})
+	handlers := standardHandlers(&recorder{})
+	lookup := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+		if runID, _ := runIDKey.Get(ctx); strings.HasPrefix(runID, "fresh") {
+			started <- runID
+			select {
+			case <-release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+		return lookup(ctx, fields)
+	}
+	reported := make(chan string, 4)
+	runner := newStoreRunner(t, store, handlers, WithMaxConcurrentRuns(1),
+		WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(runID string, _ error) { reported <- runID }))
+	submit := func(runID string) {
+		t.Helper()
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+	}
+	submit("stuck")
+	store.down = map[string]bool{"stuck": true}
+	serve(t, runner)
+	select {
+	case runID := <-reported:
+		if runID != "stuck" {
+			t.Fatalf("error hook told of %q, want stuck", runID)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the refusal was not reported")
+	}
+
+	store.recover("stuck")
+	submit("fresh_0")
+	<-started
+	for i := 1; i <= 4 && !retained(runner, "stuck"); i++ {
+		submit(fmt.Sprintf("fresh_%d", i))
+		clock.fire(t)
+		release <- struct{}{}
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("interval %d: the next fresh run did not start", i)
+		}
+	}
+	if !retained(runner, "stuck") {
+		t.Fatal("the recovered run was not carried on within four intervals of fresh runs")
+	}
+	if result := awaitRun(t, "stuck", runner); result.Status != StatusSucceeded {
+		t.Fatalf("recovered run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+}
+
+// A hook that never returns holds its call's slot, so with one slot every
+// later report is dropped and logged by run and error type, rather than each
+// starting a goroutine that piles up behind the stalled hook.
+func TestErrorHookCallsAreBoundedAndAReportOverTheBoundIsLoggedAndDropped(t *testing.T) {
+	var panics atomic.Bool
+	panics.Store(true)
+	unblock := make(chan struct{})
+	t.Cleanup(func() { close(unblock) })
+	var calls atomic.Int64
+	rec := logtest.New()
+	runner := newStoreRunner(t, NewMemoryStore(), panickingLookup(&panics), WithMaxConcurrentRuns(1),
+		WithSchedulerClock((&manualClock{}).clock()),
+		WithLogger(logging.Wrap(rec, logging.HandlerOptions{})),
+		WithErrorHook(func(string, error) {
+			calls.Add(1)
+			<-unblock
+		}))
+	serve(t, runner)
+
+	runIDs := []string{"panic_0", "panic_1", "panic_2", "panic_3"}
+	for _, runID := range runIDs {
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+	}
+	for _, runID := range runIDs {
+		if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
+			t.Fatalf("run %q = %s, want failed", runID, result.Status)
+		}
+	}
+	dropped := func() map[any]bool {
+		runs := map[any]bool{}
+		for _, r := range rec.Records() {
+			if r.Message != "error hook report dropped" {
+				continue
+			}
+			if r.Attrs["error_type"] == "" || r.Attrs["error_type"] == nil {
+				t.Errorf("dropped report logged without its error type: %v", r.Attrs)
+			}
+			for key, value := range r.Attrs {
+				if strings.Contains(fmt.Sprint(value), errPanicked.Error()) {
+					t.Errorf("dropped report logs the error's text in %s: %v", key, value)
+				}
+			}
+			runs[r.Attrs["run_id"]] = true
+		}
+		return runs
+	}
+	eventually(t, "three reports dropped", func() bool { return len(dropped()) == len(runIDs)-1 })
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("error hook called %d times while its one slot is held, want 1", got)
+	}
+}
+
+// stallingStore is a Store whose StartSession of the run stalled waits for its
+// ctx to end, as one waiting on an unreachable backend does, while stall is
+// set.
+type stallingStore struct {
+	Store
+	stall atomic.Bool
+}
+
+func (s *stallingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	if runID == "stalled" && s.stall.Load() {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+// A worker's StartSession is bounded by a Session ttl, so a backend that
+// stalls it frees the only slot within the ttl rather than when Serve ends.
+func TestAStalledStartSessionFreesTheWorkersSlotWithinASessionTTL(t *testing.T) {
+	store := &stallingStore{Store: NewMemoryStore()}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(1),
+		WithSessionTTL(500*time.Millisecond), WithSchedulerClock((&manualClock{}).clock()))
+	for _, runID := range []string{"stalled", "healthy"} {
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+	}
+	store.stall.Store(true)
+	serve(t, runner)
+
+	if result := awaitRun(t, "healthy", runner); result.Status != StatusSucceeded {
+		t.Fatalf("healthy run = %q, %v; want succeeded once the stalled worker frees its slot", result.Status, result.Err)
 	}
 }

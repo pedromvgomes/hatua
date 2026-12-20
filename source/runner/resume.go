@@ -227,7 +227,13 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 	}
 	ctx, end := enterRun(ctx, runID)
 	defer end()
-	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
+	// A StartSession that stalls until ctx ends would hold a worker's slot for
+	// as long as Serve runs, so the call is bounded by a Session ttl, as Due is.
+	// The bound covers taking the Session alone: the Session lives on its own
+	// ttl and renewals once StartSession returns.
+	startCtx, cancelStart := context.WithTimeout(ctx, e.sessionTTL)
+	session, err := e.store.StartSession(startCtx, runID, e.sessionTTL)
+	cancelStart()
 	if err != nil {
 		return Result{}, fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
 	}

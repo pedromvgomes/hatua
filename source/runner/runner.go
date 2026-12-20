@@ -114,9 +114,11 @@ func WithMaxConcurrentRuns(n int) RunnerOption {
 // refusal of a resume the Runner attempted on its own, and each panic out of a
 // run Serve walked. The hook runs on a goroutine of its own and is given no
 // context: a hook slow to return holds no run back, it may run while the next
-// run starts, and a Serve that is shutting down does not wait for it. A panic
-// out of the hook is recovered. NewRunner refuses a nil hook with
-// ErrNilErrorHook.
+// run starts, and a Serve that is shutting down does not wait for it. At most
+// WithMaxConcurrentRuns calls are outstanding at once: a report made while
+// that many have not returned is dropped, and a warning naming the run and the
+// error's type is logged in its place. A panic out of the hook is recovered.
+// NewRunner refuses a nil hook with ErrNilErrorHook.
 func WithErrorHook(hook func(runID string, err error)) RunnerOption {
 	return runnerOption(func(c *runnerConfig) {
 		c.errorHook = hook
@@ -156,6 +158,10 @@ type Runner struct {
 	// serving is set while Serve runs, and wake tells it a run was queued.
 	serving atomic.Bool
 	wake    chan struct{}
+	// hooks holds a token for each error-hook call that has not returned, and
+	// holds WithMaxConcurrentRuns of them: a report that finds it full is
+	// dropped rather than given a goroutine of its own.
+	hooks chan struct{}
 
 	// results is guarded by mu. order lists the runs it holds, oldest first,
 	// waiting the Await callers' rendezvous by run, and submitting the Submit
@@ -237,6 +243,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 		awaitRetention: cfg.awaitRetention,
 		clock:          cfg.clock,
 		wake:           make(chan struct{}, 1),
+		hooks:          make(chan struct{}, cfg.maxRuns),
 		results:        map[string]Result{},
 		waiting:        map[string]*awaited{},
 		submitting:     map[string]*submission{},

@@ -33,9 +33,14 @@ var ErrServing = errors.New("runner: already serving")
 // resumable neither spins the scheduler nor crowds due runs out of a poll. Only
 // the poll at each interval arms the next one: a wake, or a freed slot, polls
 // without moving it, so wakes arriving faster than the interval never postpone
-// the retry. A retry poll starts due runs this Serve has not refused first, then
-// refused ones in the order it last attempted them, so one refused run cannot
-// take every retry slot from the others.
+// the retry. An interval's retry waits for a free slot: when every slot is
+// busy at the interval, the next poll — at a freed slot or a wake — is the
+// retry poll in its place. A retry poll gives its first slot to the refused
+// run this Serve attempted longest ago, then starts due runs it has not
+// refused, then the other refused ones in the order it last attempted them, so
+// each interval carries at least one refused run on however steadily fresh
+// runs arrive, and one refused run cannot take every retry slot from the
+// others.
 //
 // When ctx ends, Serve cancels every walk in flight and returns once each has
 // made its final commit and released its Session: a cancelled run stays
@@ -56,7 +61,10 @@ var ErrServing = errors.New("runner: already serving")
 // keeps no Result and is retried only at a poll interval, as a refused run is,
 // with the panic reported once for as long as it stays due. The hook is called
 // on its own goroutine, off the slot, and a Serve that returns does not wait
-// for it.
+// for it. At most WithMaxConcurrentRuns hook calls are outstanding on a
+// Runner: a report made while that many have not returned is dropped, and a
+// warning naming the run and the error's type, never its text, is logged in
+// its place, so a hook that stalls cannot pile up goroutines without bound.
 //
 // Serve returns ErrServing at once while another Serve of the same Runner is
 // running. A Store whose Due fails is asked again at the next poll.
@@ -77,10 +85,19 @@ func (r *Runner) Serve(ctx context.Context) error {
 	// faster than the interval postpone every retry poll indefinitely.
 	tick := make(chan struct{}, 1)
 	stop := func() bool { return false }
-	poll, retry, full := true, true, false
+	// pending is a retry no poll with a free slot has yet made: a tick sets it,
+	// and a poll that finds every slot busy leaves it set, so the next poll —
+	// a freed slot's or a wake's — retries in its place. Without it, a tick
+	// landing while every slot is busy is spent, and polls at freed slots under
+	// a steady stream of fresh runs never attempt a refused run again.
+	poll, retry, pending, full := true, true, true, false
 	for {
 		if poll {
-			full = s.poll(ctx, retry)
+			var served bool
+			full, served = s.poll(ctx, retry || pending)
+			if served {
+				pending = false
+			}
 			if retry {
 				stop = r.clock.AfterFunc(r.pollInterval, func() { signal(tick) })
 			}
@@ -93,14 +110,15 @@ func (r *Runner) Serve(ctx context.Context) error {
 			}
 			return context.Cause(ctx)
 		case <-tick:
-			poll, retry = true, true
+			poll, retry, pending = true, true, true
 		case <-r.wake:
 			poll, retry = true, false
 		case runID := <-s.ended:
 			// A freed slot is worth a poll only when the last one left due runs
-			// behind for want of slots; otherwise the timer keeps its period.
+			// behind for want of slots, or a retry is pending; otherwise the timer
+			// keeps its period.
 			delete(s.inFlight, runID)
-			poll, retry = full, false
+			poll, retry = full || pending, false
 		}
 	}
 }
@@ -147,18 +165,20 @@ type refusal struct {
 
 // poll asks the Store for due runs and starts a worker for each that fits in
 // a free slot, skipping a run already in flight and, unless retry is set, one
-// whose resume was refused, in the order retryOrder gives. It reports whether it filled every free slot or
-// Due returned as many runs as it was asked for, so there may be due runs it
-// left behind.
+// whose resume was refused; a retry poll starts them in the order retryOrder
+// gives. It reports whether it filled every free slot or Due returned as many
+// runs as it was asked for, so there may be due runs it left behind, and
+// whether it had a free slot to start a run on, so a retry it was asked for
+// was made.
 //
 // The limit asked of Due counts the runs it may skip as well as the free
 // slots: in-flight and refused runs sort first in Due, their Schedule
 // unchanged, and would otherwise fill a batch on their own.
-func (s *scheduler) poll(ctx context.Context, retry bool) bool {
+func (s *scheduler) poll(ctx context.Context, retry bool) (full, served bool) {
 	r := s.runner
 	free := r.maxRuns - len(s.inFlight)
 	if free == 0 || ctx.Err() != nil {
-		return free == 0
+		return free == 0, false
 	}
 	s.mu.Lock()
 	limit := free + len(s.inFlight) + len(s.refused)
@@ -173,7 +193,7 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		if ctx.Err() == nil {
 			r.engine.logger.WarnContext(ctx, "due runs not listed", "error_type", fmt.Sprintf("%T", err))
 		}
-		return false
+		return false, true
 	}
 	s.forgetRefused(due, now, len(due) < limit)
 	order := due
@@ -193,13 +213,17 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		s.attempted(runID, s.attempts)
 		go s.work(ctx, runID, s.attempts)
 	}
-	return free == 0 || len(due) == limit
+	return free == 0 || len(due) == limit, true
 }
 
-// retryOrder returns due with the runs this Serve refused moved after the
-// rest, oldest attempt first. Due sorts a refused run by its unchanged
-// Schedule, so without this the oldest refused run takes the first free slot
-// at every retry poll, and with one slot a newer one is never attempted again.
+// retryOrder returns due with the refused run this Serve attempted longest ago
+// first, then the runs it has not refused, then the other refused runs, oldest
+// attempt first. Leading with one refused run gives each retry poll at least
+// one to service, even when fresh runs would fill every slot; leading with
+// only one keeps the refused runs from taking every slot from the fresh ones.
+// Due sorts a refused run by its unchanged Schedule, so ordering by attempt
+// keeps the oldest refused run from taking the first slot at every retry
+// poll: with one slot, a newer one would never be attempted again.
 func (s *scheduler) retryOrder(due []string) []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -212,10 +236,13 @@ func (s *scheduler) retryOrder(due []string) []string {
 			order = append(order, runID)
 		}
 	}
+	if len(refused) == 0 {
+		return order
+	}
 	slices.SortStableFunc(refused, func(a, b string) int {
 		return cmp.Compare(s.refused[a].attempted, s.refused[b].attempted)
 	})
-	return append(order, refused...)
+	return slices.Concat(refused[:1], order, refused[1:])
 }
 
 // attempted records attempt as the last worker started for runID, when runID
@@ -349,7 +376,12 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 		}
 		s.ended <- runID
 		if report != nil && r.errorHook != nil {
-			go s.tell(ctx, runID, report)
+			select {
+			case r.hooks <- struct{}{}:
+				go s.tell(ctx, runID, report)
+			default:
+				r.engine.warnDropped(ctx, runID, report)
+			}
 		}
 	}()
 	result, err := r.engine.resume(ctx, runID, true, func(p *persister) {
@@ -399,9 +431,11 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 // tell gives the error hook err for the run runID. It runs on its own
 // goroutine, off the worker's slot, so a hook slow to return holds neither
 // the next run nor Serve's return; a panic out of the hook is recovered and
-// logged by its type alone.
+// logged by its type alone. It holds a slot of the Runner's hooks, taken by
+// whoever started it, and frees it as it returns.
 func (s *scheduler) tell(ctx context.Context, runID string, err error) {
 	defer func() {
+		<-s.runner.hooks
 		if p := recover(); p != nil {
 			s.runner.engine.warnPanic(ctx, "error hook panicked", p)
 		}
@@ -415,6 +449,15 @@ func (s *scheduler) tell(ctx context.Context, runID string, err error) {
 func (e *engine) warnPanic(ctx context.Context, msg string, p any) {
 	defer func() { _ = recover() }()
 	e.logger.WarnContext(ctx, msg, "panic_type", fmt.Sprintf("%T", p))
+}
+
+// warnDropped logs at warn level that the error hook was not given err for the
+// run runID, naming err's type, never its text, which can carry the data the
+// run withholds. A panic out of the Host's log handler is recovered, as
+// warnPanic's is.
+func (e *engine) warnDropped(ctx context.Context, runID string, err error) {
+	defer func() { _ = recover() }()
+	e.logger.WarnContext(ctx, "error hook report dropped", "run_id", runID, "error_type", fmt.Sprintf("%T", err))
 }
 
 // lostSession reports whether err carries the run runID's own lost Session, the
