@@ -71,10 +71,14 @@ func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runID string, opening bool, turn func(SecretScope, string) (string, error)) (hatua.Definition, error) {
 	out := cloneDefinition(def)
 	turnWith := func(position, use string, with map[string]any) error {
+		// A manifest may repeat a key; each key is turned once, or the second
+		// entry would turn the first's result again.
+		turned := map[string]bool{}
 		for _, field := range manifests[use].Fields {
-			if field.Kind != secretKind {
+			if field.Kind != secretKind || turned[field.K] {
 				continue
 			}
+			turned[field.K] = true
 			value, ok := with[field.K]
 			if !ok || value == nil {
 				continue
@@ -86,11 +90,11 @@ func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runI
 			if hatua.Blank(text) {
 				continue
 			}
-			turned, err := turn(SecretScope{RunID: runID, Position: position, Field: field.K, Use: use}, text)
+			result, err := turn(SecretScope{RunID: runID, Position: position, Field: field.K, Use: use}, text)
 			if err != nil {
 				return &SecretFieldError{Position: position, Field: field.K, Opening: opening, Err: err}
 			}
-			with[field.K] = turned
+			with[field.K] = result
 		}
 		return nil
 	}
