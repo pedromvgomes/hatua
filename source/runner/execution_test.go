@@ -205,7 +205,7 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 			return nil, c.Err()
 		}
 		engine := newEngine(t, handlers)
-		result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+		result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 		if result.Status != StatusCancelled {
 			t.Fatalf("status = %s, want cancelled", result.Status)
 		}
@@ -216,23 +216,22 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 func TestAResumeStartsNodesOnlyForTheStepsItRuns(t *testing.T) {
 	obs := &observer{}
 	handlers := obs.handlers(standardHandlers(&recorder{}))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var engine *served
 	interrupted := true
 	inner := handlers["component.mail.send@1"]
 	handlers["component.mail.send@1"] = func(c context.Context, f map[string]any) (map[string]any, error) {
 		if interrupted {
 			interrupted = false
-			cancel()
+			engine.halt()
 			return nil, c.Err()
 		}
 		return inner(c, f)
 	}
 	store, _ := newSpyStore()
-	engine, _ := storeEngine(t, handlers, store)
+	engine, _ = storeEngine(t, handlers, store)
 	def := loadDefinition(t, flowDefinition)
-	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
-		t.Fatalf("interrupted run = %s, want cancelled", result.Status)
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 	first := len(obs.calls)
 

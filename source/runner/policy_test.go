@@ -89,7 +89,7 @@ func (h *policyHandler) seen() ([]int, []string) {
 
 // policyEngine is an Engine whose crm.lookup is h and whose mail.send is the
 // standard one, persisting through a fresh spyStore.
-func policyEngine(t *testing.T, h *policyHandler) (*Engine, *recorder, *spyStore) {
+func policyEngine(t *testing.T, h *policyHandler) (*served, *recorder, *spyStore) {
 	t.Helper()
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
@@ -235,7 +235,7 @@ func TestCancellingTheRunDuringAnAttemptWithADeadlineStillEndsItUncaught(t *test
 		return blockUntilDone(ctx)
 	}}
 	engine, rec, _ := policyEngine(t, h)
-	result, err := engine.Run(ctx, guardedPolicyDefinition(t, 2, "{ attempts: 3, timeout_ms: 60000 }"), startInput())
+	result, err := engine.walkRun(ctx, guardedPolicyDefinition(t, 2, "{ attempts: 3, timeout_ms: 60000 }"), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
@@ -279,7 +279,7 @@ func TestAnAttemptThatCannotBeCommittedIsNotRetried(t *testing.T) {
 		}
 		return nil
 	}
-	result, err := engine.Run(context.Background(), policyDefinition(t, "{ attempts: 3 }"), startInput())
+	result, err := engine.walkRun(context.Background(), policyDefinition(t, "{ attempts: 3 }"), startInput())
 	if result.Status != StatusFailed || !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Run = %s, %v; want failed with a lost session", result.Status, err)
 	}
@@ -296,7 +296,7 @@ func TestCancellingTheRunDuringTheBackoffEndsItWithTheWaitsCancellation(t *testi
 		return nil, errors.New("busy")
 	}}
 	engine, _, _ := policyEngine(t, h)
-	result, err := engine.Run(ctx, policyDefinition(t, "{ attempts: 3, backoff_ms: 60000 }"), startInput())
+	result, err := engine.walkRun(ctx, policyDefinition(t, "{ attempts: 3, backoff_ms: 60000 }"), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
@@ -334,7 +334,7 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 		close(cancelled)
 	}()
 	def := policyDefinition(t, "{ attempts: 3 }")
-	result, err := engine.Run(ctx, def, startInput())
+	result, err := engine.walkRun(ctx, def, startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
@@ -346,7 +346,7 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 	}
 
 	store.refuse = nil
-	result, err = engine.Resume(context.Background(), "run_1")
+	result, err = engine.walkResume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -382,7 +382,7 @@ func TestCancellingTheRunWhileALaterAttemptIsBeingCommittedKeepsTheEarlierCount(
 		close(cancelled)
 	}()
 	def := policyDefinition(t, "{ attempts: 3 }")
-	result, err := engine.Run(ctx, def, startInput())
+	result, err := engine.walkRun(ctx, def, startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
@@ -394,7 +394,7 @@ func TestCancellingTheRunWhileALaterAttemptIsBeingCommittedKeepsTheEarlierCount(
 	}
 
 	store.refuse = nil
-	result, err = engine.Resume(context.Background(), "run_1")
+	result, err = engine.walkResume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -455,7 +455,7 @@ func TestAnOversizedBackoffWaitsRatherThanOverflowingIntoNoWait(t *testing.T) {
 		return nil, errors.New("busy")
 	}}
 	engine, _, _ := policyEngine(t, h)
-	result, err := engine.Run(ctx, policyDefinition(t, "{ attempts: 2, backoff_ms: 10000000000000 }"), startInput())
+	result, err := engine.walkRun(ctx, policyDefinition(t, "{ attempts: 2, backoff_ms: 10000000000000 }"), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}

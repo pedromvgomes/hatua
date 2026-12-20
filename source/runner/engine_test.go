@@ -99,7 +99,7 @@ func (r *recorder) verbs() []string {
 	return out
 }
 
-func newEngine(t *testing.T, handlers map[string]Handler) *Engine {
+func newEngine(t *testing.T, handlers map[string]Handler) *served {
 	t.Helper()
 	reg := NewRegistry()
 	for verb, h := range handlers {
@@ -107,10 +107,7 @@ func newEngine(t *testing.T, handlers map[string]Handler) *Engine {
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), WithRunContext(engineContextKeys))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), WithRunContext(engineContextKeys))
 	return engine
 }
 
@@ -415,18 +412,14 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 	}
 }
 
-func TestEngineCancelledBeforeTheRun(t *testing.T) {
+func TestSubmitWithACancelledContextRunsNothing(t *testing.T) {
 	rec := &recorder{}
 	engine := newEngine(t, standardHandlers(rec))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
-	if !errors.Is(err, context.Canceled) {
+	if _, err := engine.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
-	}
-	if result.Status != StatusCancelled || len(result.Steps) != 0 || result.FailedStep != "" {
-		t.Fatalf("result = %+v, want cancelled with no Steps", result)
 	}
 	if got := rec.verbs(); len(got) != 0 {
 		t.Fatalf("handlers called = %v, want none", got)
@@ -445,7 +438,7 @@ func TestEngineCancelledBetweenSteps(t *testing.T) {
 	}
 	engine := newEngine(t, handlers)
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
 	}
@@ -472,7 +465,7 @@ func TestEngineCancelledDuringAStep(t *testing.T) {
 	})
 	engine := newEngine(t, handlers)
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
 	}
@@ -522,12 +515,9 @@ func TestEngineRefusesAReferenceWithoutRunContextKeys(t *testing.T) {
 			t.Fatalf("Register: %v", err)
 		}
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore())
 
-	_, err = engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	_, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	var invalid *InvalidDefinitionError
 	if !errors.As(err, &invalid) {
 		t.Fatalf("err = %v, want *InvalidDefinitionError for an undeclared run.tenant", err)
@@ -666,7 +656,7 @@ steps:
 
 // shapeEngine returns an Engine whose data.shape Handler is a typed Node with
 // a string Label, recording the fields it is called with into got.
-func shapeEngine(t *testing.T, got *map[string]any, called *bool) *Engine {
+func shapeEngine(t *testing.T, got *map[string]any, called *bool) *served {
 	t.Helper()
 	type shapeIn struct {
 		Label   string
@@ -897,7 +887,7 @@ steps:
 
 // greetEngine returns an Engine given greetFunctions through WithFunctions,
 // whose data.shape Handler records the fields it is called with into got.
-func greetEngine(t *testing.T, got *map[string]any) *Engine {
+func greetEngine(t *testing.T, got *map[string]any) *served {
 	t.Helper()
 	reg := NewRegistry()
 	err := reg.Register("component.data.shape@1", func(_ context.Context, fields map[string]any) (map[string]any, error) {
@@ -907,10 +897,7 @@ func greetEngine(t *testing.T, got *map[string]any) *Engine {
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), WithFunctions(greetFunctions(t)))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), WithFunctions(greetFunctions(t)))
 	return engine
 }
 
@@ -1004,14 +991,14 @@ steps:
 	}
 }
 
-func TestNewEngineRefusesAHostFunctionShadowingACoreOne(t *testing.T) {
+func TestNewRunnerRefusesAHostFunctionShadowingACoreOne(t *testing.T) {
 	host := expressions.Registry{"text.upper": expressions.CoreFunctions()["text.upper"]}
-	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(host)); err == nil {
-		t.Fatal("NewEngine accepted a Host function named text.upper")
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithFunctions(host)); err == nil {
+		t.Fatal("NewRunner accepted a Host function named text.upper")
 	}
 }
 
-func TestNewEngineRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespaceAndName(t *testing.T) {
+func TestNewRunnerRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespaceAndName(t *testing.T) {
 	host, err := expressions.HostFunctions(
 		[]expressions.FunctionSpec{{
 			Namespace: "crm",
@@ -1029,30 +1016,30 @@ func TestNewEngineRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespac
 	if err != nil {
 		t.Fatalf("HostFunctions: %v", err)
 	}
-	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(host)); err == nil {
-		t.Fatal("NewEngine accepted crm.greet qualified as crm.hello")
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithFunctions(host)); err == nil {
+		t.Fatal("NewRunner accepted crm.greet qualified as crm.hello")
 	}
-	if _, err := NewEngine(NewRegistry(), nil, WithFunctions(greetFunctions(t))); err != nil {
-		t.Fatalf("NewEngine refused a consistent Host function: %v", err)
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithFunctions(greetFunctions(t))); err != nil {
+		t.Fatalf("NewRunner refused a consistent Host function: %v", err)
 	}
 }
 
-func TestNewEngineRejectsANilRegistry(t *testing.T) {
-	if _, err := NewEngine(nil, nil); !errors.Is(err, ErrNilRegistry) {
+func TestNewRunnerRejectsANilRegistry(t *testing.T) {
+	if _, err := NewRunner(nil, nil, NewMemoryStore()); !errors.Is(err, ErrNilRegistry) {
 		t.Fatalf("err = %v, want ErrNilRegistry", err)
 	}
 }
 
-func TestNewEngineRefusesTwoManifestsForOneUse(t *testing.T) {
+func TestNewRunnerRefusesTwoManifestsForOneUse(t *testing.T) {
 	manifest := hatua.Manifest{Use: "component.vault.call@1"}
-	_, err := NewEngine(NewRegistry(), []hatua.Manifest{manifest, manifest})
+	_, err := NewRunner(NewRegistry(), []hatua.Manifest{manifest, manifest}, NewMemoryStore())
 	if !errors.Is(err, ErrDuplicateManifest) || !strings.Contains(err.Error(), "component.vault.call@1") {
 		t.Fatalf("err = %v, want ErrDuplicateManifest naming the use", err)
 	}
 }
 
-func TestNewEngineRejectsANilLogger(t *testing.T) {
-	if _, err := NewEngine(NewRegistry(), nil, WithLogger(nil)); !errors.Is(err, ErrNilLogger) {
+func TestNewRunnerRejectsANilLogger(t *testing.T) {
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithLogger(nil)); !errors.Is(err, ErrNilLogger) {
 		t.Fatalf("err = %v, want ErrNilLogger", err)
 	}
 }
@@ -1060,16 +1047,13 @@ func TestNewEngineRejectsANilLogger(t *testing.T) {
 // A run with no WithLogger writes nothing to the process-wide default logger,
 // failed Steps included. It replaces slog's default, so it does not run in
 // parallel.
-func TestNewEngineDefaultsToADiscardingLogger(t *testing.T) {
+func TestNewRunnerDefaultsToADiscardingLogger(t *testing.T) {
 	sink := logtest.New()
 	previous := slog.Default()
 	slog.SetDefault(slog.New(sink))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 
-	empty, err := NewEngine(NewRegistry(), nil)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	empty := newServed(t, NewRegistry(), nil, NewMemoryStore())
 	if empty.logger == nil {
 		t.Fatal("logger is nil, want a default")
 	}
@@ -1365,7 +1349,7 @@ func TestEngineCancelledDuringANestedStep(t *testing.T) {
 	})
 	engine := newEngine(t, handlers)
 
-	result, err := engine.Run(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
+	result, err := engine.walkRun(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
 	}
@@ -1649,7 +1633,7 @@ func TestIsCatchableRefusesACancellationAnywhereInTheChain(t *testing.T) {
 }
 
 // loopEngine is an engine over the standard Handlers with the given options.
-func loopEngine(t *testing.T, rec *recorder, opts ...Option) *Engine {
+func loopEngine(t *testing.T, rec *recorder, opts ...Option) *served {
 	t.Helper()
 	reg := NewRegistry()
 	for verb, h := range standardHandlers(rec) {
@@ -1657,10 +1641,7 @@ func loopEngine(t *testing.T, rec *recorder, opts ...Option) *Engine {
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
 	return engine
 }
 
@@ -1827,76 +1808,64 @@ func TestEngineRepeatCeilingDefaultsToAThousandPasses(t *testing.T) {
 	}
 }
 
-func TestNewEngineRefusesARepeatCeilingOutsideTheRestorableRange(t *testing.T) {
+func TestNewRunnerRefusesARepeatCeilingOutsideTheRestorableRange(t *testing.T) {
 	for _, n := range []int{0, -1, maxRestoredPasses + 1} {
-		_, err := NewEngine(NewRegistry(), nil, WithRepeatCeiling(n))
+		_, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithRepeatCeiling(n))
 		if !errors.Is(err, ErrRepeatCeiling) {
-			t.Fatalf("NewEngine(WithRepeatCeiling(%d)) err = %v, want ErrRepeatCeiling", n, err)
+			t.Fatalf("NewRunner(WithRepeatCeiling(%d)) err = %v, want ErrRepeatCeiling", n, err)
 		}
 	}
 }
 
-func TestNewEngineAcceptsARepeatCeilingOfTheMostPassesRestored(t *testing.T) {
-	engine, err := NewEngine(NewRegistry(), nil, WithRepeatCeiling(maxRestoredPasses))
-	if err != nil || engine.repeatCeiling != maxRestoredPasses {
-		t.Fatalf("NewEngine(WithRepeatCeiling(%d)) = %v; want it accepted", maxRestoredPasses, err)
+func TestNewRunnerAcceptsARepeatCeilingOfTheMostPassesRestored(t *testing.T) {
+	runner, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithRepeatCeiling(maxRestoredPasses))
+	if err != nil || runner.engine.repeatCeiling != maxRestoredPasses {
+		t.Fatalf("NewRunner(WithRepeatCeiling(%d)) = %v; want it accepted", maxRestoredPasses, err)
 	}
 }
 
 func TestEngineMaxConcurrentBranchesDefaultsToEight(t *testing.T) {
-	engine, err := NewEngine(NewRegistry(), nil)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, NewRegistry(), nil, NewMemoryStore())
 	if DefaultMaxConcurrentBranches != 8 || engine.maxConcurrentBranches != DefaultMaxConcurrentBranches {
 		t.Fatalf("maxConcurrentBranches = %d, want %d (8)", engine.maxConcurrentBranches, DefaultMaxConcurrentBranches)
 	}
 }
 
 func TestWithMaxConcurrentBranchesSetsTheBound(t *testing.T) {
-	engine, err := NewEngine(NewRegistry(), nil, WithMaxConcurrentBranches(3))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, NewRegistry(), nil, NewMemoryStore(), WithMaxConcurrentBranches(3))
 	if engine.maxConcurrentBranches != 3 {
 		t.Fatalf("maxConcurrentBranches = %d, want 3", engine.maxConcurrentBranches)
 	}
 }
 
-func TestNewEngineRefusesMaxConcurrentBranchesBelowOne(t *testing.T) {
+func TestNewRunnerRefusesMaxConcurrentBranchesBelowOne(t *testing.T) {
 	for _, n := range []int{0, -1} {
-		_, err := NewEngine(NewRegistry(), nil, WithMaxConcurrentBranches(n))
+		_, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithMaxConcurrentBranches(n))
 		if !errors.Is(err, ErrMaxConcurrentBranches) {
-			t.Fatalf("NewEngine(WithMaxConcurrentBranches(%d)) err = %v, want ErrMaxConcurrentBranches", n, err)
+			t.Fatalf("NewRunner(WithMaxConcurrentBranches(%d)) err = %v, want ErrMaxConcurrentBranches", n, err)
 		}
 	}
 }
 
 func TestEngineMaxRunBranchesDefaultsToSixtyFour(t *testing.T) {
-	engine, err := NewEngine(NewRegistry(), nil)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, NewRegistry(), nil, NewMemoryStore())
 	if DefaultMaxRunBranches != 64 || engine.maxRunBranches != DefaultMaxRunBranches {
 		t.Fatalf("maxRunBranches = %d, want %d (64)", engine.maxRunBranches, DefaultMaxRunBranches)
 	}
 }
 
 func TestWithMaxRunBranchesSetsTheBudget(t *testing.T) {
-	engine, err := NewEngine(NewRegistry(), nil, WithMaxRunBranches(3))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, NewRegistry(), nil, NewMemoryStore(), WithMaxRunBranches(3))
 	if engine.maxRunBranches != 3 {
 		t.Fatalf("maxRunBranches = %d, want 3", engine.maxRunBranches)
 	}
 }
 
-func TestNewEngineRefusesMaxRunBranchesBelowOne(t *testing.T) {
+func TestNewRunnerRefusesMaxRunBranchesBelowOne(t *testing.T) {
 	for _, n := range []int{0, -1} {
-		_, err := NewEngine(NewRegistry(), nil, WithMaxRunBranches(n))
+		_, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithMaxRunBranches(n))
 		if !errors.Is(err, ErrMaxRunBranches) {
-			t.Fatalf("NewEngine(WithMaxRunBranches(%d)) err = %v, want ErrMaxRunBranches", n, err)
+			t.Fatalf("NewRunner(WithMaxRunBranches(%d)) err = %v, want ErrMaxRunBranches", n, err)
 		}
 	}
 }
@@ -2103,7 +2072,7 @@ func TestEngineLoopBodyOutputsAreNotReadableAfterTheLoop(t *testing.T) {
 			for _, v := range def.Vars {
 				scope.SetVar(v.Key, v.Value)
 			}
-			run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: handlers}
+			run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers}
 			if _, err := run.steps(context.Background(), scope, def.Steps); err != nil {
 				t.Fatalf("steps: %v", err)
 			}
@@ -2177,7 +2146,7 @@ func failingLookup(errs ...error) Handler {
 
 // tryEngine is an engine whose mail.send is the standard one and whose
 // crm.lookup is lookup, both recorded by rec.
-func tryEngine(t *testing.T, rec *recorder, lookup Handler, opts ...Option) *Engine {
+func tryEngine(t *testing.T, rec *recorder, lookup Handler, opts ...Option) *served {
 	t.Helper()
 	reg := NewRegistry()
 	if err := reg.Register("component.crm.lookup@1", rec.handler("component.crm.lookup@1", lookup)); err != nil {
@@ -2186,10 +2155,7 @@ func tryEngine(t *testing.T, rec *recorder, lookup Handler, opts ...Option) *Eng
 	if err := reg.Register("component.mail.send@1", standardHandlers(rec)["component.mail.send@1"]); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
 	return engine
 }
 
@@ -2462,7 +2428,7 @@ func TestEngineTryNeverCatchesACancelledRun(t *testing.T) {
 		return nil, errors.New("lookup abandoned")
 	})
 
-	result, err := engine.Run(ctx, loadDefinition(t, tryDefinition("{ attempts: 3 }", lookupBody)), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, tryDefinition("{ attempts: 3 }", lookupBody)), startInput())
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v, want it to wrap context.Canceled", err)
 	}
@@ -2498,7 +2464,7 @@ func TestEngineTryBackoffIsInterruptedByACancelledRun(t *testing.T) {
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
 
 	start := time.Now()
-	result, err := engine.Run(ctx, loadDefinition(t, tryDefinition("{ attempts: 2, backoff_ms: 3600000 }", lookupBody)), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, tryDefinition("{ attempts: 2, backoff_ms: 3600000 }", lookupBody)), startInput())
 	if elapsed := time.Since(start); elapsed > 10*time.Second {
 		t.Fatalf("run took %v, want the wait cut short by the deadline", elapsed)
 	}
@@ -2567,7 +2533,7 @@ func TestEngineTryOutputsAreNotReadableAfterTheTry(t *testing.T) {
 	scope := newScope(engine.functions)
 	scope.SetTrigger("start", map[string]any{"name": "Ada"})
 	scope.SetVar("tries", 0)
-	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: handlers}
+	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers}
 	if _, err := run.steps(context.Background(), scope, def.Steps); err != nil {
 		t.Fatalf("steps: %v", err)
 	}
@@ -2597,7 +2563,7 @@ steps:` + steps + `
 
 // runUnchecked runs def's root Board without the checks Engine.Run makes
 // first, so a test can reach what a validated definition cannot.
-func runUnchecked(t *testing.T, engine *Engine, def hatua.Definition) (*boardRun, *Scope, flow, error) {
+func runUnchecked(t *testing.T, engine *served, def hatua.Definition) (*boardRun, *Scope, flow, error) {
 	t.Helper()
 	handlers := map[string]Handler{}
 	for _, verb := range []string{"component.crm.lookup@1", "component.mail.send@1"} {
@@ -2613,7 +2579,7 @@ func runUnchecked(t *testing.T, engine *Engine, def hatua.Definition) (*boardRun
 	for _, v := range def.Vars {
 		scope.SetVar(v.Key, v.Value)
 	}
-	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}}
+	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}}
 	next, err := run.steps(context.Background(), scope, def.Steps)
 	return run, scope, next, err
 }
@@ -3068,7 +3034,7 @@ func TestEngineReturnOnTheRootBoardIsRefused(t *testing.T) {
 	}
 }
 
-func TestNewEngineAcceptsARepeatCeilingOfOne(t *testing.T) {
+func TestNewRunnerAcceptsARepeatCeilingOfOne(t *testing.T) {
 	t.Run("until holds after the one pass", func(t *testing.T) {
 		rec := &recorder{}
 		engine := loopEngine(t, rec, WithRepeatCeiling(1))
@@ -3994,7 +3960,7 @@ func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.
 
 // unsupportedTriggerEngine is an Engine whose Host declares core.manual@2, a
 // Trigger version the runner does not implement, and the definition using it.
-func unsupportedTriggerEngine(t *testing.T, rec *recorder, opts ...Option) (*Engine, hatua.Definition) {
+func unsupportedTriggerEngine(t *testing.T, rec *recorder, store Store, opts ...Option) (*served, hatua.Definition) {
 	t.Helper()
 	manifests := append(loadEngineManifests(t), hatua.Manifest{
 		Kind: hatua.KindTrigger, Use: "core.manual@2", Name: "Manual v2", Fields: []hatua.Field{}, Outputs: []hatua.Output{},
@@ -4005,10 +3971,7 @@ func unsupportedTriggerEngine(t *testing.T, rec *recorder, opts ...Option) (*Eng
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, manifests, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, manifests, store, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
 	def := loadDefinition(t, `
 id: wf_v2
 name: V2
@@ -4045,7 +4008,7 @@ func wantUnknownTriggerVersion(t *testing.T, result Result, err error, rec *reco
 
 func TestEngineRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	rec := &recorder{}
-	engine, def := unsupportedTriggerEngine(t, rec)
+	engine, def := unsupportedTriggerEngine(t, rec, NewMemoryStore())
 	result, err := engine.Run(context.Background(), def, startInput())
 	wantUnknownTriggerVersion(t, result, err, rec)
 }
@@ -4063,10 +4026,7 @@ func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	engine, err := NewEngine(reg, append(manifests, vault...), WithRunContext(engineContextKeys))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, append(manifests, vault...), NewMemoryStore(), WithRunContext(engineContextKeys), WithSealer(newSecretsSealer(t)))
 	for _, m := range vault {
 		for i := range m.Fields {
 			m.Fields[i].Kind = "text"
@@ -4075,7 +4035,11 @@ func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in)
+	// Only text is sealed, so a definition persisted holds text in every
+	// secret field.
+	def := loadDefinition(t, vaultDefinition)
+	def.Steps[0].With["extra"] = "s3cr3t-extra"
+	result, err := engine.Run(context.Background(), def, in)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -4158,7 +4122,7 @@ var versionRefusals = []versionRefusal{
 
 // versionEngine is an Engine for the Host r describes, and the Definition r
 // names.
-func (r versionRefusal) versionEngine(t *testing.T, rec *recorder, opts ...Option) (*Engine, hatua.Definition) {
+func (r versionRefusal) versionEngine(t *testing.T, rec *recorder, store Store, opts ...Option) (*served, hatua.Definition) {
 	t.Helper()
 	manifests := loadEngineManifests(t)
 	if r.manifests != "" {
@@ -4176,10 +4140,7 @@ func (r versionRefusal) versionEngine(t *testing.T, rec *recorder, opts ...Optio
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, manifests, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, manifests, store, append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
 	trigger, steps := r.trigger, r.steps
 	if trigger == "" {
 		trigger = "core.manual@1"
@@ -4203,7 +4164,7 @@ func TestEngineRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 	for _, r := range versionRefusals {
 		t.Run(r.name, func(t *testing.T) {
 			rec := &recorder{}
-			engine, def := r.versionEngine(t, rec)
+			engine, def := r.versionEngine(t, rec, NewMemoryStore())
 			result, err := engine.Run(context.Background(), def, startInput())
 			r.check(t, err)
 			if !reflect.DeepEqual(result, Result{}) || len(rec.verbs()) != 0 {

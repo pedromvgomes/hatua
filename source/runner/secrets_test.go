@@ -492,7 +492,7 @@ steps:
 // sealedRunEngine is an Engine persisting through store, with the vault's
 // manifest, running a vault Handler that appends each token it receives to
 // tokens and fails its first call, and given opts.
-func sealedRunEngine(t *testing.T, store Store, tokens *[]any, opts ...Option) *Engine {
+func sealedRunEngine(t *testing.T, store Store, tokens *[]any, opts ...Option) *served {
 	t.Helper()
 	vault, err := hatua.LoadManifests([]byte(vaultManifest))
 	if err != nil {
@@ -508,11 +508,8 @@ func sealedRunEngine(t *testing.T, store Store, tokens *[]any, opts ...Option) *
 	}); err != nil {
 		t.Fatalf("Register: %v", err)
 	}
-	base := []Option{WithRunContext(engineContextKeys), WithStore(store)}
-	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), append(base, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	base := []Option{WithRunContext(engineContextKeys)}
+	engine := newServed(t, reg, append(loadEngineManifests(t), vault...), store, append(base, opts...)...)
 	return engine
 }
 

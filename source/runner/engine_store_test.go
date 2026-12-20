@@ -95,9 +95,10 @@ func newSpyStore() (*spyStore, *fakeClock) {
 	return &spyStore{inner: inner}, clock
 }
 
-// storeEngine is an Engine running handlers, persisting through store with
-// testTTL, its keepalive ticking on the returned clock.
-func storeEngine(t *testing.T, handlers map[string]Handler, store Store, opts ...Option) (*Engine, *tickerClock) {
+// storeEngine is a served Runner running handlers, queueing and persisting
+// through store, or a MemoryStore when it is nil, with testTTL, its keepalive
+// ticking on the returned clock.
+func storeEngine(t *testing.T, handlers map[string]Handler, store Store, opts ...Option) (*served, *tickerClock) {
 	t.Helper()
 	reg := NewRegistry()
 	for verb, h := range handlers {
@@ -106,14 +107,11 @@ func storeEngine(t *testing.T, handlers map[string]Handler, store Store, opts ..
 		}
 	}
 	clock := &tickerClock{}
+	if store == nil {
+		store = NewMemoryStore()
+	}
 	base := []Option{WithRunContext(engineContextKeys), WithSessionTTL(testTTL), withSessionClock(clock)}
-	if store != nil {
-		base = append(base, WithStore(store))
-	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), append(base, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), store, append(base, opts...)...)
 	return engine, clock
 }
 
@@ -521,14 +519,24 @@ func TestARunCommitsRunningBeforeItsWalkAndItsEndAfter(t *testing.T) {
 				handlers["component.crm.lookup@1"] = tc.lookup
 			}
 			engine, _ := storeEngine(t, handlers, store)
-			ctx, stop := context.WithCancel(context.Background())
-			defer stop()
-			cancel = stop
-			engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+			halted := make(chan struct{})
+			cancel = func() {
+				engine.halt()
+				close(halted)
+			}
+			if tc.want == ScheduleRunning {
+				if _, err := engine.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+					t.Fatalf("Submit: %v", err)
+				}
+				<-halted
+				engine.stop()
+			} else {
+				engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+			}
 
 			commits := store.accepted()
-			if len(commits) < 2 || commits[0].expected != NoRunStateVersion || commits[0].schedule != ScheduleRunning {
-				t.Fatalf("first commit = %+v, want the new Run State scheduled running", commits)
+			if len(commits) < 2 || commits[0].expected != NoRunStateVersion || commits[0].schedule != ScheduleQueued || commits[1].schedule != ScheduleRunning {
+				t.Fatalf("first commits = %+v, want the new Run State scheduled queued, then running", commits)
 			}
 			if got := commits[len(commits)-1].schedule; got != tc.want {
 				t.Errorf("final schedule = %q, want %q", got, tc.want)
@@ -580,7 +588,7 @@ func TestALostSessionCancelsTheHandlerAndFailsTheRunUncaught(t *testing.T) {
 	engine, c := storeEngine(t, handlers, store)
 	clock = c
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
 	var lost *SessionLostError
 	if !errors.As(cause, &lost) {
 		t.Fatalf("handler's context cause = %v, want a *SessionLostError", cause)
@@ -624,7 +632,7 @@ func TestACommitRefusedForAVersionConflictEndsTheRunAsALostSession(t *testing.T)
 	rec := &recorder{}
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
 	var lost *SessionLostError
 	if !errors.As(err, &lost) || !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("err = %v, want a *SessionLostError wrapping ErrVersionConflict", err)
@@ -643,7 +651,7 @@ func TestACommitRefusedForAVersionConflictEndsTheRunAsALostSession(t *testing.T)
 	}
 }
 
-func TestRunRefusesARunWhoseSessionIsHeldOrWhoseRunStateExists(t *testing.T) {
+func TestSubmitSkipsARunWhoseSessionIsHeldAndReturnsOneWhoseRunStateExists(t *testing.T) {
 	store, _ := newSpyStore()
 	rec := &recorder{}
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
@@ -653,17 +661,19 @@ func TestRunRefusesARunWhoseSessionIsHeldOrWhoseRunStateExists(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartSession: %v", err)
 	}
-	if _, err := engine.Run(context.Background(), def, startInput()); !errors.Is(err, ErrSessionHeld) {
-		t.Fatalf("Run while held = %v, want ErrSessionHeld", err)
+	if runID, err := engine.Submit(context.Background(), def, startInput()); err != nil || runID != "run_1" {
+		t.Fatalf("Submit while held = %q, %v; want run_1 and no error", runID, err)
+	}
+	if got := len(store.accepted()); got != 0 {
+		t.Fatalf("commits while held = %d, want none", got)
 	}
 	held.Close(context.Background())
 
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("first Run: %v", err)
 	}
-	result, err := engine.Run(context.Background(), def, startInput())
-	if !errors.Is(err, ErrVersionConflict) || !reflect.DeepEqual(result, Result{}) {
-		t.Fatalf("second Run = %+v, %v; want the zero Result and ErrVersionConflict", result, err)
+	if runID, err := engine.Submit(context.Background(), def, startInput()); err != nil || runID != "run_1" {
+		t.Fatalf("second Submit = %q, %v; want run_1 and no error", runID, err)
 	}
 	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1", "component.mail.send@1"}) {
 		t.Fatalf("handlers called = %v, want only the first run's", got)
@@ -695,33 +705,9 @@ func TestWithResourcesReachesAHandlerThroughUse(t *testing.T) {
 	}
 }
 
-func TestRunWithoutAStoreNumbersAttemptsAndHasNowhereToCheckpoint(t *testing.T) {
-	handlers := standardHandlers(&recorder{})
-	var key string
-	var attempt int
-	var saveErr, useErr error
-	handlers["component.crm.lookup@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
-		key, attempt = IdempotencyKey(ctx), Attempt(ctx)
-		saveErr = SaveCheckpoint(ctx, 1)
-		useErr = Use(ctx, testResource, func(context.Context, string) error { return nil })
-		return map[string]any{"customer": "x"}, nil
-	}
-	engine, _ := storeEngine(t, handlers, nil)
-
-	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
-		t.Fatalf("Run: %v", err)
-	}
-	if key != idempotencyKey("run_1", "lookup") || attempt != 1 {
-		t.Errorf("handler saw key %q attempt %d, want %q and 1", key, attempt, idempotencyKey("run_1", "lookup"))
-	}
-	if !errors.Is(saveErr, ErrNoStore) || !errors.Is(useErr, ErrNoResources) {
-		t.Errorf("SaveCheckpoint = %v, Use = %v; want ErrNoStore and ErrNoResources", saveErr, useErr)
-	}
-}
-
-func TestNewEngineRefusesASessionTTLBelowOne(t *testing.T) {
-	if _, err := NewEngine(NewRegistry(), nil, WithSessionTTL(0)); !errors.Is(err, ErrSessionTTL) {
-		t.Fatalf("NewEngine = %v, want ErrSessionTTL", err)
+func TestNewRunnerRefusesASessionTTLBelowOne(t *testing.T) {
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithSessionTTL(0)); !errors.Is(err, ErrSessionTTL) {
+		t.Fatalf("NewRunner = %v, want ErrSessionTTL", err)
 	}
 }
 
@@ -755,7 +741,7 @@ func TestAFailedFinalCommitFailsARunThatFailedAsALostSession(t *testing.T) {
 	}
 	engine, _ := storeEngine(t, handlers, store)
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	var lost *SessionLostError
 	if !errors.As(err, &lost) || !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want a *SessionLostError", err)
@@ -787,7 +773,7 @@ func TestAFailedFinalCommitFailsARunThatWasCancelledAsALostSession(t *testing.T)
 	}
 	engine, _ := storeEngine(t, handlers, store)
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, ErrSessionLost) || result.Err != err {
 		t.Fatalf("err = %v, want one matching ErrSessionLost", err)
 	}
@@ -981,7 +967,7 @@ func TestACancelledRunKeepsRenewingItsSessionUntilItsWalkEnds(t *testing.T) {
 	engine, c := storeEngine(t, handlers, store)
 	clock = c
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Run = %v, status %s; want cancelled with the Session held throughout", err, result.Status)
 	}
@@ -1027,7 +1013,7 @@ func TestTheRecordOfALostSessionCarriesNoneOfTheStoresErrorText(t *testing.T) {
 		emitted = append(emitted, x)
 	}))
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
 	if !errors.Is(result.Err, backendErr) || !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want the loss to wrap the Store's error", err)
 	}
@@ -1279,7 +1265,7 @@ func TestARefusedPassBoundaryCommitFailsTheLoopAsALostSession(t *testing.T) {
 				return nil
 			}
 			engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
-			result, err := engine.Run(context.Background(), loadDefinition(t, yaml), startInput())
+			result, err := engine.walkRun(context.Background(), loadDefinition(t, yaml), startInput())
 			if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "loop" {
 				t.Fatalf("Run = %s at %q, %v; want failed at loop with a lost Session", result.Status, result.FailedStep, err)
 			}
@@ -1305,7 +1291,7 @@ func TestARefusedAttemptCommitFailsTheStepBeforeItsHandlerRuns(t *testing.T) {
 	}
 	rec := &recorder{}
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
-	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "lookup" {
 		t.Fatalf("Run = %s at %q, %v; want failed at lookup with a lost Session", result.Status, result.FailedStep, err)
 	}
@@ -1332,7 +1318,7 @@ func TestACheckpointCallRefusedAsLostEndsTheRun(t *testing.T) {
 			})
 			engine, _ := storeEngine(t, handlers, store)
 
-			result, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
+			result, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput())
 			if !errors.Is(callErr, ErrSessionLost) {
 				t.Fatalf("checkpoint call = %v, want ErrSessionLost", callErr)
 			}
@@ -1378,17 +1364,17 @@ func checkKeepaliveStopped(t *testing.T, ticker *manualTicker) {
 
 func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 	def := loadDefinition(t, flowDefinition)
-	for name, start := range map[string]func(t *testing.T, engine *Engine, fail *atomic.Bool) func(){
-		"Run": func(t *testing.T, engine *Engine, _ *atomic.Bool) func() {
-			return func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+	for name, start := range map[string]func(t *testing.T, engine *served, fail *atomic.Bool) func(){
+		"Run": func(t *testing.T, engine *served, _ *atomic.Bool) func() {
+			return func() { _, _ = engine.walkRun(context.Background(), def, startInput()) }
 		},
-		"Resume": func(t *testing.T, engine *Engine, fail *atomic.Bool) func() {
+		"Resume": func(t *testing.T, engine *served, fail *atomic.Bool) func() {
 			fail.Store(true)
-			if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+			if _, err := engine.walkRun(context.Background(), def, startInput()); err == nil {
 				t.Fatal("Run with a failing lookup succeeded")
 			}
 			fail.Store(false)
-			return func() { _, _ = engine.Resume(context.Background(), "run_1") }
+			return func() { _, _ = engine.walkResume(context.Background(), "run_1") }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1419,7 +1405,7 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 			clock.mu.Unlock()
 			checkKeepaliveStopped(t, last)
 
-			result, err := engine.Resume(context.Background(), "run_1")
+			result, err := engine.walkResume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
 			}
@@ -1443,14 +1429,14 @@ func TestALogHandlerPanicOnRunStartedReleasesTheRunsSession(t *testing.T) {
 	logger := logging.Wrap(panicOnStart{slog.NewTextHandler(io.Discard, nil)}, logging.HandlerOptions{})
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithLogger(logger))
 
-	run := func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+	run := func() { _, _ = engine.walkRun(context.Background(), def, startInput()) }
 	if got := recovered(run); got != "the log handler broke" {
 		t.Fatalf("Run panicked with %v, want the log handler's panic", got)
 	}
 	// The Resume reaches the same handler and panics again; it is refused as
 	// held only when the first run left its Session open.
 	var err error
-	got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") })
+	got := recovered(func() { _, err = engine.walkResume(context.Background(), "run_1") })
 	if errors.Is(err, ErrSessionHeld) || got != "the log handler broke" {
 		t.Fatalf("Resume after the panic = %v, panic %v; want the Session released", err, got)
 	}
@@ -1467,7 +1453,7 @@ func TestARecorderPanicOnTheFirstSnapshotReleasesTheRunsSession(t *testing.T) {
 		}
 	}))
 
-	run := func() { _, _ = engine.Run(context.Background(), def, startInput()) }
+	run := func() { _, _ = engine.walkRun(context.Background(), def, startInput()) }
 	if got := recovered(run); got != "the recorder broke" {
 		t.Fatalf("Run panicked with %v, want the recorder's panic", got)
 	}
@@ -1477,7 +1463,7 @@ func TestARecorderPanicOnTheFirstSnapshotReleasesTheRunsSession(t *testing.T) {
 	checkKeepaliveStopped(t, last)
 
 	panics.Store(false)
-	result, err := engine.Resume(context.Background(), "run_1")
+	result, err := engine.walkResume(context.Background(), "run_1")
 	if errors.Is(err, ErrSessionHeld) || err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume after the panic = %s, %v; want succeeded with the Session released", result.Status, err)
 	}
@@ -1579,7 +1565,7 @@ func TestACommitStalledPastTheSessionTTLEndsTheRunAsALostSession(t *testing.T) {
 	}
 	ran := make(chan outcome, 1)
 	go func() {
-		result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+		result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput())
 		ran <- outcome{result, err}
 	}()
 	var got outcome
@@ -1625,7 +1611,7 @@ func TestStoreCallsOutliveTheCallersCancellationWithinTheSessionTTL(t *testing.T
 	engine, c := storeEngine(t, handlers, store)
 	clock = c
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Run = %v, status %s; want cancelled with every commit made", err, result.Status)
 	}
@@ -1781,7 +1767,7 @@ steps:
 	var until atomic.Int32
 	engine, _ := storeEngine(t, h.handlers(), store, WithFunctions(settledFunctions(t, &until)))
 
-	_, err := engine.Run(context.Background(), def, startInput())
+	_, err := engine.walkRun(context.Background(), def, startInput())
 	if !errors.Is(err, ErrSessionLost) || store.refusedAt.Load() != 1 {
 		t.Fatalf("Run = %v after %d refused commits, want a lost Session at loop's completion", err, store.refusedAt.Load())
 	}
@@ -1790,7 +1776,7 @@ steps:
 	}
 
 	store.refusing.Store(false)
-	result, err := engine.Resume(context.Background(), "run_1")
+	result, err := engine.walkResume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1854,7 +1840,7 @@ steps:
 vars:
   - { key: count, t: number, value: 0 }
 `)
-	result, err := engine.Run(context.Background(), def, startInput())
+	result, err := engine.walkRun(context.Background(), def, startInput())
 	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "loop" {
 		t.Fatalf("Run = %s at %q, %v; want failed at loop with a lost Session", result.Status, result.FailedStep, err)
 	}

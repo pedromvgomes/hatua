@@ -6,14 +6,14 @@ import (
 )
 
 func TestWithSealerRefusesNil(t *testing.T) {
-	if _, err := NewEngine(NewRegistry(), nil, WithSealer(nil)); err != ErrNilSealer {
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithSealer(nil)); err != ErrNilSealer {
 		t.Fatalf("err = %v, want ErrNilSealer", err)
 	}
 }
 
 func TestWithSealerRefusesATypedNil(t *testing.T) {
 	var s *AESGCMSealer
-	if _, err := NewEngine(NewRegistry(), nil, WithSealer(s)); !errors.Is(err, ErrNilSealer) {
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithSealer(s)); !errors.Is(err, ErrNilSealer) {
 		t.Fatalf("err = %v, want ErrNilSealer", err)
 	}
 }

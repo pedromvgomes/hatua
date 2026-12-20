@@ -507,7 +507,7 @@ func TestBranchPanicReachesTheCallerOnceItsSiblingsHaveReturned(t *testing.T) {
       - label: Waits
         steps: [{ id: waiting, use: component.mail.send@1, with: { to: waiting } }]`))
 
-	got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) })
+	got := recovered(func() { _, _ = engine.walkRun(context.Background(), def, startInput()) })
 	if got != "the branch broke" {
 		t.Fatalf("Run panicked with %v, want the branch's panic", got)
 	}

@@ -230,18 +230,15 @@ func reference(t *testing.T, def hatua.Definition, opts ...Option) (Result, map[
 }
 
 // interrupt runs def on a fresh spyStore, stopped by h at h.stopAt, and fails
-// the test unless the run was cancelled there. It returns the Engine, whose
+// the test unless the run was cancelled there. It returns the Runner, whose
 // Resume carries the run on.
-func interrupt(t *testing.T, h *resumeHarness, def hatua.Definition, opts ...Option) (*Engine, *spyStore) {
+func interrupt(t *testing.T, h *resumeHarness, def hatua.Definition, opts ...Option) (*served, *spyStore) {
 	t.Helper()
 	store, _ := newSpyStore()
 	engine, _ := storeEngine(t, h.handlers(), store, opts...)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	h.stop = cancel
-	result, err := engine.Run(ctx, def, startInput())
-	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
-		t.Fatalf("interrupted run = %s, %v; want cancelled", result.Status, err)
+	h.stop = engine.halt
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 	if !h.stopped {
 		t.Fatalf("the run never reached %q", h.stopAt)
@@ -348,7 +345,7 @@ func TestResumeRetriesAStepWhoseSuccessWasNotCommitted(t *testing.T) {
 		return nil
 	}
 	engine, _ := storeEngine(t, h.handlers(), store)
-	first, err := engine.Run(context.Background(), def, startInput())
+	first, err := engine.walkRun(context.Background(), def, startInput())
 	if !errors.Is(err, ErrSessionLost) || first.Status != StatusFailed {
 		t.Fatalf("Run = %s, %v; want failed with a lost session", first.Status, err)
 	}
@@ -480,13 +477,6 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 		engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
 		if _, err := engine.Resume(context.Background(), ""); !errors.Is(err, ErrNoRunID) {
 			t.Fatalf("Resume = %v, want ErrNoRunID", err)
-		}
-	})
-
-	t.Run("no store", func(t *testing.T) {
-		engine, _ := storeEngine(t, standardHandlers(&recorder{}), nil)
-		if _, err := engine.Resume(context.Background(), "run_1"); !errors.Is(err, ErrNoStoreToResume) {
-			t.Fatalf("Resume = %v, want ErrNoStoreToResume", err)
 		}
 	})
 
@@ -991,7 +981,7 @@ func TestARefusedCommitBetweenBranchesFailsTheForkAsALostSession(t *testing.T) {
 	def := loadDefinition(t, branchesDefinition)
 	probe, _ := newSpyStore()
 	engine, _ := storeEngine(t, newResumeHarness("").handlers(), probe)
-	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
+	if _, err := engine.walkRun(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 	between := 0
@@ -1013,7 +1003,7 @@ func TestARefusedCommitBetweenBranchesFailsTheForkAsALostSession(t *testing.T) {
 		return nil
 	}
 	engine, _ = storeEngine(t, newResumeHarness("").handlers(), store)
-	result, err := engine.Run(context.Background(), def, startInput())
+	result, err := engine.walkRun(context.Background(), def, startInput())
 	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed || result.FailedStep != "split" {
 		t.Fatalf("Run = %s at %q, %v; want failed at split with a lost Session", result.Status, result.FailedStep, err)
 	}
@@ -1171,11 +1161,9 @@ func TestResumeHandsAHandlerTheLiteralTheRunHandedIt(t *testing.T) {
 	}
 	store, _ := newSpyStore()
 	engine, _ := storeEngine(t, handlers, store)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	h.stop = cancel
-	if result, err := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
-		t.Fatalf("interrupted run = %s, %v; want cancelled", result.Status, err)
+	h.stop = engine.halt
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
@@ -1189,8 +1177,7 @@ func TestResumeHandsAHandlerTheLiteralTheRunHandedIt(t *testing.T) {
 func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 	def := loadDefinition(t, flowDefinition)
 	store, storeClock := newSpyStore()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var engine *served
 	var clock *tickerClock
 	calls := 0
 	var cause error
@@ -1198,7 +1185,7 @@ func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 	handlers["component.mail.send@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		calls++
 		if calls == 1 {
-			cancel()
+			engine.halt()
 			return nil, ctx.Err()
 		}
 		storeClock.Advance(testTTL + 1)
@@ -1210,13 +1197,12 @@ func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 		cause = context.Cause(ctx)
 		return nil, ctx.Err()
 	}
-	engine, c := storeEngine(t, handlers, store)
-	clock = c
-	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
-		t.Fatalf("interrupted run = %s, want cancelled", result.Status)
+	engine, clock = storeEngine(t, handlers, store)
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 
-	result, err := engine.Resume(context.Background(), "run_1")
+	result, err := engine.walkResume(context.Background(), "run_1")
 	var lost *SessionLostError
 	if !errors.As(cause, &lost) {
 		t.Fatalf("handler's context cause = %v, want a *SessionLostError", cause)
@@ -1576,9 +1562,9 @@ func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"done": nil}
-	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
 	next, err := run.steps(context.Background(), scope, def.Steps)
 	if err != nil || next != flowEnd {
@@ -1660,9 +1646,9 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"refuse": nil}
-	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
 	_, err := run.steps(context.Background(), scope, def.Steps)
 	var failed *failError
@@ -1672,12 +1658,11 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
 }
 
 func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var engine *served
 	h := &policyHandler{answer: func(ctx context.Context, attempt int) (map[string]any, error) {
 		switch {
 		case attempt == 2:
-			cancel()
+			engine.halt()
 			return blockUntilDone(ctx)
 		case attempt < 5:
 			return nil, errors.New("busy")
@@ -1688,10 +1673,10 @@ func TestResumeMidRetryContinuesTheAttemptNumberWithAFreshBudget(t *testing.T) {
 	handlers := standardHandlers(rec)
 	handlers["component.crm.lookup@1"] = h.handle
 	store, _ := newTestStore()
-	engine, _ := storeEngine(t, handlers, store)
+	engine, _ = storeEngine(t, handlers, store)
 	def := policyDefinition(t, "{ attempts: 3 }")
-	if result, err := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
-		t.Fatalf("Run = %s, %v; want cancelled during attempt 2", result.Status, err)
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 
 	result, err := engine.Resume(context.Background(), "run_1")
@@ -2191,7 +2176,7 @@ func TestResumeRefusesTheOutermostUnrederivableStepOfTheFirstFork(t *testing.T) 
 func TestResumeRefusesACoreTriggerVersionItDoesNotImplement(t *testing.T) {
 	rec := &recorder{}
 	store, _ := newSpyStore()
-	engine, def := unsupportedTriggerEngine(t, rec, WithStore(store))
+	engine, def := unsupportedTriggerEngine(t, rec, store)
 	storeRunState(t, store, def, RunState{
 		RunID: "run_1", Trigger: "start", Now: startInput().Now,
 	})
@@ -2204,7 +2189,7 @@ func TestResumeRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 		t.Run(r.name, func(t *testing.T) {
 			rec := &recorder{}
 			store, _ := newSpyStore()
-			engine, def := r.versionEngine(t, rec, WithStore(store))
+			engine, def := r.versionEngine(t, rec, store)
 			storeRunState(t, store, def, RunState{
 				RunID: "run_1", Trigger: "start", Now: startInput().Now,
 			})
@@ -2222,7 +2207,7 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	// Both clocks never move, so no duration is compared here: a container in
 	// progress at the resume is timed from the resume, not from its start.
-	engine := func(store Store, clock time.Time) *Engine {
+	engine := func(store Store, clock time.Time) *served {
 		engine, _ := storeEngine(t, newResumeHarness("").handlers(), store, WithClock(func() time.Time { return clock }))
 		return engine
 	}
@@ -2232,18 +2217,20 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 		t.Fatalf("reference run: %v", err)
 	}
 	for at := range counted.commits - 1 {
-		ctx, cancel := context.WithCancel(context.Background())
-		store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
-		got, _ := engine(store, started).Run(ctx, def, startInput())
-		cancel()
+		store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at}
+		first := engine(store, started)
+		store.stop = first.halt
+		if _, err := first.interrupted(context.Background(), def, startInput()); err != nil {
+			t.Fatalf("interrupted run at commit %d: %v", at, err)
+		}
 		// The commit before the last stores the final Step's success; the run
 		// then ends without looking at its context again, so a cancel there
 		// interrupts nothing.
 		if at == counted.commits-2 {
 			continue
 		}
-		if got.Status != StatusCancelled {
-			t.Fatalf("a run cancelled at commit %d of %d ended %s, want %s", at, counted.commits, got.Status, StatusCancelled)
+		if state := loadStored(t, store, "run_1"); state.Status != "" {
+			t.Fatalf("a run cancelled at commit %d of %d ended %s, want it left running", at, counted.commits, state.Status)
 		}
 		restored := resumedState{loops: store.lastLoops, records: store.lastRecords}
 		got, err := engine(store, started.Add(time.Hour)).Resume(context.Background(), "run_1")
@@ -2372,7 +2359,7 @@ func loadCorpusRun(t *testing.T, path string) *corpusRun {
 
 // engine is an Engine running the case on store, whose clock always reads
 // clock.
-func (r *corpusRun) engine(t *testing.T, store Store, clock time.Time) *Engine {
+func (r *corpusRun) engine(t *testing.T, store Store, clock time.Time) *served {
 	t.Helper()
 	reg := NewRegistry()
 	for verb := range r.c.Host {
@@ -2380,19 +2367,20 @@ func (r *corpusRun) engine(t *testing.T, store Store, clock time.Time) *Engine {
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	opts := []Option{WithRunContext(r.c.Context), WithStore(store), WithClock(func() time.Time { return clock })}
+	opts := []Option{WithRunContext(r.c.Context), WithClock(func() time.Time { return clock })}
 	if r.c.RepeatCeiling != nil {
 		opts = append(opts, WithRepeatCeiling(*r.c.RepeatCeiling))
 	}
-	engine, err := NewEngine(reg, r.manifests, opts...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, r.manifests, store, opts...)
 	return engine
 }
 
-func (r *corpusRun) run(ctx context.Context, engine *Engine) (Result, error) {
-	return engine.Run(ctx, r.def, RunInput{RunID: "run_1", Trigger: r.c.Trigger, Payload: r.c.Payload, Run: r.c.Run, Now: startInput().Now})
+func (r *corpusRun) input() RunInput {
+	return RunInput{RunID: "run_1", Trigger: r.c.Trigger, Payload: r.c.Payload, Run: r.c.Run, Now: startInput().Now}
+}
+
+func (r *corpusRun) run(ctx context.Context, engine *served) (Result, error) {
+	return engine.Run(ctx, r.def, r.input())
 }
 
 // resumedState is the part of the Run State at the commit a run resumed from
@@ -2507,14 +2495,19 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 			for at := range counted.commits - 1 {
 				t.Run(fmt.Sprint(at), func(t *testing.T) {
 					r := loadCorpusRun(t, path)
-					ctx, cancel := context.WithCancel(context.Background())
-					defer cancel()
-					store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
-					got, _ := r.run(ctx, r.engine(t, store, started))
+					store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at}
+					first := r.engine(t, store, started)
+					store.stop = first.halt
+					if _, err := first.interrupted(context.Background(), r.def, r.input()); err != nil {
+						t.Fatalf("interrupted run at commit %d: %v", at, err)
+					}
 					// A run the cancel did not stop has nothing left to resume, so
 					// its own record is the one compared.
 					var restored resumedState
-					if got.Status == StatusCancelled {
+					var got Result
+					if retained(first.runner, "run_1") {
+						got, _ = first.Await(context.Background(), "run_1")
+					} else {
 						restored = resumedState{loops: store.lastLoops, records: store.lastRecords}
 						inTry := store.attemptsUnder(tries)
 						var err error
@@ -2560,8 +2553,8 @@ func TestResumeOfARunStateNoWorkerCanResumeEndsItsScheduleAndKeepsItsBytes(t *te
 		t.Errorf("Due after the refusal = %v, %v; want none", ids, err)
 	}
 	after := loadStored(t, store, "run_1")
-	if after.Version != before.Version+1 {
-		t.Errorf("Version = %d, want %d", after.Version, before.Version+1)
+	if after.Version != before.Version+2 {
+		t.Errorf("Version = %d, want %d: one commit queues the run and one stops it", after.Version, before.Version+2)
 	}
 	after.Version = before.Version
 	if !reflect.DeepEqual(after, before) {
@@ -2625,8 +2618,13 @@ func TestResumeOfADefinitionThisWorkersSDKDoesNotLoadLeavesTheRunDue(t *testing.
 	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
 		t.Errorf("Due after the refusal = %v, %v; want [run_1]", ids, err)
 	}
-	if after := loadStored(t, store, "run_1"); !reflect.DeepEqual(after, before) {
-		t.Errorf("stored Run State = %+v, want it unchanged: %+v", after, before)
+	after := loadStored(t, store, "run_1")
+	if after.Version != before.Version+1 {
+		t.Errorf("Version = %d, want %d: the commit that queues the run", after.Version, before.Version+1)
+	}
+	after.Version = before.Version
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("stored Run State = %+v, want it unchanged but for its Version: %+v", after, before)
 	}
 }
 
@@ -2784,8 +2782,8 @@ func TestAResumeWhoseFirstCommitIsRefusedLeavesTheRunToTheNext(t *testing.T) {
 	}
 	store.mu.Unlock()
 	_, err := engine.Resume(context.Background(), "run_1")
-	if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "schedule run") {
-		t.Fatalf("Resume = %v, want the refused commit scheduling the run", err)
+	if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "queue run") {
+		t.Fatalf("Resume = %v, want the refused commit queueing the run", err)
 	}
 	if got := loadStored(t, store, "run_1"); got.Version != stored.Version {
 		t.Fatalf("Run State at Version %d after the refused commit, want %d", got.Version, stored.Version)

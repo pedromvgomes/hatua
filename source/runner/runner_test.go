@@ -156,9 +156,11 @@ func TestResumeRequeuesAFailedRun(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
-	if result, _ := runner.engine.Resume(ctx, runID); result.Status != StatusFailed {
+	stop := serve(t, runner)
+	if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
 		t.Fatalf("status = %q, want failed", result.Status)
 	}
+	stop()
 	if due, _ := store.Due(ctx, time.Now(), 10); len(due) != 0 {
 		t.Fatalf("Due = %v, want the failed run stopped", due)
 	}
@@ -182,9 +184,11 @@ func TestResumeRefusesWhatItCannotQueue(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Submit: %v", err)
 	}
-	if result, err := runner.engine.Resume(ctx, runID); err != nil || result.Status != StatusSucceeded {
-		t.Fatalf("engine Resume = %q, %v; want succeeded", result.Status, err)
+	stop := serve(t, runner)
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+		t.Fatalf("status = %q, want succeeded", result.Status)
 	}
+	stop()
 	before := len(store.accepted())
 
 	if err := runner.Resume(ctx, runID); !errors.Is(err, ErrRunFinished) {
