@@ -153,8 +153,8 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 	if want := (hatua.TriggerFired{ID: "start", Payload: map[string]any{"name": "Ada"}}); final.Trigger == nil || !reflect.DeepEqual(*final.Trigger, want) {
 		t.Fatalf("trigger = %+v, want %+v", final.Trigger, want)
 	}
-	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.011Z" || final.DurationMS != 10 {
-		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.011 and 10ms", final.StartedAt, final.FinishedAt, final.DurationMS)
+	if final.StartedAt != "2026-01-02T03:04:05.002Z" || final.FinishedAt != "2026-01-02T03:04:05.012Z" || final.DurationMS != 10 {
+		t.Fatalf("started %s, finished %s, took %vms; want 05.002, 05.012 and 10ms", final.StartedAt, final.FinishedAt, final.DurationMS)
 	}
 	if running := seen.got[0]; running.FinishedAt != "" || running.DurationMS != 0 {
 		t.Fatalf("a running record finished at %q after %vms, want neither", running.FinishedAt, running.DurationMS)
@@ -1902,5 +1902,27 @@ func TestARecordHasNoAccountForAStepItsListDoesNotHold(t *testing.T) {
 	defer r.mu.Unlock()
 	if account := r.accountLocked(w, absent, true); account != nil {
 		t.Errorf("accountLocked = %v, want nil", account)
+	}
+}
+
+// A run's record starts when its first walk does, so the time a queued run
+// waited for a worker is in neither its start nor its duration.
+func TestARecordOfAQueuedRunStartsWhenItsWalkDoes(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithClock(clock))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	offset.Store(int64(time.Hour))
+	serve(t, runner)
+
+	result := awaitRun(t, "run_1", runner)
+	if result.Status != StatusSucceeded {
+		t.Fatalf("run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if want := "2026-01-02T04:04:05.000Z"; result.Execution.StartedAt != want {
+		t.Fatalf("started_at = %s, want %s", result.Execution.StartedAt, want)
 	}
 }

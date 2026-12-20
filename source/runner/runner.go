@@ -164,11 +164,14 @@ type Runner struct {
 	attempts   uint64
 }
 
-// submission is one Submit call in flight: err is set before done is closed, and
-// a Submit of the same run made meanwhile waits on done and returns err.
+// submission is one Submit call in flight: err and unknown are set before done
+// is closed, and a Submit of the same run made meanwhile waits on done and
+// returns err. unknown reports that err came from the Commit that creates the
+// run, so the run may be stored.
 type submission struct {
-	done chan struct{}
-	err  error
+	done    chan struct{}
+	err     error
+	unknown bool
 }
 
 // awaited is what the Await calls on one run wait for: result is set before
@@ -249,10 +252,15 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 // Trigger the definition does not declare, a payload that does not fit it, a
 // root variable that does not resolve, a secret field that cannot be sealed. A
 // Store that refuses the Commit fails Submit alike.
+//
+// A Submit that fails returns "" when it certainly queued nothing. When the
+// Commit that creates the run fails, whether the run was stored is unknown, and
+// Submit returns the run's id with the error: a retry with RunInput.RunID set to
+// that id returns the run if the write landed.
 func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) (string, error) {
 	runID, err := r.submit(ctx, def, in)
 	if err != nil {
-		return "", err
+		return runID, err
 	}
 	signal(r.wake)
 	return runID, nil
@@ -272,6 +280,9 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		select {
 		case <-prior.done:
 			if prior.err != nil {
+				if prior.unknown {
+					return runID, prior.err
+				}
 				return "", prior.err
 			}
 			return runID, nil
@@ -288,7 +299,10 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		r.mu.Unlock()
 		close(mine.done)
 	}()
-	if mine.err = r.create(ctx, def, in); mine.err != nil {
+	if mine.unknown, mine.err = r.create(ctx, def, in); mine.err != nil {
+		if mine.unknown {
+			return runID, mine.err
+		}
 		return "", mine.err
 	}
 	return runID, nil
@@ -297,8 +311,9 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 // create commits the initial Run State of the run in.RunID unless one exists.
 // Its Session is closed when it returns, so the Serve that Submit's wake starts
 // a poll on finds the run due: a poll that lands while the Session is live
-// skips the run until the next interval.
-func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) error {
+// skips the run until the next interval. unknown is set with an error from the
+// Commit that creates the run, which may have stored it.
+func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) (unknown bool, err error) {
 	runID := in.RunID
 	ctx, end := enterRun(ctx, runID)
 	defer end()
@@ -311,25 +326,25 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		// existing run. A Submit of the same id on another Runner that holds the
 		// Session and then fails is not told apart: the Store offers no read
 		// without a Session.
-		return nil
+		return false, nil
 	}
 	if err != nil {
-		return fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
+		return false, fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
 	}
 	defer closeSession(ctx, session, e.sessionTTL)
 	if _, _, err := session.Load(ctx); err == nil {
-		return nil
+		return false, nil
 	} else if !errors.Is(err, ErrNoRunState) {
-		return fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
+		return false, fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
 	}
 
 	prep, err := e.prepare(def, in)
 	if err != nil {
-		return err
+		return false, err
 	}
 	persist, err := newPersister(ctx, e, prep.def, in, prep.now, prep.scope, func(error) {})
 	if err != nil {
-		return err
+		return false, err
 	}
 	persist.session = session
 	persist.schedule = ScheduleQueued
@@ -338,13 +353,13 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		// only if a Load finds it.
 		if errors.Is(err, ErrVersionConflict) {
 			if _, _, loadErr := session.Load(ctx); loadErr == nil {
-				return nil
+				return false, nil
 			}
 		}
-		return fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
+		return true, fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
 	r.forget(runID)
-	return nil
+	return false, nil
 }
 
 // Resume puts the run runID back on the queue with the Schedule ScheduleQueued,

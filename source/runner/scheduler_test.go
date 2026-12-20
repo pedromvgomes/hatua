@@ -157,3 +157,37 @@ func TestABlockedErrorHookHoldsNeitherTheSlotNorServesReturn(t *testing.T) {
 		t.Fatal("Serve did not return while the error hook is blocked")
 	}
 }
+
+// A queued Run State holding no definition is refused by every worker alike, so
+// the worker stops the run and Await returns the refusal as its failure.
+func TestARunStateWithoutADefinitionEndsFailedAndAwaitReturnsTheRefusal(t *testing.T) {
+	store := NewMemoryStore()
+	ctx := context.Background()
+	session, err := store.StartSession(ctx, "empty", testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	state := RunState{RunID: "empty", Trigger: "start"}
+	if err := session.Commit(ctx, NoRunStateVersion, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reported := make(chan error, 1)
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock((&manualClock{}).clock()),
+		WithErrorHook(func(_ string, err error) { reported <- err }))
+	serve(t, runner)
+
+	result := awaitRun(t, "empty", runner)
+	var invalid *InvalidRunStateError
+	if result.Status != StatusFailed || !errors.As(result.Err, &invalid) {
+		t.Fatalf("result = %q, %v; want failed with an *InvalidRunStateError", result.Status, result.Err)
+	}
+	if err := <-reported; !errors.As(err, &invalid) {
+		t.Fatalf("error hook = %v, want an *InvalidRunStateError", err)
+	}
+	if got := scheduleOf(t, store, "empty"); got != ScheduleFailed {
+		t.Fatalf("schedule = %q, want failed", got)
+	}
+}

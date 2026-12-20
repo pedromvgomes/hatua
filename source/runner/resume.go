@@ -211,9 +211,9 @@ var errRunStopped = errors.New("runner: run has stopped")
 //
 // When due is set resume is a worker's resume of a run Due listed, and it
 // refuses with errRunStopped, before any Step runs, a run whose Schedule the
-// Session loaded is stopped. Without that, a worker holding a
-// stale Due result walks a failed run again, since a failed run's Run State is
-// unfinished.
+// Session loaded is neither ScheduleQueued nor ScheduleRunning, the two
+// Schedules Store.Due lists. Without that, a worker holding a stale Due result
+// walks a failed or parked run, since such a run's Run State is unfinished.
 //
 // running, when set, is called once the run is committed running, while the
 // Session is held and before any Step runs.
@@ -269,6 +269,11 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 	// it — a walk's schedule commit, Runner.Resume queueing the run again — so
 	// a Run State still at Version 0 is one no walk has begun.
 	resumed := state.Version > 0
+	if !resumed {
+		// A run Submit queued started when its first walk did, not when it was
+		// queued, so the record's duration leaves out the time it waited.
+		state.StartedAt = e.clock()
+	}
 	persist := resumedPersister(e, state, session, scope, cancel)
 	persist.owner = owner
 	if err := persist.write(ctx); err != nil {
@@ -292,6 +297,10 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 // worker that can carry it on. Without the Commit the run stays running, comes
 // back from every Store.Due call and crowds healthy runs out of its batches; a
 // Commit that fails leaves it so, as a refusal that commits nothing does.
+//
+// The refusal comes back wrapped in a *stoppedRefusal when the Commit
+// succeeded, so a caller can tell a run it stopped, which no later poll lists,
+// from one that stays due.
 func (e *engine) stopUnresumable(ctx context.Context, session Session, state RunState, refusal error) error {
 	commitCtx, cancel := detached(ctx, e.sessionTTL)
 	defer cancel()
@@ -300,14 +309,22 @@ func (e *engine) stopUnresumable(ctx context.Context, session Session, state Run
 	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil); err != nil {
 		return errors.Join(refusal, fmt.Errorf("runner: resume run %q: stop schedule: %w", state.RunID, err))
 	}
-	return refusal
+	return &stoppedRefusal{err: refusal}
 }
+
+// stoppedRefusal is a refusal of a resume whose run stopUnresumable committed
+// failed. It unwraps to the refusal.
+type stoppedRefusal struct{ err error }
+
+func (s *stoppedRefusal) Error() string { return s.err.Error() }
+func (s *stoppedRefusal) Unwrap() error { return s.err }
 
 // resumable loads the Run State of runID through session, and the definition
 // it holds, and checks the run may be carried on, returning the Handlers
 // check looked up for the definition. A refusal no worker can get past stops
 // the run's schedule through stopUnresumable before it is returned. When due
-// is set, a run whose Schedule is stopped is refused with errRunStopped.
+// is set, a run whose Schedule is neither queued nor running is refused with
+// errRunStopped.
 func (e *engine) resumable(ctx context.Context, session Session, runID string, due bool) (RunState, hatua.Definition, map[string]Handler, error) {
 	state, schedule, err := session.Load(ctx)
 	if err != nil {
@@ -319,7 +336,7 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
-	if due && schedule.stopped() {
+	if due && schedule != ScheduleQueued && schedule != ScheduleRunning {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
 	}
 	def, err := snapshot(runID, state.Definition)

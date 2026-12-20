@@ -1432,3 +1432,93 @@ func TestAwaitWaitersEachGetTheirOwnCopyOfTheResult(t *testing.T) {
 		t.Fatalf("Outcome = %v, want the retained value", again.Outcome)
 	}
 }
+
+// A Due that lists a run whose Schedule is parked by the time a worker takes
+// its Session walks nothing: Store.Due lists only queued and running runs.
+func TestAStaleDueNeverWalksAParkedRun(t *testing.T) {
+	store := NewMemoryStore()
+	var mails atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+		mails.Add(1)
+		return send(ctx, fields)
+	}
+	hook := WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) })
+	submitter := newStoreRunner(t, store, handlers, hook)
+	runID, err := submitter.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	ctx := context.Background()
+	session, err := store.StartSession(ctx, runID, testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	state, _, err := session.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	expected := state.Version
+	state.Version++
+	if err := session.Commit(ctx, expected, state, Change{Schedule: ScheduleParked}, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	stale := &countingStore{Store: store}
+	clock := &manualClock{}
+	worker := newStoreRunner(t, &staleDueStore{Store: stale, due: []string{runID}}, handlers, WithSchedulerClock(clock.clock()), hook)
+	stop := serve(t, worker)
+	eventually(t, "the parked run taken at each poll", func() bool {
+		if stale.sessions.Load() >= 2 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	stop()
+	if got := mails.Load(); got != 0 {
+		t.Fatalf("mail calls = %d, want 0: a parked run was walked", got)
+	}
+	if got := scheduleOf(t, store, runID); got != ScheduleParked {
+		t.Fatalf("schedule = %q, want parked", got)
+	}
+}
+
+// blockingDueStore is a Store whose first Due call blocks until its context
+// ends and returns the context's error.
+type blockingDueStore struct {
+	Store
+	calls atomic.Int64
+}
+
+func (s *blockingDueStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	if s.calls.Add(1) == 1 {
+		<-ctx.Done()
+		return nil, context.Cause(ctx)
+	}
+	return s.Store.Due(ctx, now, limit)
+}
+
+// A Due that blocks until its context ends does not stall Serve: each call is
+// bounded by a Session ttl, and the next poll asks again.
+func TestAServeWhoseDueBlocksPollsAgainOnceTheCallTimesOut(t *testing.T) {
+	store := &blockingDueStore{Store: NewMemoryStore()}
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()), WithSessionTTL(50*time.Millisecond))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	serve(t, runner)
+
+	clock.fire(t)
+	if result := awaitRun(t, "run_1", runner); result.Status != StatusSucceeded {
+		t.Fatalf("run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if got := store.calls.Load(); got < 2 {
+		t.Fatalf("Due calls = %d, want at least 2", got)
+	}
+}

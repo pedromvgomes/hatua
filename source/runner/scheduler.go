@@ -149,7 +149,11 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 	limit := free + len(s.inFlight) + len(s.refused)
 	s.mu.Unlock()
 	now := r.clock.Now()
-	due, err := r.store.Due(ctx, now, limit)
+	// A Due that blocks until ctx ends would stall the loop for as long as Serve
+	// runs, so each call is bounded by a Session ttl.
+	dueCtx, cancel := context.WithTimeout(ctx, r.engine.sessionTTL)
+	due, err := r.store.Due(dueCtx, now, limit)
+	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
 			r.engine.logger.WarnContext(ctx, "due runs not listed", "error_type", fmt.Sprintf("%T", err))
@@ -226,7 +230,8 @@ func (s *scheduler) wasRefused(runID string) bool {
 // only at a retry poll rather than as soon as its slot frees. A resume
 // refused before the walk is reported once, unless it is the losing side of a
 // race — another worker holds the run, or stopped it — or Serve is shutting
-// down.
+// down. A refusal that stopped the run, a Run State holding no definition, is
+// also kept as the run's failed Result, since no walk will end it.
 //
 // A panic out of the walk — a Handler's, or any other Host code the run
 // calls — is recovered here, so it neither ends the Host's process nor keeps
@@ -279,6 +284,18 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 		return
 	}
 	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSessionHeld) || errors.Is(err, ErrRunFinished) || errors.Is(err, errRunStopped) {
+		return
+	}
+	var stopped *stoppedRefusal
+	if errors.As(err, &stopped) {
+		// The refusal stopped the run, so no later poll lists it and no worker
+		// clears its entry; Await returns the refusal as the run's failure.
+		s.mu.Lock()
+		delete(s.refused, runID)
+		s.mu.Unlock()
+		mark = r.begin(runID)
+		r.retain(runID, mark, Result{Status: StatusFailed, Err: stopped.err})
+		report = err
 		return
 	}
 	s.mu.Lock()

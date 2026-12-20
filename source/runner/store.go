@@ -55,6 +55,9 @@ type Store interface {
 	// its own Store) one it judges no worker will ever carry on, recognisable by
 	// an *InvalidRunStateError with WorkerDependent set.
 	//
+	// A Runner bounds each call by a Session ttl through ctx; the bound holds
+	// only for a Store that honours its context.
+	//
 	// now is the Runner's clock. It decides wake times only, never whether a
 	// Session is live. limit is greater than zero; a smaller one returns none.
 	Due(ctx context.Context, now time.Time, limit int) ([]string, error)
@@ -85,11 +88,6 @@ func (s Schedule) valid() bool {
 		return true
 	}
 	return false
-}
-
-// stopped reports whether s is ScheduleSucceeded or ScheduleFailed.
-func (s Schedule) stopped() bool {
-	return s == ScheduleSucceeded || s == ScheduleFailed
 }
 
 // Change is what a Commit records beside the Run State: the run's Schedule

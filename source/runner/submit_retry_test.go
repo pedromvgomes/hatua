@@ -72,7 +72,8 @@ func storedRunState(t *testing.T, store *spyStore, runID string) error {
 
 // A Submit retried while the first Submit of the same RunID holds the run's
 // Session returns what the first returns: when the first fails, a caller told
-// its run was queued would have no Run State to Await.
+// its run was queued would have no Run State to Await. The id comes with the
+// error because the first's Commit may have stored the run.
 func TestSubmitRetriedWhileTheFirstFailsReturnsTheFirstsError(t *testing.T) {
 	runner, store := newTestRunner(t, standardHandlers(&recorder{}))
 	refused := errors.New("store refuses the commit")
@@ -82,8 +83,8 @@ func TestSubmitRetriedWhileTheFirstFailsReturnsTheFirstsError(t *testing.T) {
 	if !errors.Is(firstErr, refused) {
 		t.Fatalf("first Submit = %v, want the store's refusal", firstErr)
 	}
-	if !errors.Is(retryErr, refused) || retryID != "" {
-		t.Fatalf("retried Submit = %q, %v; want the store's refusal and no id", retryID, retryErr)
+	if !errors.Is(retryErr, refused) || retryID != "order-7" {
+		t.Fatalf("retried Submit = %q, %v; want the store's refusal and the run id", retryID, retryErr)
 	}
 	if err := storedRunState(t, store, "order-7"); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load = %v, want ErrNoRunState", err)
@@ -106,5 +107,58 @@ func TestSubmitRetriedWhileTheFirstSucceedsReturnsTheSameRunCommittedOnce(t *tes
 	}
 	if err := storedRunState(t, store, "order-7"); err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+}
+
+// storingFailureStore is a Store whose Sessions store the first Commit they are
+// given and then fail it, as a backend that loses the acknowledgement does.
+type storingFailureStore struct {
+	Store
+}
+
+func (s *storingFailureStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &storingFailureSession{Session: session}, nil
+}
+
+type storingFailureSession struct {
+	Session
+	failed bool
+}
+
+func (s *storingFailureSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	if err := s.Session.Commit(ctx, expected, state, change, entries); err != nil || s.failed {
+		return err
+	}
+	s.failed = true
+	return errStoreBackend
+}
+
+// A Submit whose creating Commit fails returns the run id generated for it, since
+// the run may be stored, and a retry with that id returns the run without
+// creating a second one.
+func TestSubmitWhoseCommitFailsReturnsTheGeneratedIDAndARetryReturnsTheRun(t *testing.T) {
+	inner := NewMemoryStore()
+	runner := newStoreRunner(t, &storingFailureStore{Store: inner}, standardHandlers(&recorder{}))
+	in := startInput()
+	in.RunID = ""
+	ctx := context.Background()
+
+	runID, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), in)
+	if !errors.Is(err, errStoreBackend) || runID == "" {
+		t.Fatalf("Submit = %q, %v; want the generated id and the store's error", runID, err)
+	}
+
+	in.RunID = runID
+	again, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), in)
+	if err != nil || again != runID {
+		t.Fatalf("retried Submit = %q, %v; want %q", again, err, runID)
+	}
+	due, err := inner.Due(ctx, time.Now(), 10)
+	if err != nil || len(due) != 1 || due[0] != runID {
+		t.Fatalf("Due = %v, %v; want the one run", due, err)
 	}
 }

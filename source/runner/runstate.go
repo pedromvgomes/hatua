@@ -99,8 +99,9 @@ type RunState struct {
 	// resume meets a definition other than the one the run started with; a
 	// Run State without one is an *InvalidRunStateError.
 	Definition string `json:"definition"`
-	// StartedAt is when the run started, as its record's `started_at` reads
-	// it: a resumed run's record starts there too.
+	// StartedAt is when the run's first walk started, as its record's
+	// `started_at` reads it: a resumed run's record starts there too. A run a
+	// Runner queued starts when a worker takes it, not when it was queued.
 	StartedAt time.Time `json:"started_at"`
 	// Status is empty while the run is unfinished, and how it finished once
 	// it has. A finished run is never resumed.

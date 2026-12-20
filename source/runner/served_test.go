@@ -157,6 +157,11 @@ func (s *served) Await(ctx context.Context, runID string) (Result, error) {
 	}()
 	select {
 	case o := <-ended:
+		// A run stopped by a refusal before any walk has a failed Result with
+		// no record: the refusal is what Await reports.
+		if o.err == nil && o.result.Err != nil && o.result.Execution.RunID == "" {
+			return Result{}, o.result.Err
+		}
 		return o.result, o.err
 	case err := <-s.refusals:
 		return Result{}, err
