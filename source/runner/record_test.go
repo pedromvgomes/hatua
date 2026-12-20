@@ -1912,3 +1912,23 @@ steps:
 		t.Errorf("Handler calls = %v, want one", harness.calls)
 	}
 }
+
+func TestARecordHasNoAccountForAStepItsListDoesNotHold(t *testing.T) {
+	r := &record{root: newFrame(nil)}
+	absent := hatua.Step{ID: "absent", Use: "component.mail.send@1"}
+	w := (*walk)(nil).branch("decide")
+	if account := r.loopProgress(w, absent); account != nil {
+		t.Errorf("loopProgress = %v, want nil", account)
+	}
+	if account := r.completed(w, absent, map[string]any{"ok": true}, time.Now()); account != nil {
+		t.Errorf("completed = %v, want nil", account)
+	}
+	if account := r.progress(w, absent); account != nil {
+		t.Errorf("progress = %v, want nil", account)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if account := r.accountLocked(w, absent, true); account != nil {
+		t.Errorf("accountLocked = %v, want nil", account)
+	}
+}
