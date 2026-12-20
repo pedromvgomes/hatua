@@ -213,12 +213,30 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	if err != nil {
 		return Result{}, fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
 	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	// The keepalive starts as the Session does: loading the Run State and
+	// opening its secrets, through a Sealer that may reach a key service, can
+	// outlast the ttl, and without renewals the schedule commit then fails on a
+	// lapsed Session and no resume ever runs a Step. A loss before the
+	// persister exists is raised through loser, which shares the persister's
+	// owner, so the walk ends on it as its own lost Session. walk takes the
+	// keepalive over; every refusal below stops it before the Session closes.
+	owner := &runOwner{runID: runID}
+	loser := &persister{runID: runID, cancel: cancel, owner: owner}
+	stop := keepAlive(ctx, e.sessionClock, session, e.sessionTTL, func(err error) { _ = loser.lose(err) })
+	handed := false
+	defer func() {
+		if !handed {
+			stop()
+			closeSession(ctx, session, e.sessionTTL)
+		}
+	}()
 	state, def, handlers, err := e.resumable(ctx, session, runID)
 	if err != nil {
 		if state.RunID != "" && unresumable(err) {
 			e.stopUnresumable(ctx, session, state)
 		}
-		closeSession(ctx, session, e.sessionTTL)
 		return Result{}, err
 	}
 	setWorkflow(ctx, def)
@@ -233,14 +251,13 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 		scope.SetVar(key, value)
 	}
 
-	ctx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
 	persist := resumedPersister(e, state, session, scope, cancel)
+	persist.owner = owner
 	if err := persist.write(ctx); err != nil {
-		closeSession(ctx, session, e.sessionTTL)
 		return Result{}, fmt.Errorf("runner: resume run %q: schedule run: %w", runID, err)
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, true)
+	handed = true
+	return e.walk(ctx, def, in, handlers, scope, persist, true, stop)
 }
 
 // unresumable reports whether err refuses a Run State every resume of which

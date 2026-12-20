@@ -2431,3 +2431,50 @@ func TestResumeOfARunOnlyThisWorkerCannotOpenLeavesItDue(t *testing.T) {
 		t.Errorf("Due after the refusal = %v, %v; want [run_1]", ids, err)
 	}
 }
+
+// slowSealer is a Sealer whose Open takes longer than the Execution Session's
+// ttl on the store's clock, ticking the Session's keepalive, when one is
+// running, partway through.
+type slowSealer struct {
+	Sealer
+	store *fakeClock
+	clock *tickerClock
+}
+
+func (s slowSealer) Open(ctx context.Context, scope SecretScope, sealed []byte) ([]byte, error) {
+	s.store.Advance(testTTL * 2 / 3)
+	s.clock.mu.Lock()
+	tickers := slices.Clone(s.clock.tickers)
+	s.clock.mu.Unlock()
+	for _, ticker := range tickers {
+		// The second tick is received only once the first one's Renew has
+		// returned, so the Session is renewed before the clock moves on.
+		ticker.tick()
+		ticker.tick()
+	}
+	s.store.Advance(testTTL * 2 / 3)
+	return s.Sealer.Open(ctx, scope, sealed)
+}
+
+func TestResumeRenewsItsSessionWhileTheRunStateIsOpened(t *testing.T) {
+	store, storeClock := newSpyStore()
+	sealer := newSecretsSealer(t)
+	var tokens []any
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Run(context.Background(), loadDefinition(t, sealedRunDefinition), startInput()); err == nil {
+		t.Fatal("Run succeeded, want the vault's first call to fail it")
+	}
+
+	clock := &tickerClock{}
+	slow := slowSealer{Sealer: sealer, store: storeClock, clock: clock}
+	engine := sealedRunEngine(t, store, &tokens, WithSealer(slow), WithSessionTTL(testTTL), withSessionClock(clock))
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want it to succeed past a Sealer slower than the ttl", result.Status, err)
+	}
+	if len(tokens) != 2 {
+		t.Errorf("Handler called %d times, want 2: once by the run and once by its resume", len(tokens))
+	}
+	if ticker := clock.ticker(t); !ticker.stopped.Load() {
+		t.Error("the resume's keepalive is still running after it returned")
+	}
+}

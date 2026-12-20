@@ -738,7 +738,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 			return Result{}, err
 		}
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, false)
+	return e.walk(ctx, def, in, handlers, scope, persist, false, nil)
 }
 
 // observed reports whether the Engine has an Observer. Without one no event
@@ -756,13 +756,15 @@ func (e *Engine) observed() bool {
 // The run is told to the Engine's Observers from here, the one place a Result
 // exists: RunStarted first, and the run then executes under the context it
 // returned, which every commit and the Session's close derive from. The
-// Session's keepalive starts before RunStarted, on the context walk is given,
-// so the Session is renewed while Observers run and an Observer slow to return
-// from RunStarted cannot let it lapse under a run that still holds it.
+// Session's keepalive is running before RunStarted, so the Session is renewed
+// while Observers run and an Observer slow to return from RunStarted cannot let
+// it lapse under a run that still holds it. keepalive stops one already
+// renewing persist's Session, which walk takes over; when it is nil walk starts
+// one on the context it is given.
 // RunFinished follows once the Session is released and the record has ended. A
 // Handler's panic, which walk lets through, still releases the Session and is
 // told as a failed run.
-func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool) (Result, error) {
+func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool, keepalive func()) (Result, error) {
 	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
 	// The cleanup is deferred before anything that calls Host code (the clock,
 	// the recorder newRecord reaches, RunStarted, the log handler), so a panic from
@@ -774,7 +776,10 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	closeCtx := ctx
 	release := func() {}
 	if persist.session != nil {
-		stop := keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) })
+		stop := keepalive
+		if stop == nil {
+			stop = keepAlive(ctx, e.sessionClock, persist.session, e.sessionTTL, func(err error) { _ = persist.lose(err) })
+		}
 		release = sync.OnceFunc(func() {
 			stop()
 			closeSession(closeCtx, persist.session, e.sessionTTL)
