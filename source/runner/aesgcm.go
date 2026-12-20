@@ -49,7 +49,7 @@ var (
 //
 // An AESGCMSealer is safe for concurrent use.
 type AESGCMSealer struct {
-	keys   map[string][]byte
+	keys   map[string]cipher.AEAD
 	active string
 	// header is aesgcmHeader(active), the start of every value Seal seals.
 	header []byte
@@ -67,17 +67,18 @@ func NewAESGCMSealer(keyring map[string][]byte, active string) (*AESGCMSealer, e
 	if len(keyring) == 0 {
 		return nil, fmt.Errorf("%w: it holds no key", ErrInvalidKeyring)
 	}
-	keys := make(map[string][]byte, len(keyring))
+	keys := make(map[string]cipher.AEAD, len(keyring))
 	var header []byte
 	for id, key := range keyring {
 		idHeader, err := aesgcmHeader(id)
 		if err != nil {
 			return nil, err
 		}
-		if len(key) != aesgcmKeySize {
-			return nil, fmt.Errorf("%w: key %q is %d bytes, not %d", ErrInvalidKeyring, id, len(key), aesgcmKeySize)
+		aead, err := newKeyAEAD(key, aesBlock)
+		if err != nil {
+			return nil, fmt.Errorf("%w: key %q: %v", ErrInvalidKeyring, id, err)
 		}
-		keys[id] = append([]byte(nil), key...)
+		keys[id] = aead
 		if id == active {
 			header = idHeader
 		}
@@ -91,12 +92,8 @@ func NewAESGCMSealer(keyring map[string][]byte, active string) (*AESGCMSealer, e
 // Seal encrypts plaintext under the active key for scope, with a fresh random
 // nonce, so two seals of one value differ.
 func (s *AESGCMSealer) Seal(_ context.Context, scope SecretScope, plaintext []byte) ([]byte, error) {
-	aead, err := newGCM(s.keys[s.active])
-	if err != nil {
-		return nil, err
-	}
 	// The AEAD appends the nonce it draws, then the ciphertext and tag.
-	return aead.Seal(bytes.Clone(s.header), nil, plaintext, aesgcmAAD(s.header, scope)), nil // #nosec G407 -- NewGCMWithRandomNonce requires a nil nonce and draws a fresh random one itself
+	return s.keys[s.active].Seal(bytes.Clone(s.header), nil, plaintext, aesgcmAAD(s.header, scope)), nil // #nosec G407 -- NewGCMWithRandomNonce requires a nil nonce and draws a fresh random one itself
 }
 
 // aesgcmHeader is the header of every value sealed under the key id keyID:
@@ -133,13 +130,9 @@ func (s *AESGCMSealer) Open(_ context.Context, scope SecretScope, sealed []byte)
 	}
 	// The key id comes from the value, which may be anything, so it is not
 	// quoted in the error.
-	key, ok := s.keys[string(sealed[2:header])]
+	aead, ok := s.keys[string(sealed[2:header])]
 	if !ok {
 		return nil, fmt.Errorf("%w: its key is not in the keyring", ErrUnsealable)
-	}
-	aead, err := newGCM(key)
-	if err != nil {
-		return nil, err
 	}
 	// The AEAD reads the nonce from the front of what follows the header.
 	plaintext, err := aead.Open(nil, nil, sealed[header:], aesgcmAAD(sealed[:header], scope))
@@ -168,20 +161,25 @@ func aesgcmAAD(header []byte, scope SecretScope) []byte {
 	return aad
 }
 
-// newGCM is the AES-256-GCM AEAD of key, a key NewAESGCMSealer checked. A
-// fresh one per call keeps an AESGCMSealer free of shared cipher state.
+// aesBlock is the AES block cipher of key.
+func aesBlock(key []byte) (cipher.Block, error) { return aes.NewCipher(key) }
+
+// newKeyAEAD is the AES-256-GCM AEAD of key, over the block newBlock makes of
+// it. It never carries key in its error. Each AEAD is safe for concurrent use,
+// so an AESGCMSealer builds one per key and shares it.
 //
 // The AEAD draws each nonce itself and carries it before the ciphertext, which
 // is the layout above. GODEBUG=fips140=only refuses an AEAD that takes a
 // caller's nonce, so with cipher.NewGCM every Seal and Open fails in that mode.
-func newGCM(key []byte) (cipher.AEAD, error) {
-	block, err := aes.NewCipher(key)
-	if err != nil {
-		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
+func newKeyAEAD(key []byte, newBlock func([]byte) (cipher.Block, error)) (cipher.AEAD, error) {
+	// AES takes 16- and 24-byte keys too, which this sealer does not.
+	block, err := newBlock(key)
+	if err != nil || len(key) != aesgcmKeySize {
+		return nil, fmt.Errorf("it is %d bytes, not %d", len(key), aesgcmKeySize)
 	}
 	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
-		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
+		return nil, errors.New("it cannot make a GCM cipher")
 	}
 	return aead, nil
 }

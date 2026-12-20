@@ -27,3 +27,9 @@ func TestWithSealerGivesTheEngineItsSealer(t *testing.T) {
 		t.Fatalf("engine sealer = %v without WithSealer, want nil", e.sealer)
 	}
 }
+
+func TestWithSealerAcceptsAStructValue(t *testing.T) {
+	if e := engineWith(t, WithSealer(emptySealer{})); e.sealer != Sealer(emptySealer{}) {
+		t.Fatalf("engine sealer = %v, want the struct value WithSealer gave", e.sealer)
+	}
+}

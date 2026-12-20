@@ -327,3 +327,23 @@ func TestNewAESGCMSealerKeepsItsOwnKeyring(t *testing.T) {
 		t.Fatalf("a value sealed after the caller changed its keyring: %v", err)
 	}
 }
+
+// narrowBlock is a cipher.Block whose blocks are not 128 bits wide.
+type narrowBlock struct{ cipher.Block }
+
+func (narrowBlock) BlockSize() int { return 8 }
+
+func TestNewKeyAEADRefusesWhatItCannotUse(t *testing.T) {
+	for name, c := range map[string]struct {
+		key      []byte
+		newBlock func([]byte) (cipher.Block, error)
+	}{
+		"a key of no AES size":         {[]byte("short"), aesBlock},
+		"an AES-128 key":               {bytes.Repeat([]byte{1}, 16), aesBlock},
+		"a block that is not 128 bits": {testKey(1), func([]byte) (cipher.Block, error) { return narrowBlock{}, nil }},
+	} {
+		if aead, err := newKeyAEAD(c.key, c.newBlock); err == nil || aead != nil {
+			t.Errorf("%s: newKeyAEAD = %v, %v; want an error", name, aead, err)
+		}
+	}
+}
