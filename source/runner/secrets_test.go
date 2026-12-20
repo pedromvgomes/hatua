@@ -427,17 +427,24 @@ func TestSecretsTurnARepeatedFieldKeyOnce(t *testing.T) {
 	}}}
 	once := map[string]hatua.Manifest{use: {Kind: hatua.KindComponent, Use: use, Fields: twice[use].Fields[:1]}}
 	def := hatua.Definition{Steps: []hatua.Step{{ID: "s", Use: use, With: hatua.With{"token": sealerPlaintext}}}}
-	sealer := newSecretsSealer(t)
+	sealer := &fakeSealer{}
 	ctx := context.Background()
 
 	sealed, err := sealSecrets(ctx, def, twice, secretsRunID, sealer)
 	if err != nil {
 		t.Fatalf("sealSecrets: %v", err)
 	}
+	if sealer.calls != 1 {
+		t.Errorf("sealSecrets under the repeated declaration sealed %d times, want 1", sealer.calls)
+	}
 	for name, manifests := range map[string]map[string]hatua.Manifest{"single": once, "repeated": twice} {
+		before := sealer.calls
 		opened, err := openSecrets(ctx, sealed, manifests, secretsRunID, sealer)
 		if err != nil {
 			t.Fatalf("openSecrets under the %s declaration: %v", name, err)
+		}
+		if got := sealer.calls - before; got != 1 {
+			t.Errorf("openSecrets under the %s declaration opened %d times, want 1", name, got)
 		}
 		if got := opened.Steps[0].With["token"]; got != sealerPlaintext {
 			t.Errorf("open under the %s declaration = %v, want the plaintext", name, got)
