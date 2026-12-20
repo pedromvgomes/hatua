@@ -835,21 +835,107 @@ func TestMemoryStoreDueOldestScheduleChangeFirstAndLimited(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreDueOrdersRunsOfTheSameScheduleChangeByID(t *testing.T) {
+// moveSchedule commits the next Run State of runID with schedule through a
+// session it closes afterwards.
+func moveSchedule(t *testing.T, store *MemoryStore, runID string, schedule Schedule) {
+	t.Helper()
+	ctx := context.Background()
+	session := startSession(t, store, runID)
+	stored, _, err := session.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load(%q): %v", runID, err)
+	}
+	next := stored
+	next.Version++
+	if err := session.Commit(ctx, stored.Version, next, Change{Schedule: schedule}, nil); err != nil {
+		t.Fatalf("Commit(%q, %s): %v", runID, schedule, err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatalf("Close(%q): %v", runID, err)
+	}
+}
+
+func TestMemoryStoreDueFollowsEveryScheduleChangeAndForget(t *testing.T) {
 	store, _ := newTestStore()
-	for _, id := range []string{"c", "a", "b"} {
+	for _, id := range []string{"a", "b", "c", "d"} {
 		commitSchedule(t, store, id, ScheduleQueued, true)
 	}
-	store.mu.Lock()
-	for _, run := range store.runs {
-		run.changedAt = 1
+	steps := []struct {
+		runID    string
+		schedule Schedule
+		want     []string
+	}{
+		{"a", ScheduleRunning, []string{"b", "c", "d", "a"}},
+		{"b", ScheduleParked, []string{"c", "d", "a"}},
+		{"c", ScheduleRunning, []string{"d", "a", "c"}},
+		{"a", ScheduleSucceeded, []string{"d", "c"}},
+		{"b", ScheduleQueued, []string{"d", "c", "b"}},
+		{"c", ScheduleFailed, []string{"d", "b"}},
 	}
-	store.mu.Unlock()
-	if got := due(t, store, 10); !slices.Equal(got, []string{"a", "b", "c"}) {
-		t.Fatalf("Due = %v, want [a b c]", got)
+	for _, step := range steps {
+		moveSchedule(t, store, step.runID, step.schedule)
+		if got := due(t, store, 10); !slices.Equal(got, step.want) {
+			t.Fatalf("after %s -> %s: Due = %v, want %v", step.runID, step.schedule, got, step.want)
+		}
+		if got := due(t, store, 1); !slices.Equal(got, step.want[:1]) {
+			t.Fatalf("after %s -> %s: Due limit 1 = %v, want %v", step.runID, step.schedule, got, step.want[:1])
+		}
 	}
+
+	if err := store.Forget("d"); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	if got := due(t, store, 10); !slices.Equal(got, []string{"b"}) {
+		t.Fatalf("after Forget: Due = %v, want [b]", got)
+	}
+	// A run committed again under a forgotten id joins the back of the queue.
+	commitSchedule(t, store, "d", ScheduleQueued, true)
+	if got := due(t, store, 10); !slices.Equal(got, []string{"b", "d"}) {
+		t.Fatalf("after recommit: Due = %v, want [b d]", got)
+	}
+}
+
+func TestMemoryStoreDueSkipsALiveHolderAndKeepsFillingTheLimit(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "held", ScheduleRunning, false)
+	commitSchedule(t, store, "a", ScheduleQueued, true)
+	commitSchedule(t, store, "b", ScheduleQueued, true)
 	if got := due(t, store, 2); !slices.Equal(got, []string{"a", "b"}) {
 		t.Fatalf("Due limit 2 = %v, want [a b]", got)
+	}
+}
+
+func TestMemoryStoreDueDrainsAQueueWithoutVisitingFinishedRuns(t *testing.T) {
+	const runs, limit = 5000, 4
+	store, _ := newTestStore()
+	for i := range runs {
+		commitSchedule(t, store, fmt.Sprintf("run-%05d", i), ScheduleQueued, true)
+	}
+	drained := 0
+	for {
+		store.mu.Lock()
+		before := store.dueVisits
+		store.mu.Unlock()
+		ids := due(t, store, limit)
+		store.mu.Lock()
+		visits := store.dueVisits - before
+		store.mu.Unlock()
+		if visits > limit {
+			t.Fatalf("Due visited %d runs with %d finished; want at most %d", visits, drained, limit)
+		}
+		if len(ids) == 0 {
+			break
+		}
+		for _, id := range ids {
+			if want := fmt.Sprintf("run-%05d", drained); id != want {
+				t.Fatalf("Due returned %q, want %q", id, want)
+			}
+			moveSchedule(t, store, id, ScheduleSucceeded)
+			drained++
+		}
+	}
+	if drained != runs {
+		t.Fatalf("drained %d runs, want %d", drained, runs)
 	}
 }
 
