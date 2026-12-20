@@ -923,6 +923,66 @@ func TestServeReportsAResumeRefusalOncePerRun(t *testing.T) {
 	}
 }
 
+// downStore is a Store whose StartSession of runID fails, as a backend outage
+// does, while down is set.
+type downStore struct {
+	Store
+	runID    string
+	down     atomic.Bool
+	sessions atomic.Int64
+}
+
+func (s *downStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	if runID != s.runID {
+		return s.Store.StartSession(ctx, runID, ttl)
+	}
+	s.sessions.Add(1)
+	if s.down.Load() {
+		return nil, errStoreBackend
+	}
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+// Wakes arriving faster than the poll interval leave the retry timer armed, so
+// a refused run is retried once the interval passes however busy Submit keeps
+// the Runner.
+func TestARefusedRunIsRetriedAtThePollIntervalWhileWakesKeepArriving(t *testing.T) {
+	store := &downStore{Store: NewMemoryStore(), runID: "refused"}
+	reported := make(chan struct{}, 1)
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()), WithErrorHook(func(string, error) {
+		signal(reported)
+	}))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("refused")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	store.down.Store(true)
+	serve(t, runner)
+	<-reported
+	store.down.Store(false)
+
+	armed := clock.pending()
+	if len(armed) != 1 {
+		t.Fatalf("armed timers = %d, want 1", len(armed))
+	}
+	for i := range 5 {
+		runID := fmt.Sprintf("woken-%d", i)
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+			t.Fatalf("run %q = %q, want succeeded", runID, result.Status)
+		}
+	}
+	if pending := clock.pending(); len(pending) != 1 || pending[0] != armed[0] {
+		t.Fatal("a wake moved the retry timer")
+	}
+	clock.fire(t)
+	if result := awaitRun(t, "refused", runner); result.Status != StatusSucceeded {
+		t.Fatalf("refused run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+}
+
 // advancing returns clock's Clock with a Now that adds the returned offset, in
 // nanoseconds, to its fixed instant, so a test moves Now by adding a duration.
 func advancing(clock *manualClock) (Clock, *atomic.Int64) {
@@ -1191,6 +1251,60 @@ func TestARefusedRunListedByFullBatchesRestartsItsAbsence(t *testing.T) {
 	if got := reports.Load(); got != 1 {
 		t.Fatalf("refusals reported by the Runner = %d, want 1", got)
 	}
+}
+
+// lateLosingStore is a Store whose Sessions each accept their first Commit and
+// refuse every later one as lost: a backend that takes a run's running commit
+// and then fails, while still answering Due.
+type lateLosingStore struct {
+	Store
+	sessions atomic.Int64
+}
+
+func (s *lateLosingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	s.sessions.Add(1)
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &lateLosingSession{Session: session}, nil
+}
+
+type lateLosingSession struct {
+	Session
+	commits atomic.Int64
+}
+
+func (s *lateLosingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	if s.commits.Add(1) > 1 {
+		return &SessionLostError{Err: errStoreBackend}
+	}
+	return s.Session.Commit(ctx, expected, state, change, entries)
+}
+
+// A walk that ends on its own lost Session frees its slot with the run due
+// again; the Runner takes it again only at the poll interval, and tells the
+// error hook nothing.
+func TestARunWhoseWalkLostItsSessionIsRetriedOnlyAtThePollInterval(t *testing.T) {
+	losing := &lateLosingStore{Store: NewMemoryStore()}
+	store := &limitStore{Store: losing}
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(1), WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) }))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	start := losing.sessions.Load()
+	serve(t, runner)
+
+	// The first poll fills the only slot, so the walk's end polls at once.
+	eventually(t, "the poll after the walk ended", func() bool { return store.calls() >= 2 })
+	time.Sleep(20 * time.Millisecond)
+	if got := losing.sessions.Load() - start; got != 1 {
+		t.Fatalf("Sessions started before the poll interval passed = %d, want 1", got)
+	}
+	clock.fire(t)
+	eventually(t, "the run taken again at the poll interval", func() bool { return losing.sessions.Load()-start >= 2 })
 }
 
 // staleDueStore is a Store whose Due lists the runs due as it was built,

@@ -28,13 +28,18 @@ var ErrServing = errors.New("runner: already serving")
 // satisfy, a secret its Sealer cannot open — is given to the WithErrorHook hook
 // once for as long as the run stays due, and the run is retried at each poll
 // interval rather than at each wake, so a run that stays due without being
-// resumable neither spins the scheduler nor crowds due runs out of a poll.
+// resumable neither spins the scheduler nor crowds due runs out of a poll. Only
+// the poll at each interval arms the next one: a wake, or a freed slot, polls
+// without moving it, so wakes arriving faster than the interval never postpone
+// the retry.
 //
 // When ctx ends, Serve cancels every walk in flight and returns once each has
 // made its final commit and released its Session: a cancelled run stays
 // running, and is due again for the next worker. A run whose Session lapses or
 // is taken over while it walks is left to whoever holds it now; this Runner
-// commits nothing more of it and keeps no Result.
+// commits nothing more of it, keeps no Result, and carries it on again only at
+// a poll interval, as it does a refused run, so a Store that keeps rejecting a
+// walk's commits is not handed the run again at the pace of its own failures.
 //
 // Serve returns ErrServing at once while another Serve of the same Runner is
 // running. A Store whose Due fails is asked again at the next poll.
@@ -46,19 +51,22 @@ func (r *Runner) Serve(ctx context.Context) error {
 	s := &scheduler{
 		runner:   r,
 		inFlight: map[string]bool{},
-		refused:  map[string]time.Time{},
+		refused:  map[string]refusal{},
 		ended:    make(chan string, r.maxRuns),
 	}
-	// tick carries the poll timer's firing. A firing that lands as the timer is
-	// stopped leaves one stale signal, which costs one early poll.
+	// tick carries the poll timer's firing. Only a retry poll — the first and
+	// each tick's — arms the timer, so one is armed at a time and it is stopped
+	// only as Serve returns. Re-arming it at a wake would let wakes arriving
+	// faster than the interval postpone every retry poll indefinitely.
 	tick := make(chan struct{}, 1)
 	stop := func() bool { return false }
 	poll, retry, full := true, true, false
 	for {
 		if poll {
-			stop()
 			full = s.poll(ctx, retry)
-			stop = r.clock.AfterFunc(r.pollInterval, func() { signal(tick) })
+			if retry {
+				stop = r.clock.AfterFunc(r.pollInterval, func() { signal(tick) })
+			}
 		}
 		select {
 		case <-ctx.Done():
@@ -98,12 +106,22 @@ type scheduler struct {
 	inFlight map[string]bool
 	ended    chan string
 
-	// refused is the runs whose resume this Serve has reported to the error
-	// hook, guarded by mu: workers write it and Serve's loop reads it. A value
-	// is the time on the Runner's Clock since which short Due batches have
-	// omitted the run, zero while a batch lists it or none has yet omitted it.
+	// refused is the runs this Serve retries only at a retry poll — those whose
+	// resume it refused, and those whose walk ended on its own lost Session —
+	// guarded by mu: workers write it and Serve's loop reads it.
 	mu      sync.Mutex
-	refused map[string]time.Time
+	refused map[string]refusal
+}
+
+// refusal is the state of one run in scheduler.refused. missingSince is the
+// time on the Runner's Clock since which short Due batches have omitted the
+// run, zero while a batch lists it or none has yet omitted it. reported says
+// whether the error hook has been given the run's refusal: a lost Session is
+// not reported, so a run first entered by one is still reported at its first
+// refusal.
+type refusal struct {
+	missingSince time.Time
+	reported     bool
 }
 
 // poll asks the Store for due runs and starts a worker for each that fits in
@@ -170,20 +188,22 @@ func (s *scheduler) forgetRefused(due []string, now time.Time, short bool) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for runID, missingSince := range s.refused {
+	for runID, entry := range s.refused {
 		switch {
 		case listed[runID]:
-			s.refused[runID] = time.Time{}
+			entry.missingSince = time.Time{}
+			s.refused[runID] = entry
 		case !short || s.inFlight[runID]:
-		case missingSince.IsZero():
-			s.refused[runID] = now
-		case now.Sub(missingSince) > s.runner.engine.sessionTTL:
+		case entry.missingSince.IsZero():
+			entry.missingSince = now
+			s.refused[runID] = entry
+		case now.Sub(entry.missingSince) > s.runner.engine.sessionTTL:
 			delete(s.refused, runID)
 		}
 	}
 }
 
-// wasRefused reports whether this Serve has reported the resume of runID.
+// wasRefused reports whether this Serve retries runID only at a retry poll.
 func (s *scheduler) wasRefused(runID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -195,7 +215,9 @@ func (s *scheduler) wasRefused(runID string) bool {
 //
 // A Result reaches Await only for a run whose final commit stopped it: one
 // that succeeded or failed of its own accord. A walk that was cancelled, or
-// lost its Session, stopped nothing, and the run is due again. A resume
+// lost its Session, stopped nothing, and the run is due again; one that lost
+// its Session enters refused without a report, so this Serve takes it again
+// only at a retry poll rather than as soon as its slot frees. A resume
 // refused before the walk is reported once, unless it is the losing side of a
 // race — another worker holds the run, or stopped it — or Serve is shutting
 // down.
@@ -214,10 +236,15 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 	}()
 	result, err := r.engine.resume(ctx, runID, true, func() { mark = r.begin(runID) })
 	if result.Status != "" {
+		lost := lostSession(result.Err, runID)
 		s.mu.Lock()
-		delete(s.refused, runID)
+		if lost {
+			s.refused[runID] = refusal{reported: s.refused[runID].reported}
+		} else {
+			delete(s.refused, runID)
+		}
 		s.mu.Unlock()
-		if result.Status != StatusCancelled && !lostSession(result.Err, runID) {
+		if result.Status != StatusCancelled && !lost {
 			r.retain(runID, mark, result)
 		}
 		return
@@ -226,9 +253,8 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 		return
 	}
 	s.mu.Lock()
-	_, reported := s.refused[runID]
-	first := !reported
-	s.refused[runID] = time.Time{}
+	first := !s.refused[runID].reported
+	s.refused[runID] = refusal{reported: true}
 	s.mu.Unlock()
 	if first && r.errorHook != nil {
 		r.errorHook(runID, err)
