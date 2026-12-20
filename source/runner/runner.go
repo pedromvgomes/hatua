@@ -146,11 +146,20 @@ type Runner struct {
 	wake    chan struct{}
 
 	// results is guarded by mu. order lists the runs it holds, oldest first,
-	// and waiting the Await callers' rendezvous by run.
-	mu      sync.Mutex
-	results map[string]Result
-	order   []string
-	waiting map[string]*awaited
+	// waiting the Await callers' rendezvous by run, and submitting the Submit
+	// calls in flight by run.
+	mu         sync.Mutex
+	results    map[string]Result
+	order      []string
+	waiting    map[string]*awaited
+	submitting map[string]*submission
+}
+
+// submission is one Submit call in flight: err is set before done is closed, and
+// a Submit of the same run made meanwhile waits on done and returns err.
+type submission struct {
+	done chan struct{}
+	err  error
 }
 
 // awaited is what the Await calls on one run wait for: result is set before
@@ -211,6 +220,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 		wake:           make(chan struct{}, 1),
 		results:        map[string]Result{},
 		waiting:        map[string]*awaited{},
+		submitting:     map[string]*submission{},
 	}, nil
 }
 
@@ -221,7 +231,9 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 //
 // A run whose id already exists is returned as it is: Submit compares nothing
 // of def or in against it, and validates neither, so a Host retrying a Submit
-// that may have landed gets the run it made.
+// that may have landed gets the run it made. A Submit of a run id this Runner is
+// already submitting waits for that Submit, or for ctx to end, and returns what
+// it returned. A run whose Session another holder has is returned as existing.
 //
 // Submit refuses, before it runs a Step, and returns the error, queueing nothing: an invalid definition, a
 // Trigger the definition does not declare, a payload that does not fit it, a
@@ -236,13 +248,47 @@ func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) 
 	return runID, nil
 }
 
-// submit is Submit without the wake. Its Session is closed when it returns, so
-// the Serve that the wake starts a poll on finds the run due: a poll that
-// lands while the Session is live skips the run until the next interval.
+// submit is Submit without the wake. It registers the call in submitting for
+// the whole of create, so a Submit of the same run id meanwhile, which create
+// would find holding the Session, waits for this one's outcome instead.
 func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) (string, error) {
 	if in.RunID == "" {
 		in.RunID = rand.Text()
 	}
+	runID := in.RunID
+	r.mu.Lock()
+	if prior, ok := r.submitting[runID]; ok {
+		r.mu.Unlock()
+		select {
+		case <-prior.done:
+			if prior.err != nil {
+				return "", prior.err
+			}
+			return runID, nil
+		case <-ctx.Done():
+			return "", context.Cause(ctx)
+		}
+	}
+	mine := &submission{done: make(chan struct{})}
+	r.submitting[runID] = mine
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		delete(r.submitting, runID)
+		r.mu.Unlock()
+		close(mine.done)
+	}()
+	if mine.err = r.create(ctx, def, in); mine.err != nil {
+		return "", mine.err
+	}
+	return runID, nil
+}
+
+// create commits the initial Run State of the run in.RunID unless one exists.
+// Its Session is closed when it returns, so the Serve that Submit's wake starts
+// a poll on finds the run due: a poll that lands while the Session is live
+// skips the run until the next interval.
+func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) error {
 	runID := in.RunID
 	ctx, end := enterRun(ctx, runID)
 	defer end()
@@ -251,35 +297,43 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 	e := r.engine
 	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
 	if errors.Is(err, ErrSessionHeld) {
-		return runID, nil
+		// A holder other than a Submit on this Runner is taken to be executing an
+		// existing run. A Submit of the same id on another Runner that holds the
+		// Session and then fails is not told apart: the Store offers no read
+		// without a Session.
+		return nil
 	}
 	if err != nil {
-		return "", fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
+		return fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
 	}
 	defer closeSession(ctx, session, e.sessionTTL)
 	if _, _, err := session.Load(ctx); err == nil {
-		return runID, nil
+		return nil
 	} else if !errors.Is(err, ErrNoRunState) {
-		return "", fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
+		return fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
 	}
 
 	prep, err := e.prepare(def, in)
 	if err != nil {
-		return "", err
+		return err
 	}
 	persist, err := newPersister(ctx, e, prep.def, in, prep.now, prep.scope, func(error) {})
 	if err != nil {
-		return "", err
+		return err
 	}
 	persist.session = session
 	persist.schedule = ScheduleQueued
 	if err := persist.write(ctx); err != nil {
+		// A conflict means a Run State was committed meanwhile, which the run is
+		// only if a Load finds it.
 		if errors.Is(err, ErrVersionConflict) {
-			return runID, nil
+			if _, _, loadErr := session.Load(ctx); loadErr == nil {
+				return nil
+			}
 		}
-		return "", fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
+		return fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
-	return runID, nil
+	return nil
 }
 
 // Resume puts the run runID back on the queue with the Schedule ScheduleQueued,
