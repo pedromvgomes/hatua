@@ -75,9 +75,9 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //   - no Run State is stored for runID: ErrNoRunState;
 //   - the Run State the Session loaded names a run other than runID:
 //     *RunIDMismatchError;
+//   - the Run State is marked finished: ErrRunFinished;
 //   - the Run State holds no definition, or one hatua.LoadDefinition refuses:
 //     *InvalidRunStateError;
-//   - the Run State is marked finished: ErrRunFinished;
 //   - a `kind: secret` field of the definition holds a non-blank value the
 //     Engine's Sealer cannot open — one sealed for another run or field, or
 //     under a key it does not hold, or any value on an Engine given no
@@ -94,11 +94,13 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //
 // A Session started for a run Resume refuses is closed again before it
 // returns. When the refusal is of the Run State itself — an
-// *InvalidRunStateError or an *UnresumableBranchError, which no worker resumes
-// any better — Resume first commits the Run State as loaded with the Schedule
+// *InvalidRunStateError for a Run State holding no definition or invalid loop
+// progress, or an *UnresumableBranchError, which no worker resumes any
+// better — Resume first commits the Run State as loaded with the Schedule
 // failed, so the run stops being due. Any other refusal leaves the Schedule as
-// it was: a run refused for a Sealer without the key, or for a definition this
-// worker's Handlers and manifests do not satisfy, stays due, and a Host's
+// it was: a run refused for a Sealer without the key, for a definition this
+// worker's SDK does not load, or for a definition this worker's Handlers and
+// manifests do not satisfy, stays due, and a Host's
 // scheduler must back off from it itself or leave it to a worker that can carry
 // it on.
 //
@@ -205,7 +207,7 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	}
 	state, def, handlers, err := e.resumable(ctx, session, runID)
 	if err != nil {
-		if unresumable(err) {
+		if state.RunID != "" && unresumable(err) {
 			e.stopUnresumable(ctx, session, state)
 		}
 		closeSession(ctx, session, e.sessionTTL)
@@ -234,10 +236,12 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 }
 
 // unresumable reports whether err refuses a Run State every resume of which
-// is refused alike, whichever worker takes it: a definition that does not
-// load, loop progress no walk can continue from, or a Branch whose writes
+// is refused alike, whichever worker takes it: a Run State holding no
+// definition, loop progress no walk can continue from, or a Branch whose writes
 // cannot be re-derived. A refusal that depends on the worker — a Sealer without
-// the key, a definition its Handlers and manifests do not satisfy — is not one.
+// the key, a definition its SDK does not load, a definition its Handlers and
+// manifests do not satisfy — is not one. resumable hands back a state only for
+// the refusals that are not worker-dependent.
 func unresumable(err error) bool {
 	return errors.Is(err, ErrInvalidRunState) || errors.Is(err, ErrUnresumableBranch)
 }
@@ -266,12 +270,18 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 	if state.RunID != runID {
 		return RunState{}, hatua.Definition{}, nil, &RunIDMismatchError{RunID: runID, Stored: state.RunID}
 	}
-	def, err := snapshot(runID, state.Definition)
-	if err != nil {
-		return state, hatua.Definition{}, nil, err
-	}
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
+	}
+	def, err := snapshot(runID, state.Definition)
+	if err != nil {
+		// Only an empty definition fails alike on every worker: whether one
+		// loads depends on the worker's SDK, so no state comes back for it and
+		// the run is left to a worker that can open it.
+		if state.Definition == "" {
+			return state, hatua.Definition{}, nil, err
+		}
+		return RunState{}, hatua.Definition{}, nil, err
 	}
 	if def, err = openSecrets(ctx, def, e.byUse, runID, e.secretSealer()); err != nil {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)

@@ -2309,7 +2309,7 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 
 func TestResumeOfARunStateNoWorkerCanResumeEndsItsScheduleAndKeepsItsBytes(t *testing.T) {
 	store := NewMemoryStore()
-	commitRunState(t, store, RunState{RunID: "run_1", Definition: "id: wf_flow\nsteps: oops\n", Trigger: "start", Now: startInput().Now})
+	commitRunState(t, store, RunState{RunID: "run_1", Trigger: "start", Now: startInput().Now})
 	ctx := context.Background()
 	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
 		t.Fatalf("Due before the resume = %v, %v; want [run_1]", ids, err)
@@ -2331,6 +2331,56 @@ func TestResumeOfARunStateNoWorkerCanResumeEndsItsScheduleAndKeepsItsBytes(t *te
 	after.Version = before.Version
 	if !reflect.DeepEqual(after, before) {
 		t.Errorf("stored Run State = %+v, want it unchanged but for its Version: %+v", after, before)
+	}
+}
+
+func TestResumeOfADefinitionThisWorkersSDKDoesNotLoadLeavesTheRunDue(t *testing.T) {
+	store := NewMemoryStore()
+	commitRunState(t, store, RunState{RunID: "run_1", Definition: "id: wf_flow\nsteps: oops\n", Trigger: "start", Now: startInput().Now})
+	ctx := context.Background()
+	before := loadStored(t, store, "run_1")
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+
+	if _, err := engine.Resume(ctx, "run_1"); !errors.Is(err, ErrInvalidRunState) {
+		t.Fatalf("Resume = %v, want ErrInvalidRunState", err)
+	}
+
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
+		t.Errorf("Due after the refusal = %v, %v; want [run_1]", ids, err)
+	}
+	if after := loadStored(t, store, "run_1"); !reflect.DeepEqual(after, before) {
+		t.Errorf("stored Run State = %+v, want it unchanged: %+v", after, before)
+	}
+}
+
+func TestResumeOfAFinishedRunHoldingNoLoadableDefinitionIsRefusedAsFinished(t *testing.T) {
+	for name, definition := range map[string]string{"empty": "", "unloadable": "id: wf_flow\nsteps: oops\n"} {
+		t.Run(name, func(t *testing.T) {
+			store := NewMemoryStore()
+			ctx := context.Background()
+			session, err := store.StartSession(ctx, "run_1", testTTL)
+			if err != nil {
+				t.Fatalf("StartSession: %v", err)
+			}
+			state := RunState{RunID: "run_1", Definition: definition, Trigger: "start", Now: startInput().Now, Status: StatusSucceeded}
+			if err := session.Commit(ctx, NoRunStateVersion, state, Change{Schedule: ScheduleSucceeded}, nil); err != nil {
+				t.Fatalf("Commit: %v", err)
+			}
+			session.Close(ctx)
+			before := loadStored(t, store, "run_1")
+			engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+
+			if _, err := engine.Resume(ctx, "run_1"); !errors.Is(err, ErrRunFinished) {
+				t.Fatalf("Resume = %v, want ErrRunFinished", err)
+			}
+
+			if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || len(ids) != 0 {
+				t.Errorf("Due after the refusal = %v, %v; want none", ids, err)
+			}
+			if after := loadStored(t, store, "run_1"); !reflect.DeepEqual(after, before) {
+				t.Errorf("stored Run State = %+v, want it unchanged: %+v", after, before)
+			}
+		})
 	}
 }
 
