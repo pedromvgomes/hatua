@@ -1,9 +1,11 @@
 package runner
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -31,7 +33,9 @@ var ErrServing = errors.New("runner: already serving")
 // resumable neither spins the scheduler nor crowds due runs out of a poll. Only
 // the poll at each interval arms the next one: a wake, or a freed slot, polls
 // without moving it, so wakes arriving faster than the interval never postpone
-// the retry.
+// the retry. A retry poll starts due runs this Serve has not refused first, then
+// refused ones in the order it last attempted them, so one refused run cannot
+// take every retry slot from the others.
 //
 // When ctx ends, Serve cancels every walk in flight and returns once each has
 // made its final commit and released its Session: a cancelled run stays
@@ -106,11 +110,13 @@ func signal(ch chan struct{}) {
 // started for and has not ended, read and written by Serve's loop alone, so a
 // run Due returns again before its worker has taken its Session is not started
 // twice. ended carries each worker's run id as it ends; it holds WithMaxConcurrentRuns, the most
-// workers there are, so a worker never blocks on it.
+// workers there are, so a worker never blocks on it. attempts counts the
+// workers Serve's loop has started, and numbers each one.
 type scheduler struct {
 	runner   *Runner
 	inFlight map[string]bool
 	ended    chan string
+	attempts uint64
 
 	// refused is the runs this Serve retries only at a retry poll — those whose
 	// resume it refused, and those whose walk ended on its own lost Session —
@@ -124,15 +130,17 @@ type scheduler struct {
 // run, zero while a batch lists it or none has yet omitted it. reported says
 // whether the error hook has been given the run's refusal: a lost Session is
 // not reported, so a run first entered by one is still reported at its first
-// refusal.
+// refusal. attempted is the number of the last worker this Serve started for
+// the run, which orders refused runs at a retry poll.
 type refusal struct {
 	missingSince time.Time
 	reported     bool
+	attempted    uint64
 }
 
 // poll asks the Store for due runs and starts a worker for each that fits in
 // a free slot, skipping a run already in flight and, unless retry is set, one
-// whose resume was refused. It reports whether it filled every free slot or
+// whose resume was refused, in the order retryOrder gives. It reports whether it filled every free slot or
 // Due returned as many runs as it was asked for, so there may be due runs it
 // left behind.
 //
@@ -161,7 +169,11 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		return false
 	}
 	s.forgetRefused(due, now, len(due) < limit)
-	for _, runID := range due {
+	order := due
+	if retry {
+		order = s.retryOrder(due)
+	}
+	for _, runID := range order {
 		if free == 0 {
 			break
 		}
@@ -170,9 +182,45 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		}
 		s.inFlight[runID] = true
 		free--
-		go s.work(ctx, runID)
+		s.attempts++
+		s.attempted(runID, s.attempts)
+		go s.work(ctx, runID, s.attempts)
 	}
 	return free == 0 || len(due) == limit
+}
+
+// retryOrder returns due with the runs this Serve refused moved after the
+// rest, oldest attempt first. Due sorts a refused run by its unchanged
+// Schedule, so without this the oldest refused run takes the first free slot
+// at every retry poll, and with one slot a newer one is never attempted again.
+func (s *scheduler) retryOrder(due []string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	order := make([]string, 0, len(due))
+	var refused []string
+	for _, runID := range due {
+		if _, ok := s.refused[runID]; ok {
+			refused = append(refused, runID)
+		} else {
+			order = append(order, runID)
+		}
+	}
+	slices.SortStableFunc(refused, func(a, b string) int {
+		return cmp.Compare(s.refused[a].attempted, s.refused[b].attempted)
+	})
+	return append(order, refused...)
+}
+
+// attempted records attempt as the last worker started for runID, when runID
+// is refused. A worker that ends on a race it lost leaves the entry as it is,
+// so recording at the start keeps such a run from sorting first again.
+func (s *scheduler) attempted(runID string, attempt uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if entry, ok := s.refused[runID]; ok {
+		entry.attempted = attempt
+		s.refused[runID] = entry
+	}
 }
 
 // forgetRefused clears the absence of every refused run that due lists and,
@@ -221,7 +269,8 @@ func (s *scheduler) wasRefused(runID string) bool {
 	return refused
 }
 
-// work carries the run runID on, then reports it ended on s.ended.
+// work carries the run runID on, then reports it ended on s.ended. attempt is
+// the number poll gave this worker, kept in the run's refused entry.
 //
 // A Result reaches Await only for a run whose final commit stopped it: one
 // that succeeded or failed of its own accord. A walk that was cancelled, or
@@ -245,7 +294,7 @@ func (s *scheduler) wasRefused(runID string) bool {
 // The walk takes a mark from the Runner as it commits the run running, holding
 // its Session so no Resume or Submit of the run interleaves, and its Result is
 // kept only while that mark is the run's latest.
-func (s *scheduler) work(ctx context.Context, runID string) {
+func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 	r := s.runner
 	var mark uint64
 	var report error
@@ -273,7 +322,7 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 		lost := lostSession(result.Err, runID)
 		s.mu.Lock()
 		if lost {
-			s.refused[runID] = refusal{reported: s.refused[runID].reported}
+			s.refused[runID] = refusal{reported: s.refused[runID].reported, attempted: attempt}
 		} else {
 			delete(s.refused, runID)
 		}
@@ -300,7 +349,7 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 	}
 	s.mu.Lock()
 	first := !s.refused[runID].reported
-	s.refused[runID] = refusal{reported: true}
+	s.refused[runID] = refusal{reported: true, attempted: attempt}
 	s.mu.Unlock()
 	if first {
 		report = err

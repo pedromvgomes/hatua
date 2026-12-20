@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -189,5 +190,70 @@ func TestARunStateWithoutADefinitionEndsFailedAndAwaitReturnsTheRefusal(t *testi
 	}
 	if got := scheduleOf(t, store, "empty"); got != ScheduleFailed {
 		t.Fatalf("schedule = %q, want failed", got)
+	}
+}
+
+// downRunsStore is a Store whose StartSession fails, as a backend outage does,
+// for each run id down holds.
+type downRunsStore struct {
+	Store
+	mu   sync.Mutex
+	down map[string]bool
+}
+
+func (s *downRunsStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	s.mu.Lock()
+	down := s.down[runID]
+	s.mu.Unlock()
+	if down {
+		return nil, errStoreBackend
+	}
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+func (s *downRunsStore) recover(runID string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.down, runID)
+}
+
+// Due lists the older of two refused runs first at every poll, so with one
+// slot the retry polls take turns between them rather than giving the slot to
+// the older run each time: the newer run is carried on once it recovers,
+// although the older one never does.
+func TestRetryPollsTakeTurnsAmongRefusedRunsSoNoneHoldsTheOnlySlot(t *testing.T) {
+	store := &downRunsStore{Store: NewMemoryStore()}
+	var reports sync.Map
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(1),
+		WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(runID string, _ error) { reports.Store(runID, true) }))
+	for _, runID := range []string{"older", "newer"} {
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+	}
+	store.down = map[string]bool{"older": true, "newer": true}
+	serve(t, runner)
+	eventually(t, "both runs refused", func() bool {
+		_, older := reports.Load("older")
+		_, newer := reports.Load("newer")
+		if older && newer {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+
+	store.recover("newer")
+	eventually(t, "the newer run carried on", func() bool {
+		if retained(runner, "newer") {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	if result := awaitRun(t, "newer", runner); result.Status != StatusSucceeded {
+		t.Fatalf("newer run = %q, %v; want succeeded", result.Status, result.Err)
 	}
 }
