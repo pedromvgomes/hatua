@@ -1,0 +1,381 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"reflect"
+	"strings"
+	"testing"
+
+	hatua "hatua.dev/go"
+)
+
+const (
+	secretsRunID   = "run_secrets"
+	secretsURL     = "https://vault.example"
+	secretsTrUse   = "trigger.hook@1"
+	secretsUse     = "component.vault.call@1"
+	secretsNoneUse = "component.plain.call@1"
+)
+
+// secretsManifests declares a component and a trigger, each with a secret
+// field beside a plain one.
+var secretsManifests = map[string]hatua.Manifest{
+	secretsUse: {
+		Kind: hatua.KindComponent,
+		Use:  secretsUse,
+		Fields: []hatua.Field{
+			{K: "url", Label: "URL", Kind: "text"},
+			{K: "token", Label: "Token", Kind: secretKind},
+		},
+	},
+	secretsTrUse: {
+		Kind: hatua.KindTrigger,
+		Use:  secretsTrUse,
+		Fields: []hatua.Field{
+			{K: "path", Label: "Path", Kind: "text"},
+			{K: "signing_key", Label: "Signing key", Kind: secretKind},
+		},
+	},
+}
+
+// vaultStep calls the vault with a secret token, as step id.
+func vaultStep(id string) hatua.Step {
+	return hatua.Step{ID: id, Use: secretsUse, With: hatua.With{
+		"url":   secretsURL,
+		"token": sealerPlaintext,
+	}}
+}
+
+// secretsSite is one place a secret field sits in secretsDefinition: its
+// position, the key of the field, and the `with:` holding it.
+type secretsSite struct {
+	position string
+	field    string
+	with     func(d hatua.Definition) map[string]any
+}
+
+// secretsSites lists every secret field of secretsDefinition, one per region
+// a Step or Trigger can sit in.
+var secretsSites = []secretsSite{
+	{"triggers[0]", "signing_key", func(d hatua.Definition) map[string]any { return d.Triggers[0].With }},
+	{"steps[0]", "token", func(d hatua.Definition) map[string]any { return d.Steps[0].With }},
+	{"steps[1].branches[1].steps[0]", "token", func(d hatua.Definition) map[string]any {
+		return d.Steps[1].Branches[1].Steps[0].With
+	}},
+	{"steps[2].steps[0]", "token", func(d hatua.Definition) map[string]any { return d.Steps[2].Steps[0].With }},
+	{"steps[3].steps[0]", "token", func(d hatua.Definition) map[string]any { return d.Steps[3].Steps[0].With }},
+	{"steps[3].handler[0]", "token", func(d hatua.Definition) map[string]any { return d.Steps[3].Handler[0].With }},
+	{"steps[4].steps[0]", "token", func(d hatua.Definition) map[string]any { return d.Steps[4].Steps[0].With }},
+	{"steps[3].steps[1].branches[0].steps[0].steps[0]", "token", func(d hatua.Definition) map[string]any {
+		return d.Steps[3].Steps[1].Branches[0].Steps[0].Steps[0].With
+	}},
+	{"blocks[0].steps[0]", "token", func(d hatua.Definition) map[string]any { return d.Blocks[0].Steps[0].With }},
+	{"blocks[0].steps[1].handler[0]", "token", func(d hatua.Definition) map[string]any {
+		return d.Blocks[0].Steps[1].Handler[0].With
+	}},
+}
+
+// secretsDefinition holds a secret in a trigger and in a Step at the root, in
+// a fork branch, a loop body, a try body and handler, a repeat body, a loop
+// nested in a fork in a try, and a block, and carries every kind of value a
+// Definition holds by reference. Each call builds a new one, so a test
+// compares against a value nothing under test has touched.
+func secretsDefinition() hatua.Definition {
+	ref := "conn_ref"
+	concurrent := false
+	return hatua.Definition{
+		ID: "wf_secrets", Name: "Secrets", Version: 1, Status: hatua.StatusPublished,
+		Connections: []hatua.Connection{{ID: "vault", Ref: &ref}, {ID: "unset"}},
+		Triggers: []hatua.Trigger{
+			{ID: "hook", Use: secretsTrUse, With: map[string]any{"path": "/in", "signing_key": sealerPlaintext}},
+			{ID: "start", Use: "core.manual@1"},
+		},
+		Vars: []hatua.Variable{{
+			Key: "seen", T: "list", Of: []hatua.Declaration{{K: "n", Label: "N", T: "number"}},
+			Value: []any{map[string]any{"n": 1}},
+		}},
+		Blocks: []hatua.Block{{
+			ID:      "audit",
+			Params:  []hatua.Declaration{{K: "who", Label: "Who", T: "object", Of: []hatua.Declaration{{K: "id", Label: "Id", T: "text"}}}},
+			Outputs: []hatua.Declaration{{K: "ok", Label: "OK", T: "bool"}},
+			Vars:    []hatua.Variable{{Key: "count", T: "number", Value: 0}},
+			Steps: []hatua.Step{
+				vaultStep("block_call"),
+				{ID: "block_try", Use: hatua.TryVerb, Steps: []hatua.Step{{ID: "noop", Use: secretsNoneUse}}, Handler: []hatua.Step{vaultStep("block_handled")}},
+			},
+		}},
+		Steps: []hatua.Step{
+			func() hatua.Step {
+				s := vaultStep("root")
+				s.Policy = &hatua.Policy{Attempts: 3, BackoffMs: 10}
+				s.With["headers"] = map[string]any{"accept": []any{"json"}}
+				return s
+			}(),
+			{ID: "split", Use: hatua.ForkVerb, Concurrent: &concurrent, Branches: []hatua.Branch{
+				{Label: "plain", Steps: []hatua.Step{{ID: "plain", Use: secretsNoneUse, With: hatua.With{"token": sealerPlaintext}}}},
+				{Label: "secret", When: "{{true}}", Steps: []hatua.Step{vaultStep("branched")}},
+			}},
+			{ID: "each", Use: hatua.ForEachVerb, With: hatua.With{"list": "{{vars.seen}}"}, Steps: []hatua.Step{vaultStep("looped")}},
+			{ID: "guard", Use: hatua.TryVerb,
+				Steps: []hatua.Step{
+					vaultStep("tried"),
+					{ID: "inner_split", Use: hatua.ForkVerb, Branches: []hatua.Branch{
+						{Label: "only", Steps: []hatua.Step{
+							{ID: "inner_each", Use: hatua.ForEachVerb, Steps: []hatua.Step{vaultStep("deep")}},
+						}},
+					}},
+				},
+				Handler: []hatua.Step{vaultStep("handled")},
+			},
+			{ID: "again", Use: hatua.RepeatVerb, Until: "{{true}}", Steps: []hatua.Step{vaultStep("repeated")}},
+			{ID: "call_block", Use: "block.audit"},
+		},
+	}
+}
+
+func newSecretsSealer(t *testing.T) *AESGCMSealer {
+	t.Helper()
+	return newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
+}
+
+func mustSeal(t *testing.T, def hatua.Definition, sealer Sealer) hatua.Definition {
+	t.Helper()
+	sealed, err := sealSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	if err != nil {
+		t.Fatalf("sealSecrets: %v", err)
+	}
+	return sealed
+}
+
+// assertSecretFieldError fails t unless err is a *SecretFieldError matching
+// sentinel, naming position and field, whose text carries none of leaks.
+func assertSecretFieldError(t *testing.T, err error, sentinel error, position, field string, leaks ...string) {
+	t.Helper()
+	if !errors.Is(err, sentinel) {
+		t.Fatalf("err = %v, want %v", err, sentinel)
+	}
+	var secret *SecretFieldError
+	if !errors.As(err, &secret) {
+		t.Fatalf("err = %v, want a *SecretFieldError", err)
+	}
+	if secret.Position != position || secret.Field != field {
+		t.Errorf("err names %s %q, want %s %q", secret.Position, secret.Field, position, field)
+	}
+	for _, leak := range leaks {
+		if leak != "" && strings.Contains(err.Error(), leak) {
+			t.Errorf("error %q carries %q", err.Error(), leak)
+		}
+	}
+}
+
+func TestSealSecretsSealsTheSecretFieldInEveryRegionAndNothingElse(t *testing.T) {
+	sealed := mustSeal(t, secretsDefinition(), newSecretsSealer(t))
+	for _, site := range secretsSites {
+		with := site.with(sealed)
+		value, ok := with[site.field].(string)
+		if !ok || hatua.Blank(value) || value == sealerPlaintext || strings.Contains(value, sealerPlaintext) {
+			t.Errorf("%s: %s = %v, want a sealed value", site.position, site.field, with[site.field])
+			continue
+		}
+		if _, err := secretEncoding.DecodeString(value); err != nil {
+			t.Errorf("%s: %s is not base64url: %v", site.position, site.field, err)
+		}
+		// Every other field and everything around the sites is as authored.
+		site.with(sealed)[site.field] = sealerPlaintext
+	}
+	if sealed.Steps[0].With["url"] != secretsURL || sealed.Triggers[0].With["path"] != "/in" {
+		t.Errorf("a plain field beside a secret changed")
+	}
+	if !reflect.DeepEqual(sealed, secretsDefinition()) {
+		t.Errorf("sealSecrets changed more than the secret fields:\n%#v", sealed)
+	}
+}
+
+func TestSealSecretsLeavesAFieldWithNoManifestOrNotSecretAlone(t *testing.T) {
+	sealed := mustSeal(t, secretsDefinition(), newSecretsSealer(t))
+	if got := sealed.Steps[1].Branches[0].Steps[0].With["token"]; got != sealerPlaintext {
+		t.Errorf("a `token` of a use with no manifest = %v, want it as authored", got)
+	}
+}
+
+func TestOpenSecretsReturnsTheDefinitionSealSecretsWasGiven(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	sealed := mustSeal(t, secretsDefinition(), sealer)
+	opened, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+	if err != nil {
+		t.Fatalf("openSecrets: %v", err)
+	}
+	if !reflect.DeepEqual(opened, secretsDefinition()) {
+		t.Errorf("open(seal(d)) = %#v, want d", opened)
+	}
+}
+
+func TestSealAndOpenSecretsNeverModifyTheirArgument(t *testing.T) {
+	// fakeSealer seals deterministically, so a second sealing is a pristine
+	// copy of the first.
+	sealer := &fakeSealer{}
+	def := secretsDefinition()
+	sealed := mustSeal(t, def, sealer)
+	if !reflect.DeepEqual(def, secretsDefinition()) {
+		t.Fatalf("sealSecrets modified its argument")
+	}
+	opened, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(sealed, mustSeal(t, secretsDefinition(), sealer)) {
+		t.Fatalf("openSecrets modified its argument")
+	}
+
+	// Neither copy shares anything with the definition it came from.
+	mutate(opened)
+	if !reflect.DeepEqual(sealed, mustSeal(t, secretsDefinition(), sealer)) {
+		t.Errorf("changing the opened copy changed the definition it was opened from")
+	}
+	mutate(sealed)
+	if !reflect.DeepEqual(def, secretsDefinition()) {
+		t.Errorf("changing the sealed copy changed the definition it was sealed from")
+	}
+}
+
+// mutate changes every map, slice and pointer of a secretsDefinition in
+// place, at every depth.
+func mutate(d hatua.Definition) {
+	for _, site := range secretsSites {
+		site.with(d)[site.field] = "changed"
+		site.with(d)["added"] = true
+	}
+	d.Steps[0].With["headers"].(map[string]any)["accept"].([]any)[0] = "xml"
+	d.Steps[0].Policy.Attempts = 9
+	*d.Steps[1].Concurrent = true
+	d.Steps[1].Branches[1].Steps[0].ID = "renamed"
+	d.Steps[3].Handler[0].ID = "renamed"
+	*d.Connections[0].Ref = "other"
+	d.Vars[0].Value.([]any)[0].(map[string]any)["n"] = 2
+	d.Vars[0].Of[0].K = "m"
+	d.Blocks[0].Params[0].Of[0].K = "other"
+	d.Blocks[0].Vars[0].Value = 1
+	d.Triggers[0].With["path"] = "/out"
+}
+
+func TestSealSecretsLeavesAnAbsentNullOrBlankValueAlone(t *testing.T) {
+	sealer := &fakeSealer{}
+	def := hatua.Definition{Steps: []hatua.Step{
+		{ID: "absent", Use: secretsUse, With: hatua.With{"url": secretsURL}},
+		{ID: "null", Use: secretsUse, With: hatua.With{"token": nil}},
+		{ID: "empty", Use: secretsUse, With: hatua.With{"token": ""}},
+		{ID: "blank", Use: secretsUse, With: hatua.With{"token": " \t\n"}},
+		{ID: "no_with", Use: secretsUse},
+	}}
+	for name, turn := range map[string]func(context.Context, hatua.Definition, map[string]hatua.Manifest, string, Sealer) (hatua.Definition, error){
+		"seal": sealSecrets,
+		"open": openSecrets,
+	} {
+		out, err := turn(context.Background(), def, secretsManifests, secretsRunID, sealer)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if !reflect.DeepEqual(out, def) {
+			t.Errorf("%s: %#v, want the definition as it was", name, out)
+		}
+	}
+	if sealer.calls != 0 {
+		t.Errorf("the sealer was called %d times, want none", sealer.calls)
+	}
+}
+
+func TestOpenSecretsRefusesAValueThatWasNeverSealedWhereverItSits(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	for _, site := range secretsSites {
+		for name, unsealed := range map[string]string{
+			"not base64url":       "sk live plaintext!",
+			"base64url, unsealed": "c2stbGl2ZS1wbGFpbnRleHQ",
+		} {
+			sealed := mustSeal(t, secretsDefinition(), sealer)
+			site.with(sealed)[site.field] = unsealed
+			_, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+			if err == nil {
+				t.Errorf("%s, %s: opened", site.position, name)
+				continue
+			}
+			assertSecretFieldError(t, err, ErrSecretUnopenable, site.position, site.field, unsealed, sealerPlaintext)
+		}
+	}
+}
+
+func TestOpenSecretsRefusesAValueSealedForAnotherRun(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	sealed := mustSeal(t, secretsDefinition(), sealer)
+	_, err := openSecrets(context.Background(), sealed, secretsManifests, "run_other", sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "triggers[0]", "signing_key",
+		sealerPlaintext, sealed.Triggers[0].With["signing_key"].(string))
+	if !errors.Is(err, ErrUnsealable) {
+		t.Errorf("err = %v, want the sealer's ErrUnsealable in its chain", err)
+	}
+}
+
+func TestSealAndOpenSecretsRefuseAValueThatIsNotText(t *testing.T) {
+	def := hatua.Definition{Steps: []hatua.Step{
+		vaultStep("first"),
+		{ID: "pin", Use: secretsUse, With: hatua.With{"token": 482913}},
+	}}
+	sealer := newSecretsSealer(t)
+	_, err := sealSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[1]", "token", "482913")
+	_, err = openSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", sealerPlaintext)
+	def.Steps = def.Steps[1:]
+	_, err = openSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", "482913")
+}
+
+func TestSealSecretsReportsWhereTheSealerFailed(t *testing.T) {
+	refused := errors.New("key service unavailable")
+	sealer := &fakeSealer{err: refused}
+	_, err := sealSecrets(context.Background(), secretsDefinition(), secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "triggers[0]", "signing_key", sealerPlaintext)
+	if !errors.Is(err, refused) {
+		t.Errorf("err = %v, want the sealer's error in its chain", err)
+	}
+}
+
+func TestSealSecretsHandsTheSealerTheRunIDAndTheValuesBytes(t *testing.T) {
+	sealer := &fakeSealer{}
+	sealed := mustSeal(t, secretsDefinition(), sealer)
+	if sealer.calls != len(secretsSites) {
+		t.Errorf("the sealer was called %d times, want %d", sealer.calls, len(secretsSites))
+	}
+	want := secretEncoding.EncodeToString([]byte(secretsRunID + ":" + sealerPlaintext))
+	if got := sealed.Steps[0].With["token"]; got != want {
+		t.Errorf("sealed token = %v, want %s", got, want)
+	}
+}
+
+// fakeSealer seals a value as `runID:plaintext`, opens only a value of that
+// shape for the same run, and counts its calls. A non-nil err fails every
+// call.
+type fakeSealer struct {
+	calls int
+	err   error
+}
+
+func (s *fakeSealer) Seal(_ context.Context, runID string, plaintext []byte) ([]byte, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	return []byte(runID + ":" + string(plaintext)), nil
+}
+
+func (s *fakeSealer) Open(_ context.Context, runID string, sealed []byte) ([]byte, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	plaintext, ok := strings.CutPrefix(string(sealed), runID+":")
+	if !ok {
+		return nil, errors.New("not sealed for this run")
+	}
+	return []byte(plaintext), nil
+}
