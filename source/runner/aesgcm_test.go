@@ -3,6 +3,9 @@ package runner
 import (
 	"bytes"
 	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/fips140"
 	"errors"
 	"fmt"
 	"strings"
@@ -98,6 +101,51 @@ func TestAESGCMSealerLaysOutVersionKeyIDAndNonce(t *testing.T) {
 	}
 	if want := 2 + len("key-2026") + aesgcmNonceSize + len(sealerPlaintext) + aesgcmTagSize; len(sealed) != want {
 		t.Errorf("len = %d, want %d", len(sealed), want)
+	}
+}
+
+func TestAESGCMSealerCarriesItsNonceRightAfterTheHeader(t *testing.T) {
+	s := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
+	header := 2 + len("k1")
+	a, b := seal(t, s, testScope, sealerPlaintext), seal(t, s, testScope, sealerPlaintext)
+	for _, sealed := range [][]byte{a, b} {
+		if want := header + aesgcmNonceSize + len(sealerPlaintext) + aesgcmTagSize; len(sealed) != want {
+			t.Fatalf("len = %d, want %d", len(sealed), want)
+		}
+	}
+	if bytes.Equal(a[header:header+aesgcmNonceSize], b[header:header+aesgcmNonceSize]) {
+		t.Error("two seals share the 12 bytes after the header, so they carry no fresh nonce there")
+	}
+}
+
+// A value laid out by hand — header, a fixed nonce, then GCM's ciphertext and
+// tag under that nonce — is the documented version-1 envelope, and Open reads
+// it whichever AEAD constructor Seal uses.
+func TestAESGCMSealerOpensAHandBuiltVersionOneValue(t *testing.T) {
+	key := testKey(1)
+	header := []byte{aesgcmVersion, 2, 'k', '1'}
+	nonce := bytes.Repeat([]byte{7}, aesgcmNonceSize)
+	var sealed []byte
+	// GODEBUG=fips140=only refuses a caller's nonce; building the fixture is
+	// the one place that needs one.
+	fips140.WithoutEnforcement(func() {
+		block, err := aes.NewCipher(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aead, err := cipher.NewGCM(block)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealed = aead.Seal(append(bytes.Clone(header), nonce...), nonce, []byte(sealerPlaintext), aesgcmAAD(header, testScope))
+	})
+	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
+	got, err := s.Open(context.Background(), testScope, sealed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != sealerPlaintext {
+		t.Errorf("Open = %q, want %q", got, sealerPlaintext)
 	}
 }
 
@@ -200,6 +248,10 @@ func TestAESGCMSealerRefusesEveryTruncation(t *testing.T) {
 		truncated := sealed[:n]
 		_, err := s.Open(context.Background(), testScope, truncated)
 		assertUnsealable(t, fmt.Sprintf("truncated to %d bytes", n), err, truncated, key)
+		// Shorter than a header, nonce and tag, it is refused before decryption.
+		if n < 2+len("k1")+aesgcmNonceSize+aesgcmTagSize && err != nil && !strings.Contains(err.Error(), "truncated") {
+			t.Errorf("truncated to %d bytes: error %q does not say the value is truncated", n, err)
+		}
 	}
 	// A length byte claiming more key id than the value holds.
 	_, err := s.Open(context.Background(), testScope, []byte{aesgcmVersion, 200, 'k'})

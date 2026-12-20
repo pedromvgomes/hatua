@@ -1,10 +1,10 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/rand"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -95,12 +95,8 @@ func (s *AESGCMSealer) Seal(_ context.Context, scope SecretScope, plaintext []by
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, aesgcmNonceSize)
-	if _, err := rand.Read(nonce); err != nil {
-		return nil, fmt.Errorf("runner: seal: read a nonce: %w", err)
-	}
-	out := append(append([]byte(nil), s.header...), nonce...)
-	return aead.Seal(out, nonce, plaintext, aesgcmAAD(s.header, scope)), nil
+	// The AEAD appends the nonce it draws, then the ciphertext and tag.
+	return aead.Seal(bytes.Clone(s.header), nil, plaintext, aesgcmAAD(s.header, scope)), nil // #nosec G407 -- NewGCMWithRandomNonce requires a nil nonce and draws a fresh random one itself
 }
 
 // aesgcmHeader is the header of every value sealed under the key id keyID:
@@ -145,8 +141,8 @@ func (s *AESGCMSealer) Open(_ context.Context, scope SecretScope, sealed []byte)
 	if err != nil {
 		return nil, err
 	}
-	nonce := sealed[header : header+aesgcmNonceSize]
-	plaintext, err := aead.Open(nil, nonce, sealed[header+aesgcmNonceSize:], aesgcmAAD(sealed[:header], scope))
+	// The AEAD reads the nonce from the front of what follows the header.
+	plaintext, err := aead.Open(nil, nil, sealed[header:], aesgcmAAD(sealed[:header], scope))
 	if err != nil {
 		return nil, fmt.Errorf("%w: it was sealed for another scope or altered", ErrUnsealable)
 	}
@@ -174,12 +170,16 @@ func aesgcmAAD(header []byte, scope SecretScope) []byte {
 
 // newGCM is the AES-256-GCM AEAD of key, a key NewAESGCMSealer checked. A
 // fresh one per call keeps an AESGCMSealer free of shared cipher state.
+//
+// The AEAD draws each nonce itself and carries it before the ciphertext, which
+// is the layout above. GODEBUG=fips140=only refuses an AEAD that takes a
+// caller's nonce, so with cipher.NewGCM every Seal and Open fails in that mode.
 func newGCM(key []byte) (cipher.AEAD, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
 	}
-	aead, err := cipher.NewGCM(block)
+	aead, err := cipher.NewGCMWithRandomNonce(block)
 	if err != nil {
 		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
 	}
