@@ -2510,3 +2510,32 @@ func TestResumeRenewsItsSessionWhileTheRunStateIsOpened(t *testing.T) {
 		t.Error("the resume's keepalive is still running after it returned")
 	}
 }
+
+func TestAnInputTheRunStateCannotEncodeFailsTheStepBeforeItsHandlerRuns(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_inf
+name: Inf
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: send
+    use: component.mail.send@1
+    with: { to: a, extra: .inf }
+`)
+	harness := newResumeHarness("")
+	engine, _ := storeEngine(t, harness.handlers(), &boundaryStore{MemoryStore: NewMemoryStore(), at: -1})
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err == nil {
+		t.Fatalf("Run error = nil, status %v; want the step to fail", result.Status)
+	}
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "send" || !strings.Contains(err.Error(), "cannot be recorded") {
+		t.Errorf("Run error = %v, want a *StepError of send saying its input cannot be recorded", err)
+	}
+	if n := len(harness.calls); n != 0 {
+		t.Errorf("Handler calls = %v, want none", harness.calls)
+	}
+}

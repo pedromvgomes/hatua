@@ -612,6 +612,9 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 	if err != nil {
 		return b.fail(step, err)
 	}
+	if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
+		return b.fail(step, err)
+	}
 	b.record.input(b.walk, step, fields)
 	attempts, backoff, timeout := 1, time.Duration(0), time.Duration(0)
 	if policy := step.Policy; policy != nil {

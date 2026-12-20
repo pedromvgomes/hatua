@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"sync"
@@ -294,6 +296,22 @@ func (r *record) input(w *walk, step hatua.Step, resolved map[string]any) {
 	if entry := r.entry(w, step); entry != nil {
 		entry.input = copyValue(expressions.Normalize(masked(resolved, r.byUse[step.Use])))
 	}
+}
+
+// recordable reports whether the input a Step's record will hold, resolved
+// masked and normalised, encodes as JSON. A run with a Store commits that
+// record through the Store, which may serialise it with encoding/json; an
+// input it cannot encode, such as an infinite or NaN number, would fail the
+// commit after the Handler's side effect has run. It returns nil on a run
+// without a Store.
+func (p *persister) recordable(resolved map[string]any, manifest hatua.Manifest) error {
+	if p == nil {
+		return nil
+	}
+	if _, err := json.Marshal(expressions.Normalize(masked(resolved, manifest))); err != nil {
+		return fmt.Errorf("runner: the step's input cannot be recorded in the Run State: %w", err)
+	}
+	return nil
 }
 
 // masked is resolved with the value of every field manifest declares
