@@ -684,6 +684,9 @@ func TestResumeRestoresAReplayedStepAsItRanAndNeverMarksItRunning(t *testing.T) 
 	if slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "lookup=running") }) {
 		t.Errorf("emitted %v, want lookup never running again", outlines)
 	}
+	if want := "running: lookup=succeeded notify=pending done=pending"; !slices.Contains(outlines, want) {
+		t.Errorf("emitted %v, want %q as lookup is restored, before notify starts", outlines, want)
+	}
 }
 
 // replayDefinition records a `core.map` and a Block call's outputs, then reads
@@ -1964,6 +1967,29 @@ func TestResumeRecordsAndTracesEveryRewrittenVariableOfAConcurrentBranch(t *test
 	}
 	if want := []string{"lookup", "mark_x", "one", "note_x", "mark_y", "two", "note_y", "split", "after"}; !slices.Equal(traceOf(result), want) {
 		t.Errorf("trace = %v, want %v", traceOf(result), want)
+	}
+}
+
+func TestResumeTimesAndMarksSucceededAReplayedStepTheRunStateHoldsNoAccountOf(t *testing.T) {
+	def := loadDefinition(t, flowDefinition)
+	store := NewMemoryStore()
+	storeRunState(t, store, def, RunState{
+		RunID: "run_1", Trigger: "start",
+		Payload: startInput().Payload, Run: startInput().Run, Now: startInput().Now,
+		Outputs: map[Path]map[string]any{"lookup": {"customer": "cust-Ada"}},
+	})
+	var emitted emissions
+	engine, _ := storeEngine(t, newResumeHarness("").handlers(), store, WithClock(tickingClock()), WithRecorder(emitted.emit))
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if run := stepRun(t, result.Execution.Steps, "lookup"); run.Status != hatua.StepSucceeded || run.DurationMS != 1 {
+		t.Errorf("replayed lookup = %s after %vms, want succeeded after the 1ms between its start and its end", run.Status, run.DurationMS)
+	}
+	if outlines := emitted.outlines(); !slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "lookup=running") }) {
+		t.Errorf("emitted %v, want lookup marked running before it succeeded", outlines)
 	}
 }
 

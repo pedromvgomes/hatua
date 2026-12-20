@@ -50,6 +50,7 @@ func indexedPersister(paths []Path) *persister {
 func stateAt(paths []Path) RunState {
 	state := RunState{
 		Outputs:  map[Path]map[string]any{},
+		Records:  map[Path][]StepRecord{},
 		Forks:    map[Path]ForkState{},
 		Loops:    map[Path]LoopState{},
 		Tries:    map[Path]TryState{},
@@ -58,6 +59,7 @@ func stateAt(paths []Path) RunState {
 	}
 	for _, path := range paths {
 		state.Outputs[path] = nil
+		state.Records[path] = nil
 		state.Forks[path] = ForkState{}
 		state.Loops[path] = LoopState{}
 		state.Tries[path] = TryState{}
@@ -86,6 +88,7 @@ func checkHeld(t *testing.T, state RunState, want, wantAttempts []Path) {
 	slices.Sort(wantAttempts)
 	held := map[string][]Path{
 		"outputs": slices.Sorted(maps.Keys(state.Outputs)),
+		"records": slices.Sorted(maps.Keys(state.Records)),
 		"forks":   slices.Sorted(maps.Keys(state.Forks)),
 		"loops":   slices.Sorted(maps.Keys(state.Loops)),
 		"tries":   slices.Sorted(maps.Keys(state.Tries)),
@@ -272,6 +275,22 @@ func TestRunStateCloneSharesNoOutcome(t *testing.T) {
 	cloned.Outcome["lines"].([]any)[0].(map[string]any)["sku"] = "changed"
 	if want := map[string]any{"customer": "cust-Ada", "lines": []any{map[string]any{"sku": "a"}}}; !reflect.DeepEqual(state.Outcome, want) {
 		t.Errorf("original outcome = %#v after editing the clone, want %#v", state.Outcome, want)
+	}
+}
+
+func TestRunStateCloneSharesNoPassAndInventsNone(t *testing.T) {
+	state := RunState{Records: map[Path][]StepRecord{"each": {
+		{ID: "each", Passes: []PassRecord{{Index: 0, Steps: []StepRecord{{ID: "ping"}}}}},
+		{ID: "after"},
+	}}}
+	cloned := state.clone()
+	if !reflect.DeepEqual(cloned.Records, state.Records) {
+		t.Fatalf("cloned records = %#v, want %#v", cloned.Records, state.Records)
+	}
+	cloned.Records["each"][0].Passes[0].Index = 7
+	cloned.Records["each"][0].Passes[0].Steps[0].ID = "changed"
+	if pass := state.Records["each"][0].Passes[0]; pass.Index != 0 || pass.Steps[0].ID != "ping" {
+		t.Errorf("original pass = %+v after editing the clone, want index 0 listing ping", pass)
 	}
 }
 
@@ -885,4 +904,28 @@ func TestALoopsStoredProgressDoesNotGrowWithThePassesItCompleted(t *testing.T) {
 	if few, many := lastBoundary(5), lastBoundary(50); !bytes.Equal(few, many) {
 		t.Errorf("stored progress after 50 passes =\n%s\nwant what it is after 5\n%s", many, few)
 	}
+}
+
+func TestARepeatWhoseUntilHoldsAfterItsFirstPassStoresItsOwnAccount(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	in := startInput()
+	in.Payload = map[string]any{"passes": 1}
+	if _, err := engine.Run(context.Background(), loadDefinition(t, countedRepeatDefinition), in); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, c := range store.accepted() {
+		loop, ok := c.state.Loops["spin"]
+		if !ok {
+			continue
+		}
+		if !loop.Done || loop.Next != 1 {
+			t.Fatalf("first stored progress of spin = %+v, want its until held after 1 pass", loop)
+		}
+		if len(loop.Record) != 1 || loop.Record[0].ID != "spin" || loop.Record[0].Status != hatua.StepRunning {
+			t.Errorf("stored account of spin = %+v, want its own, running", loop.Record)
+		}
+		return
+	}
+	t.Fatal("no commit stored progress of spin")
 }
