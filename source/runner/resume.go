@@ -99,7 +99,9 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // *InvalidRunStateError for a Run State holding no definition or invalid loop
 // progress, or an *UnresumableBranchError, which no worker resumes any
 // better — Resume first commits the Run State as loaded with the Schedule
-// failed, so the run stops being due. Any other refusal leaves the Schedule as
+// failed, so the run stops being due. When that Commit fails the run is still
+// due, and the error joins the refusal with the failed stop, so a Host tells a
+// run that has stopped from one the next resume will refuse again. Any other refusal leaves the Schedule as
 // it was: a run refused for a Sealer without the key, for a definition this
 // worker's SDK does not load (an *InvalidRunStateError with WorkerDependent
 // set), or for a definition this worker's Handlers and manifests do not
@@ -235,7 +237,9 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	state, def, handlers, err := e.resumable(ctx, session, runID)
 	if err != nil {
 		if state.RunID != "" && unresumable(err) {
-			e.stopUnresumable(ctx, session, state)
+			if commitErr := e.stopUnresumable(ctx, session, state); commitErr != nil {
+				err = errors.Join(err, fmt.Errorf("runner: resume run %q: stop schedule: %w", runID, commitErr))
+			}
 		}
 		return Result{}, err
 	}
@@ -274,14 +278,15 @@ func unresumable(err error) bool {
 // stopUnresumable commits state as it was loaded, one Version higher, with the
 // Schedule ScheduleFailed, so a run no resume can carry on stops being due.
 // Without it the run stays running, comes back from every Store.Due call and
-// crowds healthy runs out of its batches. A Commit that fails leaves the run
-// running, as a refusal that commits nothing does.
-func (e *Engine) stopUnresumable(ctx context.Context, session Session, state RunState) {
+// crowds healthy runs out of its batches. It returns the Commit's error: a
+// Commit that fails leaves the run running and due, as a refusal that commits
+// nothing does.
+func (e *Engine) stopUnresumable(ctx context.Context, session Session, state RunState) error {
 	commitCtx, cancel := detached(ctx, e.sessionTTL)
 	defer cancel()
 	expected := state.Version
 	state.Version++
-	_ = session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil)
+	return session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil)
 }
 
 // resumable loads the Run State of runID through session, and the definition

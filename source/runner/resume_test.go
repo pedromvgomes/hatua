@@ -2385,6 +2385,48 @@ func TestResumeOfARunStateNoWorkerCanResumeEndsItsScheduleAndKeepsItsBytes(t *te
 	}
 }
 
+type stopRefusingStore struct {
+	*MemoryStore
+	err error
+}
+
+func (s *stopRefusingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.MemoryStore.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &stopRefusingSession{Session: session, err: s.err}, nil
+}
+
+type stopRefusingSession struct {
+	Session
+	err error
+}
+
+func (s *stopRefusingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	if change.Schedule == ScheduleFailed {
+		return s.err
+	}
+	return s.Session.Commit(ctx, expected, state, change, entries)
+}
+
+func TestResumeThatCannotStopAnUnresumableRunReportsBothFailures(t *testing.T) {
+	memory := NewMemoryStore()
+	commitRunState(t, memory, RunState{RunID: "run_1", Trigger: "start", Now: startInput().Now})
+	ctx := context.Background()
+	refused := errors.New("store unavailable")
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), &stopRefusingStore{MemoryStore: memory, err: refused})
+
+	_, err := engine.Resume(ctx, "run_1")
+
+	if !errors.Is(err, ErrInvalidRunState) || !errors.Is(err, refused) {
+		t.Fatalf("Resume = %v, want ErrInvalidRunState joined with the stop failure", err)
+	}
+	if ids, dueErr := memory.Due(ctx, time.Time{}, 10); dueErr != nil || !slices.Equal(ids, []string{"run_1"}) {
+		t.Errorf("Due after the failed stop = %v, %v; want [run_1]", ids, dueErr)
+	}
+}
+
 func TestResumeOfADefinitionThisWorkersSDKDoesNotLoadLeavesTheRunDue(t *testing.T) {
 	store := NewMemoryStore()
 	commitRunState(t, store, RunState{RunID: "run_1", Definition: "id: wf_flow\nsteps: oops\n", Trigger: "start", Now: startInput().Now})
