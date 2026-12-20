@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 
 	hatua "hatua.dev/go"
@@ -12,6 +13,30 @@ import (
 // without padding, so the sealed form is a plain string that survives the
 // YAML round-trip unquoted and needs no escaping in a key or a path.
 var secretEncoding = base64.RawURLEncoding
+
+// errNoSealer is the Err of a *SecretFieldError for a non-blank secret field
+// of a run on an Engine given no Sealer through WithSealer.
+var errNoSealer = errors.New("the engine has no sealer to seal or open it with")
+
+// noSealer is the Sealer of an Engine given none. It refuses every value, so
+// a definition holding a non-blank secret field is refused rather than
+// persisted with the value in plaintext, and one holding none is persisted as
+// it is, since sealSecrets and openSecrets never call a Sealer for a blank or
+// absent value.
+type noSealer struct{}
+
+func (noSealer) Seal(context.Context, SecretScope, []byte) ([]byte, error) { return nil, errNoSealer }
+
+func (noSealer) Open(context.Context, SecretScope, []byte) ([]byte, error) { return nil, errNoSealer }
+
+// secretSealer is the Sealer the Engine seals and opens secret fields with:
+// the one WithSealer gave, or noSealer.
+func (e *Engine) secretSealer() Sealer {
+	if e.sealer == nil {
+		return noSealer{}
+	}
+	return e.sealer
+}
 
 // sealSecrets is a copy of def with the value of every `kind: secret` field
 // sealed through sealer and written as secretEncoding text, each for its own

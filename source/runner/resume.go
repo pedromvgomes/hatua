@@ -60,7 +60,8 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // Resume carries on the run runID from the Run State its last Commit stored,
 // on the Engine's Store: the run a failure, a cancellation, a lost Execution
 // Session or a crashed worker stopped. It executes the Workflow Definition the
-// Run State holds, the one the run started with, so no resume meets another.
+// Run State holds, the one the run started with, so no resume meets another,
+// each of its secret fields opened through the Engine's Sealer.
 // It executes at least once every Step whose success was not committed, and
 // never one whose success was.
 //
@@ -77,6 +78,10 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //   - the Run State holds no definition, or one hatua.LoadDefinition refuses:
 //     *InvalidRunStateError;
 //   - the Run State is marked finished: ErrRunFinished;
+//   - a `kind: secret` field of the definition holds a non-blank value the
+//     Engine's Sealer cannot open — one sealed for another run or field, or
+//     under a key it does not hold, or any value on an Engine given no
+//     Sealer: *SecretFieldError matching ErrSecretUnopenable;
 //   - the Run State holds a `core.repeat` or `core.for_each` whose Next pass
 //     is below 0, or a `core.for_each` of def whose Next pass is past the end
 //     of the list it stored: *InvalidRunStateError;
@@ -232,6 +237,9 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 	}
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
+	}
+	if def, err = openSecrets(ctx, def, e.byUse, runID, e.secretSealer()); err != nil {
+		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)
 	}
 	if err := validLoops(def, runID, e.repeatCeiling, state.Loops); err != nil {
 		return RunState{}, hatua.Definition{}, nil, err

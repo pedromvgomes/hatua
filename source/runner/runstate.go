@@ -94,9 +94,10 @@ type RunState struct {
 	// RunID names the run, as RunInput.RunID did.
 	RunID string `json:"run_id"`
 	// Definition is the Workflow Definition the run executes, as YAML source
-	// hatua.LoadDefinition reads. Every resume executes it, so no resume meets
-	// a definition other than the one the run started with; a Run State
-	// without one is an *InvalidRunStateError.
+	// hatua.LoadDefinition reads, the value of each `kind: secret` field
+	// sealed by the Engine's Sealer. Every resume opens and executes it, so no
+	// resume meets a definition other than the one the run started with; a
+	// Run State without one is an *InvalidRunStateError.
 	Definition string `json:"definition"`
 	// StartedAt is when the run started, as its record's `started_at` reads
 	// it: a resumed run's record starts there too.
@@ -514,13 +515,21 @@ type persister struct {
 // Version 0.
 //
 // On an Engine with a Store the Run State holds def as YAML source, which the
-// SDK reloads as def; it fails when def cannot be written as YAML or when the
-// written source does not load, which is a run Resume could never pick up.
-func newPersister(e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
+// SDK reloads as def, with the value of every `kind: secret` field sealed
+// through the Engine's Sealer (see sealSecrets), so no plaintext secret is
+// ever committed. It fails with a *SecretFieldError matching
+// ErrSecretUnsealable when a secret field cannot be sealed, an Engine given no
+// Sealer refusing every non-blank one, when def cannot be written as YAML, and
+// when the written source does not load, which is a run Resume could never
+// pick up.
+func newPersister(ctx context.Context, e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
 	var source []byte
 	if e.store != nil {
-		var err error
-		if source, err = yaml.Marshal(def); err != nil {
+		sealed, err := sealSecrets(ctx, def, e.byUse, in.RunID, e.secretSealer())
+		if err != nil {
+			return nil, fmt.Errorf("runner: run %q: %w", in.RunID, err)
+		}
+		if source, err = yaml.Marshal(sealed); err != nil {
 			return nil, fmt.Errorf("runner: run %q: write the definition: %w", in.RunID, err)
 		}
 		if _, err := hatua.LoadDefinition(source); err != nil {

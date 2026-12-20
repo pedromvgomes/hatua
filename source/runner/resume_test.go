@@ -1475,7 +1475,7 @@ func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"done": nil}
 	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
@@ -1559,7 +1559,7 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"refuse": nil}
 	run := &boardRun{engine: engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 

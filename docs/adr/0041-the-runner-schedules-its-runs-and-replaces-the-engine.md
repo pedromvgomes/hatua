@@ -36,7 +36,8 @@ delivered between a step's inbox check and its park is never missed.
 
 ## The definition travels with the run
 
-The **Run State** holds the definition's source as authored, in the form the SDK loads, so the
+The **Run State** holds the definition's source as authored, its secret values sealed
+([ADR-0043](0043-a-secret-field-is-sealed-before-the-runner-persists-it.md)), in the form the SDK loads, so the
 **Store** persists text and no SDK type needs a serialisation of its own. Every resume executes that
 snapshot: no resume meets a different version, a Host supplies no definition to `Serve`, and a deploy
 that lags a version cannot strand a waiting run. A definition is validated at `Submit` only. A snapshot

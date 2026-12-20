@@ -914,13 +914,18 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	store, _ := newSpyStore()
-	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), WithRunContext(engineContextKeys), WithStore(store))
+	sealer := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
+	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), WithRunContext(engineContextKeys), WithStore(store), WithSealer(sealer))
 	if err != nil {
 		t.Fatalf("NewEngine: %v", err)
 	}
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b", "https://vault.example/c"}}
-	if _, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in); err != nil {
+	// Only text is sealed, so a definition persisted holds text in every
+	// secret field.
+	def := loadDefinition(t, vaultDefinition)
+	def.Steps[0].With["extra"] = "s3cr3t-extra"
+	if _, err := engine.Run(context.Background(), def, in); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
 
@@ -936,10 +941,9 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	if got := each[0].Passes[0].Steps[0].Input; !reflect.DeepEqual(got, map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}) {
 		t.Errorf("stored account of the first pass's call resolved %#v, want its token masked", got)
 	}
-	// The definition is the one place the token is written, as its author
-	// wrote it: nothing the run resolved from it keeps it.
+	// The definition holds the token sealed, and nothing the run resolved
+	// from it keeps it.
 	for i, c := range commits {
-		c.state.Definition = ""
 		text, err := json.Marshal(c.state)
 		if err != nil {
 			t.Fatalf("Marshal: %v", err)

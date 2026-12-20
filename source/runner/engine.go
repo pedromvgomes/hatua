@@ -551,6 +551,9 @@ type RunInput struct {
 //     inputs, or gives one a value of another type, or the Trigger is a
 //     `core.schedule` and in.Payload has no `at` datetime: *PayloadError;
 //   - a root variable's Template value does not resolve: *VariableError;
+//   - with a Store, a `kind: secret` field holding a non-blank value cannot
+//     be sealed — the Engine has no Sealer, or its Sealer refuses the value:
+//     *SecretFieldError matching ErrSecretUnsealable;
 //   - with a Store, the definition does not load again from its YAML source
 //     (it has no name, say), so Resume could never reload it;
 //   - with a Store, the Store refuses to start an Execution Session on
@@ -649,9 +652,9 @@ type RunInput struct {
 // renewed about every third of its ttl, and closed when the run ends — a
 // Handler's panic included, which Run lets through once it has stopped the
 // renewal and closed the Session, making no final commit. It
-// creates the run's Run State at Version 0, holding def as YAML source, when
-// the run started, the Trigger, the Run Context, the run's instant and the
-// seeded variables, and commits it again, one Version higher each time, at
+// creates the run's Run State at Version 0, holding def as YAML source with
+// its secret fields sealed, when the run started, the Trigger, the Run
+// Context, the run's instant and the seeded variables, and commits it again, one Version higher each time, at
 // every commit point: a Step's success, with its account in the record, a
 // loop's pass boundary, and the start of each attempt of a Host Step. Each
 // commit appends the journal entries of the Steps that ended since the last,
@@ -723,7 +726,7 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
-	persist, err := newPersister(e, def, in, now, scope, cancel)
+	persist, err := newPersister(ctx, e, def, in, now, scope, cancel)
 	if err != nil {
 		return Result{}, err
 	}
