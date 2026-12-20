@@ -789,8 +789,8 @@ func (e *engine) observed() bool {
 // walk runs def's root Board against scope, persisting through persist, and
 // ends the run: its final commit, then the Session let go when persist holds
 // one, and the Result built. in names the run in its record, and resumed
-// whether it carries on a stored Run State. Run and Resume both end here, so a
-// resumed run finishes exactly as a fresh one does.
+// is RunInfo.Resumed. A walk of a run's first start and a walk that carries on
+// a stored Run State both end here, so they finish alike.
 //
 // The run is told to the Runner's Observers from here, the one place a Result
 // exists: RunStarted first, and the run then executes under the context it

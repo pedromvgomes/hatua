@@ -53,7 +53,7 @@
 // # Persistence and resume
 //
 // A Store (store.go) is what a Host implements to keep a run beyond its
-// worker: WithStore makes each run take an Execution Session on it, and
+// worker: each run takes an Execution Session on it, and
 // commit a RunState (runstate.go) and the journal entries each succeeded
 // Step adds, atomically, through Session.Commit. NewMemoryStore
 // (memorystore.go) is the in-memory implementation, for tests and short-lived
@@ -122,8 +122,8 @@
 //
 //	resources := runner.NewResources()
 //	err := runner.Register(resources, Claude, runner.SemaphoreGuard(4, time.Minute, client))
-//	rn, err := runner.NewRunner(reg, manifests,
-//		runner.WithStore(store), runner.WithResources(resources))
+//	rn, err := runner.NewRunner(reg, manifests, store,
+//		runner.WithResources(resources))
 //
 //	// inside a Handler:
 //	err := runner.Use(ctx, Claude, func(ctx context.Context, c *ClaudeClient) error {
