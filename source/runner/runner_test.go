@@ -802,6 +802,16 @@ func TestServeReportsAResumeRefusalOncePerRun(t *testing.T) {
 	}
 }
 
+// advancing returns clock's Clock with a Now that adds the returned offset, in
+// nanoseconds, to its fixed instant, so a test moves Now by adding a duration.
+func advancing(clock *manualClock) (Clock, *atomic.Int64) {
+	var offset atomic.Int64
+	c := clock.clock()
+	base := c.Now()
+	c.Now = func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	return c, &offset
+}
+
 // limitStore is a Store that records the limit of each Due call.
 type limitStore struct {
 	Store
@@ -814,6 +824,12 @@ func (s *limitStore) Due(ctx context.Context, now time.Time, limit int) ([]strin
 	s.limits = append(s.limits, limit)
 	s.mu.Unlock()
 	return s.Store.Due(ctx, now, limit)
+}
+
+func (s *limitStore) calls() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.limits)
 }
 
 func (s *limitStore) last() int {
@@ -836,7 +852,8 @@ func TestARefusedRunAnotherRunnerFinishesIsForgottenOnceDueNoLongerListsIt(t *te
 	handlers := standardHandlers(&recorder{})
 	delete(handlers, "component.mail.send@1")
 	clock := &manualClock{}
-	refusing := newStoreRunner(t, store, handlers, WithSchedulerClock(clock.clock()), WithErrorHook(func(string, error) {
+	refusingClock, offset := advancing(clock)
+	refusing := newStoreRunner(t, store, handlers, WithSchedulerClock(refusingClock), WithErrorHook(func(string, error) {
 		signal(reported)
 	}))
 	serve(t, refusing)
@@ -856,11 +873,114 @@ func TestARefusedRunAnotherRunnerFinishesIsForgottenOnceDueNoLongerListsIt(t *te
 	}
 	stopFinishing()
 
+	// Absence from Due is told from another Session's hold by outlasting a TTL.
+	polls := store.calls()
+	eventually(t, "a poll that finds the run absent", func() bool {
+		if store.calls() > polls {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	offset.Add(int64(testTTL + time.Second))
 	eventually(t, "the Due limit back to WithMaxConcurrentRuns", func() bool {
 		if store.last() == DefaultMaxConcurrentRuns {
 			return true
 		}
 		clock.fire(t)
+		return false
+	})
+}
+
+// A refused run that another Session holds is omitted from Due without having
+// left it, so its entry survives until the run has been absent for longer than
+// a Session TTL.
+func TestARefusedRunHeldAwhileElsewhereIsReportedOnceAndOneAbsentLongerThanTheTTLAgain(t *testing.T) {
+	counting := &countingStore{Store: NewMemoryStore()}
+	store := &limitStore{Store: counting}
+	submitter := newStoreRunner(t, store, standardHandlers(&recorder{}))
+	runID, err := submitter.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	var reportsA, reportsB atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	delete(handlers, "component.mail.send@1")
+	clockA := &manualClock{}
+	timeA, offset := advancing(clockA)
+	clockB := &manualClock{}
+	runnerA := newStoreRunner(t, store, handlers, WithSchedulerClock(timeA), WithErrorHook(func(string, error) { reportsA.Add(1) }))
+	runnerB := newStoreRunner(t, store, handlers, WithSchedulerClock(clockB.clock()), WithErrorHook(func(string, error) { reportsB.Add(1) }))
+	serve(t, runnerA)
+	serve(t, runnerB)
+	eventually(t, "both Runners refusing the run", func() bool {
+		if reportsA.Load() >= 1 && reportsB.Load() >= 1 {
+			return true
+		}
+		clockA.fire(t)
+		clockB.fire(t)
+		return false
+	})
+
+	// poll fires one poll of runnerA and waits for its Due call.
+	poll := func() {
+		t.Helper()
+		before := store.calls()
+		clockA.fire(t)
+		eventually(t, "a poll", func() bool { return store.calls() > before })
+	}
+	// hold takes the run's Session as another worker does, until release.
+	hold := func() (release func()) {
+		t.Helper()
+		var session Session
+		eventually(t, "the run's Session free", func() bool {
+			var err error
+			session, err = store.StartSession(context.Background(), runID, time.Hour)
+			return err == nil
+		})
+		return func() { _ = session.Close(context.Background()) }
+	}
+	// retried fires polls until runnerA has taken the run twice more: the second
+	// Session starts only once the worker of the first has ended, hook included.
+	retried := func() {
+		t.Helper()
+		start := counting.sessions.Load()
+		eventually(t, "the run retried twice", func() bool {
+			if counting.sessions.Load() >= start+2 {
+				return true
+			}
+			clockA.fire(t)
+			return false
+		})
+	}
+
+	release := hold()
+	poll()
+	poll()
+	if got := store.last(); got != DefaultMaxConcurrentRuns+1 {
+		t.Fatalf("Due limit while the run is held = %d, want %d: the refusal was forgotten", got, DefaultMaxConcurrentRuns+1)
+	}
+	release()
+	retried()
+	if got := reportsA.Load(); got != 1 {
+		t.Fatalf("refusals reported by the Runner = %d, want 1", got)
+	}
+
+	release = hold()
+	poll()
+	offset.Add(int64(testTTL + time.Second))
+	poll()
+	poll()
+	if got := store.last(); got != DefaultMaxConcurrentRuns {
+		t.Fatalf("Due limit after the run was absent longer than the TTL = %d, want %d", got, DefaultMaxConcurrentRuns)
+	}
+	release()
+	eventually(t, "the refusal reported again", func() bool {
+		if reportsA.Load() == 2 {
+			return true
+		}
+		clockA.fire(t)
 		return false
 	})
 }

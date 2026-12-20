@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // ErrServing reports a Serve on a Runner another Serve is already running on.
@@ -45,7 +46,7 @@ func (r *Runner) Serve(ctx context.Context) error {
 	s := &scheduler{
 		runner:   r,
 		inFlight: map[string]bool{},
-		refused:  map[string]bool{},
+		refused:  map[string]time.Time{},
 		ended:    make(chan string, r.maxRuns),
 	}
 	// tick carries the poll timer's firing. A firing that lands as the timer is
@@ -98,9 +99,11 @@ type scheduler struct {
 	ended    chan string
 
 	// refused is the runs whose resume this Serve has reported to the error
-	// hook, guarded by mu: workers write it and Serve's loop reads it.
+	// hook, guarded by mu: workers write it and Serve's loop reads it. A value
+	// is the time on the Runner's Clock since which short Due batches have
+	// omitted the run, zero while a batch lists it or none has yet omitted it.
 	mu      sync.Mutex
-	refused map[string]bool
+	refused map[string]time.Time
 }
 
 // poll asks the Store for due runs and starts a worker for each that fits in
@@ -121,7 +124,8 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 	s.mu.Lock()
 	limit := free + len(s.inFlight) + len(s.refused)
 	s.mu.Unlock()
-	due, err := r.store.Due(ctx, r.clock.Now(), limit)
+	now := r.clock.Now()
+	due, err := r.store.Due(ctx, now, limit)
 	if err != nil {
 		if ctx.Err() == nil {
 			r.engine.logger.WarnContext(ctx, "due runs not listed", "error_type", fmt.Sprintf("%T", err))
@@ -129,7 +133,7 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		return false
 	}
 	if len(due) < limit {
-		s.forgetRefused(due)
+		s.forgetRefused(due, now)
 	}
 	for _, runID := range due {
 		if free == 0 {
@@ -145,23 +149,35 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 	return free == 0 || len(due) == limit
 }
 
-// forgetRefused drops from refused every run not in due and not in flight. It
-// is called only with a batch Due returned short of its limit, which lists
-// every run due, so a run it leaves out has been stopped or finished — by
-// stopUnresumable, or by another Runner — and no worker of this Serve will
-// resume it again to clear its entry. Without this, refused keeps such a run
-// for as long as Serve runs, and each one widens the limit asked of Due. A run
-// in flight keeps its entry: its worker is the one that clears or sets it. A
-// forgotten run that becomes due and is refused again is reported again.
-func (s *scheduler) forgetRefused(due []string) {
+// forgetRefused drops from refused every run that has been absent from short
+// Due batches, and not in flight, for longer than a Session TTL as of now. A
+// batch returned short of its limit lists every run due that no live Session
+// holds, so a run it omits is either held by another Session or no longer due
+// — stopped or finished by another Runner, or by stopUnresumable — and no worker
+// of this Serve will resume it again to clear its entry. Forgetting at the first
+// omission would report a refused run again whenever another worker holds it
+// for a moment; waiting out the TTL tells a hold from a run that has left Due,
+// because a worker that refuses a run holds its Session far shorter than a TTL.
+// Without forgetting, refused keeps a run that left Due for as long as Serve
+// runs, and each one widens the limit asked of Due. A listed run has its absence
+// cleared, and a run in flight keeps its entry: its worker is the one that
+// clears or sets it. A forgotten run that becomes due and is refused again is
+// reported again.
+func (s *scheduler) forgetRefused(due []string, now time.Time) {
 	listed := make(map[string]bool, len(due))
 	for _, runID := range due {
 		listed[runID] = true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for runID := range s.refused {
-		if !listed[runID] && !s.inFlight[runID] {
+	for runID, missingSince := range s.refused {
+		switch {
+		case listed[runID]:
+			s.refused[runID] = time.Time{}
+		case s.inFlight[runID]:
+		case missingSince.IsZero():
+			s.refused[runID] = now
+		case now.Sub(missingSince) > s.runner.engine.sessionTTL:
 			delete(s.refused, runID)
 		}
 	}
@@ -171,7 +187,8 @@ func (s *scheduler) forgetRefused(due []string) {
 func (s *scheduler) wasRefused(runID string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.refused[runID]
+	_, refused := s.refused[runID]
+	return refused
 }
 
 // work carries the run runID on, then reports it ended on s.ended.
@@ -199,8 +216,9 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 		return
 	}
 	s.mu.Lock()
-	first := !s.refused[runID]
-	s.refused[runID] = true
+	_, reported := s.refused[runID]
+	first := !reported
+	s.refused[runID] = time.Time{}
 	s.mu.Unlock()
 	if first && r.errorHook != nil {
 		r.errorHook(runID, err)
