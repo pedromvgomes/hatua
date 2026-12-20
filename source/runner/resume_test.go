@@ -1237,12 +1237,6 @@ func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
 			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: -1, Reason: "is below 0"},
 		},
 		{
-			"a repeat above the repeat ceiling that has not completed",
-			map[Path]LoopState{"again": {Next: DefaultRepeatCeiling + 1}},
-			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: DefaultRepeatCeiling + 1,
-				Reason: fmt.Sprintf("is above the repeat ceiling of %d", DefaultRepeatCeiling)},
-		},
-		{
 			"a for_each in a Block past the end of its list",
 			map[Path]LoopState{"call.walk/each": {Next: 2, Items: []any{"c"}}},
 			InvalidRunStateError{RunID: "run_1", Path: "call.walk/each", Field: "loops.next", Value: 2, Reason: "is past the end of the list of 1 stored"},
@@ -1370,6 +1364,29 @@ func TestResumeListsEveryPassOfACompletedRepeatPastALoweredCeiling(t *testing.T)
 		if pass.Index != i || pass.Status != hatua.StepSucceeded || len(pass.Steps) != 0 {
 			t.Fatalf("pass %d = %+v, want index %d, succeeded, no steps", i, pass, i)
 		}
+	}
+}
+
+func TestResumeFailsARunningRepeatAboveALoweredCeilingAndEndsItsSchedule(t *testing.T) {
+	def := loadDefinition(t, loopsDefinition)
+	store := NewMemoryStore()
+	storeRunState(t, store, def, loopsState(map[Path]LoopState{"again": {Next: 50}}))
+	ctx := context.Background()
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
+		t.Fatalf("Due before the resume = %v, %v; want [run_1]", ids, err)
+	}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithRepeatCeiling(10))
+
+	result, err := engine.Resume(ctx, "run_1")
+	var ceiling *RepeatCeilingError
+	if !errors.As(err, &ceiling) {
+		t.Fatalf("Resume = %s, %v; want a *RepeatCeilingError", result.Status, err)
+	}
+	if result.Status != StatusFailed {
+		t.Errorf("status = %s, want failed", result.Status)
+	}
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || len(ids) != 0 {
+		t.Errorf("Due after the resume = %v, %v; want none", ids, err)
 	}
 }
 
