@@ -932,3 +932,35 @@ func TestARepeatWhoseUntilHoldsAfterItsFirstPassStoresItsOwnAccount(t *testing.T
 	}
 	t.Fatal("no commit stored progress of spin")
 }
+
+func TestNewPersisterRefusesADefinitionItCannotWriteAsYAML(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = unwritableYAML("Ada")
+	scope := newScope(engine.functions)
+
+	persist, err := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	if !errors.Is(err, errUnwritable) || persist != nil {
+		t.Fatalf("newPersister = %v, %v; want no persister and the error writing the definition", persist, err)
+	}
+	if !strings.Contains(err.Error(), "write the definition") {
+		t.Errorf("error = %q, want it to say the definition could not be written", err)
+	}
+}
+
+func TestNewPersisterRefusesADefinitionWhoseSourceDoesNotReload(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, flowDefinition)
+	def.ID = ""
+	scope := newScope(engine.functions)
+
+	persist, err := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	if err == nil || persist != nil {
+		t.Fatalf("newPersister = %v, %v; want no persister and an error", persist, err)
+	}
+	if !strings.Contains(err.Error(), "the definition does not reload") {
+		t.Errorf("error = %q, want it to say the definition does not reload", err)
+	}
+}

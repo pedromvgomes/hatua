@@ -538,13 +538,9 @@ func roundTrip(def hatua.Definition, runID string) (hatua.Definition, error) {
 // through the Engine's Sealer (see sealSecrets), so no plaintext secret is
 // ever committed. It fails with a *SecretFieldError matching
 // ErrSecretUnsealable when a secret field cannot be sealed, an Engine given no
-// Sealer refusing every non-blank one.
-//
-// def is the definition roundTrip reloaded, so it holds only values the SDK
-// decoded from YAML, and sealing changes nothing but the text of string
-// `with:` values, to secretEncoding text, which holds no template and no YAML
-// syntax. The sealed copy therefore writes as YAML and its source loads
-// wherever def's did: the reload roundTrip checked is the one a Resume makes.
+// Sealer refusing every non-blank one, when def cannot be written as YAML, and
+// when the written source does not load, which is a run Resume could never
+// pick up.
 func newPersister(ctx context.Context, e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
 	var source []byte
 	if e.store != nil {
@@ -552,7 +548,12 @@ func newPersister(ctx context.Context, e *Engine, def hatua.Definition, in RunIn
 		if err != nil {
 			return nil, fmt.Errorf("runner: run %q: %w", in.RunID, err)
 		}
-		source, _ = yaml.Marshal(sealed)
+		if source, err = yaml.Marshal(sealed); err != nil {
+			return nil, fmt.Errorf("runner: run %q: write the definition: %w", in.RunID, err)
+		}
+		if _, err := hatua.LoadDefinition(source); err != nil {
+			return nil, fmt.Errorf("runner: run %q: the definition does not reload: %w", in.RunID, err)
+		}
 	}
 	return &persister{
 		runID:     in.RunID,
