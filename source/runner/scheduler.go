@@ -132,9 +132,7 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		}
 		return false
 	}
-	if len(due) < limit {
-		s.forgetRefused(due, now)
-	}
+	s.forgetRefused(due, now, len(due) < limit)
 	for _, runID := range due {
 		if free == 0 {
 			break
@@ -149,21 +147,23 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 	return free == 0 || len(due) == limit
 }
 
-// forgetRefused drops from refused every run that has been absent from short
-// Due batches, and not in flight, for longer than a Session TTL as of now. A
-// batch returned short of its limit lists every run due that no live Session
+// forgetRefused clears the absence of every refused run that due lists and,
+// when short is set, drops from refused every run that has been absent from
+// short Due batches, and not in flight, for longer than a Session TTL as of now.
+// A batch returned short of its limit lists every run due that no live Session
 // holds, so a run it omits is either held by another Session or no longer due
 // — stopped or finished by another Runner, or by stopUnresumable — and no worker
-// of this Serve will resume it again to clear its entry. Forgetting at the first
+// of this Serve will resume it again to clear its entry. A full batch is cut at
+// its limit, so its omission proves nothing: it neither starts the absence nor
+// ends it, and only a run it lists is cleared. Forgetting at the first
 // omission would report a refused run again whenever another worker holds it
 // for a moment; waiting out the TTL tells a hold from a run that has left Due,
 // because a worker that refuses a run holds its Session far shorter than a TTL.
 // Without forgetting, refused keeps a run that left Due for as long as Serve
-// runs, and each one widens the limit asked of Due. A listed run has its absence
-// cleared, and a run in flight keeps its entry: its worker is the one that
-// clears or sets it. A forgotten run that becomes due and is refused again is
-// reported again.
-func (s *scheduler) forgetRefused(due []string, now time.Time) {
+// runs, and each one widens the limit asked of Due. A run in flight keeps its
+// entry: its worker is the one that clears or sets it. A forgotten run that
+// becomes due and is refused again is reported again.
+func (s *scheduler) forgetRefused(due []string, now time.Time, short bool) {
 	listed := make(map[string]bool, len(due))
 	for _, runID := range due {
 		listed[runID] = true
@@ -174,7 +174,7 @@ func (s *scheduler) forgetRefused(due []string, now time.Time) {
 		switch {
 		case listed[runID]:
 			s.refused[runID] = time.Time{}
-		case s.inFlight[runID]:
+		case !short || s.inFlight[runID]:
 		case missingSince.IsZero():
 			s.refused[runID] = now
 		case now.Sub(missingSince) > s.runner.engine.sessionTTL:

@@ -985,6 +985,93 @@ func TestARefusedRunHeldAwhileElsewhereIsReportedOnceAndOneAbsentLongerThanTheTT
 	})
 }
 
+// fullDueStore is a Store whose Due, while full is set, lists runID as many
+// times as the limit asks for: a batch cut at its limit.
+type fullDueStore struct {
+	Store
+	runID string
+	full  atomic.Bool
+	polls atomic.Int64
+}
+
+func (s *fullDueStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	defer s.polls.Add(1)
+	if s.full.Load() {
+		due := make([]string, limit)
+		for i := range due {
+			due[i] = s.runID
+		}
+		return due, nil
+	}
+	return s.Store.Due(ctx, now, limit)
+}
+
+// A full Due batch lists the refused run for longer than a Session TTL, so a
+// short batch that omits it afterwards starts its absence afresh rather than
+// finding it already past the TTL.
+func TestARefusedRunListedByFullBatchesRestartsItsAbsence(t *testing.T) {
+	counting := &countingStore{Store: NewMemoryStore()}
+	limited := &limitStore{Store: counting}
+	store := &fullDueStore{Store: limited}
+	submitter := newStoreRunner(t, store, standardHandlers(&recorder{}))
+	runID, err := submitter.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	store.runID = runID
+
+	var reports atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	delete(handlers, "component.mail.send@1")
+	clock := &manualClock{}
+	timed, offset := advancing(clock)
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock(timed), WithErrorHook(func(string, error) { reports.Add(1) }))
+	serve(t, runner)
+	eventually(t, "the run refused", func() bool {
+		if reports.Load() >= 1 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+
+	poll := func() {
+		t.Helper()
+		before := store.polls.Load()
+		clock.fire(t)
+		eventually(t, "a poll", func() bool { return store.polls.Load() > before })
+	}
+	var session Session
+	eventually(t, "the run's Session free", func() bool {
+		var err error
+		session, err = limited.StartSession(context.Background(), runID, time.Hour)
+		return err == nil
+	})
+	poll()
+	store.full.Store(true)
+	offset.Add(int64(testTTL + time.Second))
+	poll()
+	poll()
+	store.full.Store(false)
+	poll()
+	poll()
+	if got := limited.last(); got != DefaultMaxConcurrentRuns+1 {
+		t.Fatalf("Due limit after a short batch omitted the run = %d, want %d: the refusal was forgotten", got, DefaultMaxConcurrentRuns+1)
+	}
+	_ = session.Close(context.Background())
+	start := counting.sessions.Load()
+	eventually(t, "the run retried", func() bool {
+		if counting.sessions.Load() >= start+2 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	if got := reports.Load(); got != 1 {
+		t.Fatalf("refusals reported by the Runner = %d, want 1", got)
+	}
+}
+
 // staleDueStore is a Store whose Due lists the runs due as it was built,
 // whatever their Schedule is now: the answer a Runner that called Due before
 // another Runner stopped those runs still holds.
