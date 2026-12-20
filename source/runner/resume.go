@@ -215,8 +215,9 @@ var errRunStopped = errors.New("runner: run has stopped")
 // Schedules Store.Due lists. Without that, a worker holding a stale Due result
 // walks a failed or parked run, since such a run's Run State is unfinished.
 //
-// running, when set, is called with the run's persister once the run is
-// committed running, while the Session is held and before any Step runs.
+// running, when set, is called while the Session is held: with the run's
+// persister once the run is committed running, before any Step runs, or with
+// nil once stopUnresumable has committed a refused run failed.
 func (e *engine) resume(ctx context.Context, runID string, due bool, running func(*persister)) (Result, error) {
 	if runID == "" {
 		return Result{}, ErrNoRunID
@@ -249,7 +250,7 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 			closeSession(ctx, session, e.sessionTTL)
 		}
 	}()
-	state, def, handlers, err := e.resumable(ctx, session, runID, due)
+	state, def, handlers, err := e.resumable(ctx, session, runID, due, running)
 	if err != nil {
 		return Result{}, err
 	}
@@ -300,14 +301,18 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 //
 // The refusal comes back wrapped in a *stoppedRefusal when the Commit
 // succeeded, so a caller can tell a run it stopped, which no later poll lists,
-// from one that stays due.
-func (e *engine) stopUnresumable(ctx context.Context, session Session, state RunState, refusal error) error {
+// from one that stays due. running, when set, is called with nil once the
+// Commit succeeded, while session is still held.
+func (e *engine) stopUnresumable(ctx context.Context, session Session, state RunState, refusal error, running func(*persister)) error {
 	commitCtx, cancel := detached(ctx, e.sessionTTL)
 	defer cancel()
 	expected := state.Version
 	state.Version++
 	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil); err != nil {
 		return errors.Join(refusal, fmt.Errorf("runner: resume run %q: stop schedule: %w", state.RunID, err))
+	}
+	if running != nil {
+		running(nil)
 	}
 	return &stoppedRefusal{err: refusal}
 }
@@ -324,8 +329,8 @@ func (s *stoppedRefusal) Unwrap() error { return s.err }
 // check looked up for the definition. A refusal no worker can get past stops
 // the run's schedule through stopUnresumable before it is returned. When due
 // is set, a run whose Schedule is neither queued nor running is refused with
-// errRunStopped.
-func (e *engine) resumable(ctx context.Context, session Session, runID string, due bool) (RunState, hatua.Definition, map[string]Handler, error) {
+// errRunStopped. running is handed to stopUnresumable.
+func (e *engine) resumable(ctx context.Context, session Session, runID string, due bool, running func(*persister)) (RunState, hatua.Definition, map[string]Handler, error) {
 	state, schedule, err := session.Load(ctx)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
@@ -345,7 +350,7 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 		// loads depends on the worker's SDK, so no state comes back for it and
 		// the run is left to a worker that can open it.
 		if state.Definition == "" {
-			return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
+			return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 		}
 		return RunState{}, hatua.Definition{}, nil, err
 	}
@@ -353,14 +358,14 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)
 	}
 	if err := validLoops(def, runID, state.Loops); err != nil {
-		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
+		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
 	handlers, err := e.check(def)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, err
 	}
 	if err := rederivable(def, runID, state); err != nil {
-		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
+		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
 	return state, def, handlers, nil
 }

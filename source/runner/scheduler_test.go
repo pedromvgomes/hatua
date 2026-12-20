@@ -405,3 +405,128 @@ func TestARunPanickingBeforeItsRunningCommitDoesNotHoldTheOnlySlot(t *testing.T)
 	}
 	eventually(t, "the panic reported", func() bool { return reports.Load() == 1 })
 }
+
+// hookedStore is a Store whose Sessions call afterCommit once a Commit the
+// Store accepted returns, and afterClose once Close returns, when either is set.
+type hookedStore struct {
+	Store
+	afterCommit func(state RunState, change Change)
+	afterClose  func(runID string)
+}
+
+func (s *hookedStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &hookedSession{Session: session, store: s, runID: runID}, nil
+}
+
+type hookedSession struct {
+	Session
+	store *hookedStore
+	runID string
+}
+
+func (s *hookedSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	if err := s.Session.Commit(ctx, expected, state, change, entries); err != nil {
+		return err
+	}
+	if s.store.afterCommit != nil {
+		s.store.afterCommit(state, change)
+	}
+	return nil
+}
+
+func (s *hookedSession) Close(ctx context.Context) error {
+	err := s.Session.Close(ctx)
+	if s.store.afterClose != nil {
+		s.store.afterClose(s.runID)
+	}
+	return err
+}
+
+// queueEmptyRun commits a queued Run State holding no definition for runID.
+func queueEmptyRun(t *testing.T, store Store, runID string) {
+	t.Helper()
+	ctx := context.Background()
+	session, err := store.StartSession(ctx, runID, testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	state := RunState{RunID: runID, Trigger: "start"}
+	if err := session.Commit(ctx, NoRunStateVersion, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if err := session.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+// A run the Host forgets and submits again under the same id, once a worker has
+// stopped it as unresumable and released its Session but before the worker
+// keeps the refusal, has the replacement's Result: the refusal belongs to the
+// run that was forgotten.
+func TestAReplacementSubmittedAsAStoppedRunsSessionClosesDoesNotAwaitTheRefusal(t *testing.T) {
+	inner := NewMemoryStore()
+	queueEmptyRun(t, inner, "empty")
+	store := &hookedStore{Store: inner}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithPollInterval(10*time.Millisecond))
+	// stopped is set by the Commit that stops the empty run, and taken by the
+	// Close of its Session that follows, so the replacement's own Sessions pass.
+	var stopped atomic.Bool
+	replaced := make(chan error, 1)
+	store.afterCommit = func(state RunState, change Change) {
+		if state.RunID == "empty" && change.Schedule == ScheduleFailed {
+			stopped.Store(true)
+		}
+	}
+	store.afterClose = func(runID string) {
+		if runID != "empty" || !stopped.Swap(false) {
+			return
+		}
+		if err := inner.Forget("empty"); err != nil {
+			replaced <- err
+			return
+		}
+		_, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("empty"))
+		replaced <- err
+	}
+	serve(t, runner)
+
+	result := awaitRun(t, "empty", runner)
+	if err := <-replaced; err != nil {
+		t.Fatalf("replacement: %v", err)
+	}
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %q, %v; want the replacement's success", result.Status, result.Err)
+	}
+}
+
+// A run stopped as unresumable while Serve shuts down keeps its failed Result:
+// the stop is committed whatever Serve's context, so an Await on a live context
+// returns it.
+func TestAStoppedRefusalCommittedAsServeShutsDownIsAwaited(t *testing.T) {
+	inner := NewMemoryStore()
+	queueEmptyRun(t, inner, "empty")
+	store := &hookedStore{Store: inner}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock((&manualClock{}).clock()))
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	store.afterCommit = func(state RunState, change Change) {
+		if state.RunID == "empty" && change.Schedule == ScheduleFailed {
+			cancel()
+		}
+	}
+	served := make(chan error, 1)
+	go func() { served <- runner.Serve(ctx) }()
+	if err := <-served; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Serve = %v, want context.Canceled", err)
+	}
+
+	result := awaitRun(t, "empty", runner)
+	var invalid *InvalidRunStateError
+	if result.Status != StatusFailed || !errors.As(result.Err, &invalid) {
+		t.Fatalf("result = %q, %v; want failed with an *InvalidRunStateError", result.Status, result.Err)
+	}
+}

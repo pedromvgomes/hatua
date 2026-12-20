@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -211,5 +212,74 @@ func TestSubmitWhoseCommitFailsReturnsTheGeneratedIDAndARetryReturnsTheRun(t *te
 	due, err := inner.Due(ctx, time.Now(), 10)
 	if err != nil || len(due) != 1 || due[0] != runID {
 		t.Fatalf("Due = %v, %v; want the one run", due, err)
+	}
+}
+
+// A Submit that reuses the id of a run this Runner kept a Result for, whose Run
+// State was then removed, drops that Result before its creating Commit: when
+// the Commit lands and reports an error, and the retry finds the new run
+// stored, Await still waits for the new run rather than returning the earlier
+// one's Result.
+func TestARetriedSubmitOfAReusedIDAwaitsTheNewRunWhenItsCommitLandedAndFailed(t *testing.T) {
+	inner := NewMemoryStore()
+	runner := newStoreRunner(t, &storingFailureStore{Store: inner}, standardHandlers(&recorder{}))
+	runner.retain("order-7", runner.begin("order-7"), Result{Status: StatusFailed, Err: errors.New("the earlier run")})
+	if err := inner.Forget("order-7"); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	ctx := context.Background()
+
+	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("order-7")); !errors.Is(err, errStoreBackend) {
+		t.Fatalf("Submit = %v, want the store's error", err)
+	}
+	if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("order-7")); err != nil || id != "order-7" {
+		t.Fatalf("retried Submit = %q, %v; want order-7 and no error", id, err)
+	}
+	awaitsNothing(t, runner, "order-7")
+}
+
+// A Submit that waits on a Submit of the same id whose create panics is told the
+// Submit is contended, not that the run was queued: nothing was stored for it
+// to Await.
+func TestASubmitWaitingOnOneThatPanicsIsContended(t *testing.T) {
+	var armed atomic.Bool
+	entered, release := make(chan struct{}), make(chan struct{})
+	clock := func() time.Time {
+		if armed.Swap(false) {
+			close(entered)
+			<-release
+			panic("clock failed")
+		}
+		return time.Now()
+	}
+	runner := newStoreRunner(t, NewMemoryStore(), standardHandlers(&recorder{}), WithClock(clock))
+	ctx := context.Background()
+	armed.Store(true)
+
+	recovered := make(chan any, 1)
+	go func() {
+		defer func() { recovered <- recover() }()
+		_, _ = runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("order-7"))
+	}()
+	<-entered
+
+	type outcome struct {
+		id  string
+		err error
+	}
+	waited := make(chan outcome, 1)
+	go func() {
+		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("order-7"))
+		waited <- outcome{id, err}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if p := <-recovered; p == nil {
+		t.Fatal("the first Submit returned instead of panicking")
+	}
+	got := <-waited
+	if !errors.Is(got.err, ErrSubmitContended) || got.id != "order-7" {
+		t.Fatalf("waiting Submit = %q, %v; want ErrSubmitContended and the run id", got.id, got.err)
 	}
 }

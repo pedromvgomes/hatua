@@ -309,13 +309,23 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 	mine := &submission{done: make(chan struct{})}
 	r.submitting[runID] = mine
 	r.mu.Unlock()
+	returned := false
 	defer func() {
+		// A create that panics assigns no outcome, and a waiter reading a nil err
+		// would acknowledge a run nothing stored; it is told the Submit is
+		// contended instead, so it retries. The panic carries on past this.
+		if !returned {
+			mine.unknown = true
+			mine.err = fmt.Errorf("%w: run %q", ErrSubmitContended, runID)
+		}
 		r.mu.Lock()
 		delete(r.submitting, runID)
 		r.mu.Unlock()
 		close(mine.done)
 	}()
-	if mine.unknown, mine.err = r.create(ctx, def, in); mine.err != nil {
+	mine.unknown, mine.err = r.create(ctx, def, in)
+	returned = true
+	if mine.err != nil {
 		if mine.unknown {
 			return runID, mine.err
 		}
@@ -373,6 +383,12 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 	}
 	persist.session = session
 	persist.schedule = ScheduleQueued
+	// No Run State is stored and the Session is held, so whatever this Runner
+	// keeps for the id is an earlier run's. It is dropped before the Commit: a
+	// Commit that lands and reports an error, and a retry that then finds the
+	// run stored, both return without reaching a later forget, and Await would
+	// return the earlier run's Result for this one.
+	r.forget(runID)
 	if err := persist.write(ctx); err != nil {
 		// A conflict means a Run State was committed meanwhile, which the run is
 		// only if a Load finds it.
@@ -383,7 +399,6 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		}
 		return true, fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
-	r.forget(runID)
 	return false, nil
 }
 
@@ -477,8 +492,9 @@ func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 
 // forget drops the Result kept for the run runID and the mark of any walk of it
 // this Runner began, so Await waits for the run's next attempt and a walk begun
-// before discards its Result. queue and create call it once their Commit puts a
-// new attempt of the run on the queue: without it, Await returns the earlier
+// before discards its Result. queue calls it once its Commit puts a new attempt
+// of the run on the queue, and create once its Session finds no Run State,
+// before the Commit that creates one: without it, Await returns the earlier
 // attempt's Result at once — an earlier run's, when a forgotten id is reused —
 // and a walk that ends after the Commit puts its Result back.
 func (r *Runner) forget(runID string) {

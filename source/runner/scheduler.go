@@ -307,9 +307,10 @@ func (s *scheduler) wasRefused(runID string) bool {
 // its value, whose text can carry the data the run withholds.
 //
 // The walk takes a mark from the Runner, and hands over its persister, as it
-// commits the run running, holding its Session so no Resume or Submit of the
-// run interleaves, and its Result is kept only while that mark is the run's
-// latest.
+// commits the run running, and a refusal that stopped the run takes one as it
+// commits the run failed, each holding the run's Session so no Resume or
+// Submit of the run interleaves; a Result is kept only while that mark is the
+// run's latest.
 func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 	r := s.runner
 	var mark uint64
@@ -369,19 +370,21 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 		}
 		return
 	}
-	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSessionHeld) || errors.Is(err, ErrRunFinished) || errors.Is(err, errRunStopped) {
-		return
-	}
 	var stopped *stoppedRefusal
 	if errors.As(err, &stopped) {
 		// The refusal stopped the run, so no later poll lists it and no worker
-		// clears its entry; Await returns the refusal as the run's failure.
+		// clears its entry; Await returns the refusal as the run's failure. It is
+		// handled ahead of Serve's shutdown: the stop is committed on a detached
+		// context, so a cancelled Serve has still ended the run, and this is its
+		// only Result.
 		s.mu.Lock()
 		delete(s.refused, runID)
 		s.mu.Unlock()
-		mark = r.begin(runID)
 		r.retain(runID, mark, Result{Status: StatusFailed, Err: stopped.err})
 		report = err
+		return
+	}
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSessionHeld) || errors.Is(err, ErrRunFinished) || errors.Is(err, errRunStopped) {
 		return
 	}
 	s.mu.Lock()
