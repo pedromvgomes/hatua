@@ -14,12 +14,13 @@ import (
 var secretEncoding = base64.RawURLEncoding
 
 // sealSecrets is a copy of def with the value of every `kind: secret` field
-// sealed for the run runID through sealer and written as secretEncoding text.
-// The fields are found through manifests, keyed by `use`, in the `with:` of
-// every Trigger and every Step: at the root, in each Block, and inside every
-// fork branch, loop or try body and try handler at any depth. A Step or
-// Trigger whose `use` has no manifest declares no secret field and is copied
-// as it is.
+// sealed through sealer and written as secretEncoding text, each for its own
+// SecretScope: the run runID, the position of its Step or Trigger, the field's
+// key and the `use` declaring it. The fields are found through manifests,
+// keyed by `use`, in the `with:` of every Trigger and every Step: at the root,
+// in each Block, and inside every fork branch, loop or try body and try
+// handler at any depth. A Step or Trigger whose `use` has no manifest declares
+// no secret field and is copied as it is.
 //
 // An absent, null or blank value holds no secret and is left as it is. Any
 // other value that is not a string fails with a *SecretFieldError matching
@@ -28,8 +29,8 @@ var secretEncoding = base64.RawURLEncoding
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, false, func(value string) (string, error) {
-		sealed, err := sealer.Seal(ctx, runID, []byte(value))
+	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value string) (string, error) {
+		sealed, err := sealer.Seal(ctx, scope, []byte(value))
 		if err != nil {
 			return "", err
 		}
@@ -39,22 +40,22 @@ func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 
 // openSecrets is a copy of def with the value of every `kind: secret` field
 // sealSecrets sealed for the run runID put back as its plaintext, found as
-// sealSecrets finds them.
+// sealSecrets finds them and opened for the same SecretScope.
 //
 // An absent, null or blank value is left as it is. A value that is not a
 // string, is not secretEncoding text, or sealer cannot open — one sealed for
-// another run, tampered with, or never sealed at all — fails with a
-// *SecretFieldError matching ErrSecretUnopenable, so a value that was never
-// sealed never reaches a Handler as though it had been.
+// another run or another field, tampered with, or never sealed at all — fails
+// with a *SecretFieldError matching ErrSecretUnopenable, so a value that was
+// never sealed for that field never reaches its Handler as though it had been.
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, true, func(value string) (string, error) {
+	return turnSecrets(def, manifests, runID, true, func(scope SecretScope, value string) (string, error) {
 		sealed, err := secretEncoding.DecodeString(value)
 		if err != nil {
 			return "", err
 		}
-		plaintext, err := sealer.Open(ctx, runID, sealed)
+		plaintext, err := sealer.Open(ctx, scope, sealed)
 		if err != nil {
 			return "", err
 		}
@@ -63,9 +64,11 @@ func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 }
 
 // turnSecrets is a deep copy of def with turn applied to the value of every
-// non-blank string `kind: secret` field, stopping at the first failure.
-// opening says which way the values are turned, for the error.
-func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, opening bool, turn func(string) (string, error)) (hatua.Definition, error) {
+// non-blank string `kind: secret` field, with the field's SecretScope in the
+// run runID, stopping at the first failure. The scope's Position is the one a
+// *SecretFieldError names, so sealing and opening build the same scope for the
+// same field. opening says which way the values are turned, for the error.
+func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runID string, opening bool, turn func(SecretScope, string) (string, error)) (hatua.Definition, error) {
 	out := cloneDefinition(def)
 	turnWith := func(position, use string, with map[string]any) error {
 		for _, field := range manifests[use].Fields {
@@ -83,7 +86,7 @@ func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, open
 			if hatua.Blank(text) {
 				continue
 			}
-			turned, err := turn(text)
+			turned, err := turn(SecretScope{RunID: runID, Position: position, Field: field.K, Use: use}, text)
 			if err != nil {
 				return &SecretFieldError{Position: position, Field: field.K, Opening: opening, Err: err}
 			}

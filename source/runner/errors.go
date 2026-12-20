@@ -209,8 +209,9 @@ var (
 	// be sealed, so the definition holding it cannot be persisted.
 	ErrSecretUnsealable = errors.New("runner: secret field cannot be sealed")
 	// ErrSecretUnopenable reports a `kind: secret` field whose value could not
-	// be opened: it was sealed for another run or under a key the Sealer does
-	// not hold, was tampered with, or was never sealed at all.
+	// be opened: it was sealed for another run or another field, or under a
+	// key the Sealer does not hold, was tampered with, or was never sealed at
+	// all.
 	ErrSecretUnopenable = errors.New("runner: secret field cannot be opened")
 )
 

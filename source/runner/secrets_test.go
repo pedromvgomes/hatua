@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
@@ -340,42 +341,80 @@ func TestSealSecretsReportsWhereTheSealerFailed(t *testing.T) {
 	}
 }
 
-func TestSealSecretsHandsTheSealerTheRunIDAndTheValuesBytes(t *testing.T) {
+func TestSealSecretsHandsTheSealerEachFieldsScopeAndTheValuesBytes(t *testing.T) {
 	sealer := &fakeSealer{}
 	sealed := mustSeal(t, secretsDefinition(), sealer)
 	if sealer.calls != len(secretsSites) {
 		t.Errorf("the sealer was called %d times, want %d", sealer.calls, len(secretsSites))
 	}
-	want := secretEncoding.EncodeToString([]byte(secretsRunID + ":" + sealerPlaintext))
-	if got := sealed.Steps[0].With["token"]; got != want {
-		t.Errorf("sealed token = %v, want %s", got, want)
+	for _, c := range []struct {
+		site secretsSite
+		use  string
+	}{
+		{secretsSites[0], secretsTrUse},
+		{secretsSites[1], secretsUse},
+		{secretsSites[7], secretsUse},
+		{secretsSites[9], secretsUse},
+	} {
+		scope := SecretScope{RunID: secretsRunID, Position: c.site.position, Field: c.site.field, Use: c.use}
+		want := secretEncoding.EncodeToString([]byte(fakeScope(scope) + sealerPlaintext))
+		if got := c.site.with(sealed)[c.site.field]; got != want {
+			t.Errorf("%s: sealed %s = %v, want %s", c.site.position, c.site.field, got, want)
+		}
 	}
 }
 
-// fakeSealer seals a value as `runID:plaintext`, opens only a value of that
-// shape for the same run, and counts its calls. A non-nil err fails every
-// call.
+// fakeSealer seals a value as fakeScope(scope) followed by the plaintext,
+// opens only a value of that shape for the same scope, and counts its calls.
+// A non-nil err fails every call.
 type fakeSealer struct {
 	calls int
 	err   error
 }
 
-func (s *fakeSealer) Seal(_ context.Context, runID string, plaintext []byte) ([]byte, error) {
-	s.calls++
-	if s.err != nil {
-		return nil, s.err
-	}
-	return []byte(runID + ":" + string(plaintext)), nil
+// fakeScope is the prefix a fakeSealer seals a value for scope under.
+func fakeScope(scope SecretScope) string {
+	return fmt.Sprintf("%q:", []string{scope.RunID, scope.Position, scope.Field, scope.Use})
 }
 
-func (s *fakeSealer) Open(_ context.Context, runID string, sealed []byte) ([]byte, error) {
+func (s *fakeSealer) Seal(_ context.Context, scope SecretScope, plaintext []byte) ([]byte, error) {
 	s.calls++
 	if s.err != nil {
 		return nil, s.err
 	}
-	plaintext, ok := strings.CutPrefix(string(sealed), runID+":")
+	return []byte(fakeScope(scope) + string(plaintext)), nil
+}
+
+func (s *fakeSealer) Open(_ context.Context, scope SecretScope, sealed []byte) ([]byte, error) {
+	s.calls++
+	if s.err != nil {
+		return nil, s.err
+	}
+	plaintext, ok := strings.CutPrefix(string(sealed), fakeScope(scope))
 	if !ok {
-		return nil, errors.New("not sealed for this run")
+		return nil, errors.New("not sealed for this scope")
 	}
 	return []byte(plaintext), nil
+}
+
+func TestOpenSecretsRefusesAValueMovedToAnotherSecretField(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	for _, c := range []struct {
+		name     string
+		from, to secretsSite
+	}{
+		{"between steps of one use", secretsSites[1], secretsSites[2]},
+		{"from a trigger to a step", secretsSites[0], secretsSites[1]},
+		{"from a step to a trigger", secretsSites[1], secretsSites[0]},
+	} {
+		sealed := mustSeal(t, secretsDefinition(), sealer)
+		moved := c.from.with(sealed)[c.from.field].(string)
+		c.to.with(sealed)[c.to.field] = moved
+		opened, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+		if err == nil {
+			t.Errorf("%s: opened, and %s %q = %v", c.name, c.to.position, c.to.field, c.to.with(opened)[c.to.field])
+			continue
+		}
+		assertSecretFieldError(t, err, ErrSecretUnopenable, c.to.position, c.to.field, moved, sealerPlaintext)
+	}
 }

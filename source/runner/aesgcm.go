@@ -5,6 +5,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"encoding/binary"
 	"errors"
 	"fmt"
 )
@@ -13,8 +14,9 @@ import (
 //
 //	version (1 byte) | key id length (1 byte) | key id | nonce (12 bytes) | ciphertext and tag
 //
-// The run id is the GCM associated data, so it is bound to the value without
-// being stored in it.
+// The GCM associated data is the header — version, key id length and key id —
+// followed by the SecretScope (see aesgcmAAD), so the whole value is
+// authenticated and its scope is bound to it without being stored in it.
 const (
 	// aesgcmVersion is the version byte of every value an AESGCMSealer seals.
 	aesgcmVersion = 1
@@ -33,14 +35,14 @@ var (
 	// wrapping it says why and never carries a key.
 	ErrInvalidKeyring = errors.New("runner: invalid sealer keyring")
 	// ErrUnsealable reports a value AESGCMSealer.Open cannot open: one it
-	// never sealed, sealed for another run, under a key its keyring does not
+	// never sealed, sealed for another scope, under a key its keyring does not
 	// hold, truncated or tampered with. The error wrapping it says which
 	// check failed and never carries the value, its plaintext or a key.
 	ErrUnsealable = errors.New("runner: sealed value cannot be opened")
 )
 
 // AESGCMSealer is the default Sealer: AES-256-GCM with a random 96-bit nonce
-// per value and the run id as associated data, using the standard library
+// per value and its SecretScope as associated data, using the standard library
 // only. It holds a keyring of 32-byte keys under ids and seals under the
 // active one; each value names the key it was sealed under, so a value sealed
 // before the active key changes still opens while the keyring holds its key.
@@ -82,9 +84,9 @@ func NewAESGCMSealer(keyring map[string][]byte, active string) (*AESGCMSealer, e
 	return &AESGCMSealer{keys: keys, active: active}, nil
 }
 
-// Seal encrypts plaintext under the active key for runID, with a fresh random
+// Seal encrypts plaintext under the active key for scope, with a fresh random
 // nonce, so two seals of one value differ.
-func (s *AESGCMSealer) Seal(_ context.Context, runID string, plaintext []byte) ([]byte, error) {
+func (s *AESGCMSealer) Seal(_ context.Context, scope SecretScope, plaintext []byte) ([]byte, error) {
 	aead, err := newGCM(s.keys[s.active])
 	if err != nil {
 		return nil, err
@@ -98,12 +100,12 @@ func (s *AESGCMSealer) Seal(_ context.Context, runID string, plaintext []byte) (
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("runner: seal: read a nonce: %w", err)
 	}
-	return aead.Seal(out, nonce, plaintext, []byte(runID)), nil
+	return aead.Seal(out, nonce, plaintext, aesgcmAAD(out[:header], scope)), nil
 }
 
-// Open decrypts a value Seal sealed for runID, under the key the value names.
+// Open decrypts a value Seal sealed for scope, under the key the value names.
 // It fails with an error wrapping ErrUnsealable for anything else.
-func (s *AESGCMSealer) Open(_ context.Context, runID string, sealed []byte) ([]byte, error) {
+func (s *AESGCMSealer) Open(_ context.Context, scope SecretScope, sealed []byte) ([]byte, error) {
 	if len(sealed) == 0 {
 		return nil, fmt.Errorf("%w: it is truncated", ErrUnsealable)
 	}
@@ -128,11 +130,30 @@ func (s *AESGCMSealer) Open(_ context.Context, runID string, sealed []byte) ([]b
 		return nil, err
 	}
 	nonce := sealed[header : header+aesgcmNonceSize]
-	plaintext, err := aead.Open(nil, nonce, sealed[header+aesgcmNonceSize:], []byte(runID))
+	plaintext, err := aead.Open(nil, nonce, sealed[header+aesgcmNonceSize:], aesgcmAAD(sealed[:header], scope))
 	if err != nil {
-		return nil, fmt.Errorf("%w: it was sealed for another run or altered", ErrUnsealable)
+		return nil, fmt.Errorf("%w: it was sealed for another scope or altered", ErrUnsealable)
 	}
 	return plaintext, nil
+}
+
+// aesgcmAAD is the associated data of a value whose header is header, sealed
+// for scope: header, then the scope's run id, position, field and use, each
+// after its length as a uvarint. The length prefixes make the encoding
+// injective, so two scopes that differ only in where one component ends and
+// the next begins — {"a", "bc"} and {"ab", "c"} — never share associated data.
+func aesgcmAAD(header []byte, scope SecretScope) []byte {
+	parts := [...]string{scope.RunID, scope.Position, scope.Field, scope.Use}
+	size := len(header)
+	for _, part := range parts {
+		size += binary.MaxVarintLen64 + len(part)
+	}
+	aad := append(make([]byte, 0, size), header...)
+	for _, part := range parts {
+		aad = binary.AppendUvarint(aad, uint64(len(part)))
+		aad = append(aad, part...)
+	}
+	return aad
 }
 
 // newGCM is the AES-256-GCM AEAD of key, a key NewAESGCMSealer checked. A

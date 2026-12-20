@@ -25,9 +25,12 @@ func newTestSealer(t *testing.T, keyring map[string][]byte, active string) *AESG
 	return s
 }
 
-func seal(t *testing.T, s Sealer, runID, plaintext string) []byte {
+// testScope is the scope the sealer tests seal for unless they say otherwise.
+var testScope = SecretScope{RunID: "run_1", Position: "steps[0]", Field: "token", Use: "component.vault.call@1"}
+
+func seal(t *testing.T, s Sealer, scope SecretScope, plaintext string) []byte {
 	t.Helper()
-	sealed, err := s.Seal(context.Background(), runID, []byte(plaintext))
+	sealed, err := s.Seal(context.Background(), scope, []byte(plaintext))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +66,7 @@ func assertLeaksNothing(t *testing.T, name, text string, sealed []byte, keys ...
 func TestAESGCMSealerOpensWhatItSealed(t *testing.T) {
 	s := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
 	for _, plaintext := range []string{sealerPlaintext, ""} {
-		got, err := s.Open(context.Background(), "run_1", seal(t, s, "run_1", plaintext))
+		got, err := s.Open(context.Background(), testScope, seal(t, s, testScope, plaintext))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -75,7 +78,7 @@ func TestAESGCMSealerOpensWhatItSealed(t *testing.T) {
 
 func TestAESGCMSealerSealsOneValueDifferentlyEachTime(t *testing.T) {
 	s := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
-	a, b := seal(t, s, "run_1", sealerPlaintext), seal(t, s, "run_1", sealerPlaintext)
+	a, b := seal(t, s, testScope, sealerPlaintext), seal(t, s, testScope, sealerPlaintext)
 	if bytes.Equal(a, b) {
 		t.Fatal("two seals of one value are equal")
 	}
@@ -86,7 +89,7 @@ func TestAESGCMSealerSealsOneValueDifferentlyEachTime(t *testing.T) {
 
 func TestAESGCMSealerLaysOutVersionKeyIDAndNonce(t *testing.T) {
 	s := newTestSealer(t, map[string][]byte{"key-2026": testKey(1)}, "key-2026")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
+	sealed := seal(t, s, testScope, sealerPlaintext)
 	if sealed[0] != aesgcmVersion {
 		t.Errorf("version byte = %d, want %d", sealed[0], aesgcmVersion)
 	}
@@ -98,28 +101,59 @@ func TestAESGCMSealerLaysOutVersionKeyIDAndNonce(t *testing.T) {
 	}
 }
 
-func TestAESGCMSealerRefusesAValueSealedForAnotherRun(t *testing.T) {
+func TestAESGCMSealerRefusesAValueSealedForAnotherScope(t *testing.T) {
 	key := testKey(1)
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
-	_, err := s.Open(context.Background(), "run_2", sealed)
-	assertUnsealable(t, "another run", err, sealed, key)
+	sealed := seal(t, s, testScope, sealerPlaintext)
+	for name, scope := range map[string]SecretScope{
+		"another run":      {RunID: "run_2", Position: testScope.Position, Field: testScope.Field, Use: testScope.Use},
+		"another position": {RunID: testScope.RunID, Position: "steps[1]", Field: testScope.Field, Use: testScope.Use},
+		"another field":    {RunID: testScope.RunID, Position: testScope.Position, Field: "api_key", Use: testScope.Use},
+		"another use":      {RunID: testScope.RunID, Position: testScope.Position, Field: testScope.Field, Use: "component.vault.call@2"},
+		"no scope":         {},
+	} {
+		_, err := s.Open(context.Background(), scope, sealed)
+		assertUnsealable(t, name, err, sealed, key)
+	}
+	got, err := s.Open(context.Background(), testScope, sealed)
+	if err != nil || string(got) != sealerPlaintext {
+		t.Errorf("Open under its own scope = %q, %v, want %q", got, err, sealerPlaintext)
+	}
+}
+
+func TestAESGCMSealerAssociatedDataTellsScopesApartWhereverTheirBytesSplit(t *testing.T) {
+	header := []byte{aesgcmVersion, 2, 'k', '1'}
+	for name, pair := range map[string][2]SecretScope{
+		"run id and position": {{RunID: "a", Position: "bc"}, {RunID: "ab", Position: "c"}},
+		"position and field":  {{Position: "steps[1]", Field: "0"}, {Position: "steps[10]"}},
+		"field and use":       {{Field: "to", Use: "ken"}, {Field: "token"}},
+		"empty and missing":   {{RunID: "", Position: "x"}, {RunID: "x"}},
+	} {
+		if bytes.Equal(aesgcmAAD(header, pair[0]), aesgcmAAD(header, pair[1])) {
+			t.Errorf("%s: %+v and %+v share associated data", name, pair[0], pair[1])
+		}
+	}
+	if !bytes.HasPrefix(aesgcmAAD(header, testScope), header) {
+		t.Errorf("the associated data does not carry the header")
+	}
 }
 
 func TestAESGCMSealerRefusesATamperedValue(t *testing.T) {
 	key := testKey(1)
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
+	sealed := seal(t, s, testScope, sealerPlaintext)
 	header := 2 + len("k1")
 	for name, i := range map[string]int{
-		"version":    0,
-		"nonce":      header,
-		"ciphertext": header + aesgcmNonceSize,
-		"tag":        len(sealed) - 1,
+		"version":       0,
+		"key id length": 1,
+		"key id":        2,
+		"nonce":         header,
+		"ciphertext":    header + aesgcmNonceSize,
+		"tag":           len(sealed) - 1,
 	} {
 		tampered := bytes.Clone(sealed)
 		tampered[i] ^= 0x01
-		_, err := s.Open(context.Background(), "run_1", tampered)
+		_, err := s.Open(context.Background(), testScope, tampered)
 		assertUnsealable(t, name, err, tampered, key)
 	}
 }
@@ -127,31 +161,31 @@ func TestAESGCMSealerRefusesATamperedValue(t *testing.T) {
 func TestAESGCMSealerOpensUnderTheKeyTheValueNames(t *testing.T) {
 	old, current := testKey(1), testKey(2)
 	before := newTestSealer(t, map[string][]byte{"old": old}, "old")
-	sealed := seal(t, before, "run_1", sealerPlaintext)
+	sealed := seal(t, before, testScope, sealerPlaintext)
 
 	after := newTestSealer(t, map[string][]byte{"old": old, "new": current}, "new")
-	got, err := after.Open(context.Background(), "run_1", sealed)
+	got, err := after.Open(context.Background(), testScope, sealed)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if string(got) != sealerPlaintext {
 		t.Errorf("Open = %q, want %q", got, sealerPlaintext)
 	}
-	resealed := seal(t, after, "run_1", sealerPlaintext)
+	resealed := seal(t, after, testScope, sealerPlaintext)
 	if got := string(resealed[2 : 2+int(resealed[1])]); got != "new" {
 		t.Errorf("sealed under %q, want the active key %q", got, "new")
 	}
-	if _, err := before.Open(context.Background(), "run_1", resealed); !errors.Is(err, ErrUnsealable) {
+	if _, err := before.Open(context.Background(), testScope, resealed); !errors.Is(err, ErrUnsealable) {
 		t.Errorf("a keyring without the new key opened its value: err = %v", err)
 	}
 }
 
 func TestAESGCMSealerRefusesAKeyItDoesNotHold(t *testing.T) {
 	other := newTestSealer(t, map[string][]byte{"other": testKey(2)}, "other")
-	sealed := seal(t, other, "run_1", sealerPlaintext)
+	sealed := seal(t, other, testScope, sealerPlaintext)
 	key := testKey(1)
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
-	_, err := s.Open(context.Background(), "run_1", sealed)
+	_, err := s.Open(context.Background(), testScope, sealed)
 	assertUnsealable(t, "unknown key", err, sealed, key, testKey(2))
 	if strings.Contains(err.Error(), "other") {
 		t.Errorf("error %q quotes the key id the value names", err)
@@ -161,23 +195,23 @@ func TestAESGCMSealerRefusesAKeyItDoesNotHold(t *testing.T) {
 func TestAESGCMSealerRefusesEveryTruncation(t *testing.T) {
 	key := testKey(1)
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
+	sealed := seal(t, s, testScope, sealerPlaintext)
 	for n := range len(sealed) {
 		truncated := sealed[:n]
-		_, err := s.Open(context.Background(), "run_1", truncated)
+		_, err := s.Open(context.Background(), testScope, truncated)
 		assertUnsealable(t, fmt.Sprintf("truncated to %d bytes", n), err, truncated, key)
 	}
 	// A length byte claiming more key id than the value holds.
-	_, err := s.Open(context.Background(), "run_1", []byte{aesgcmVersion, 200, 'k'})
+	_, err := s.Open(context.Background(), testScope, []byte{aesgcmVersion, 200, 'k'})
 	assertUnsealable(t, "overlong key id", err, nil, key)
 }
 
 func TestAESGCMSealerRefusesAnUnknownVersion(t *testing.T) {
 	key := testKey(1)
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
+	sealed := seal(t, s, testScope, sealerPlaintext)
 	sealed[0] = aesgcmVersion + 1
-	_, err := s.Open(context.Background(), "run_1", sealed)
+	_, err := s.Open(context.Background(), testScope, sealed)
 	assertUnsealable(t, "version", err, sealed, key)
 }
 
@@ -211,17 +245,17 @@ func TestNewAESGCMSealerValidatesItsKeyring(t *testing.T) {
 func TestNewAESGCMSealerKeepsItsOwnKeyring(t *testing.T) {
 	keyring := map[string][]byte{"k1": testKey(1)}
 	s := newTestSealer(t, keyring, "k1")
-	sealed := seal(t, s, "run_1", sealerPlaintext)
+	sealed := seal(t, s, testScope, sealerPlaintext)
 
 	keyring["k1"][0] ^= 0xff
 	keyring["k2"] = testKey(2)
 	delete(keyring, "k1")
 
-	if _, err := s.Open(context.Background(), "run_1", sealed); err != nil {
+	if _, err := s.Open(context.Background(), testScope, sealed); err != nil {
 		t.Fatalf("Open after the caller changed its keyring: %v", err)
 	}
 	fresh := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
-	if _, err := fresh.Open(context.Background(), "run_1", seal(t, s, "run_1", sealerPlaintext)); err != nil {
+	if _, err := fresh.Open(context.Background(), testScope, seal(t, s, testScope, sealerPlaintext)); err != nil {
 		t.Fatalf("a value sealed after the caller changed its keyring: %v", err)
 	}
 }
