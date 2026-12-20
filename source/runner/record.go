@@ -392,7 +392,9 @@ func (r *record) loopProgress(w *walk, step hatua.Step) []StepRecord {
 // step marked succeeded, and each Step listed flat after it still pending
 // skipped, as finish marks them. finish measures step's success to at too, so
 // the account a resume restores is the one an uninterrupted run's record
-// holds.
+// holds. A loop's passes are kept by index, status, duration and error, without
+// their body's accounts: a completed loop's entry stays in every later commit,
+// so keeping the accounts would grow each commit with the passes run.
 func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at time.Time) []StepRecord {
 	if r == nil {
 		return nil
@@ -414,6 +416,11 @@ func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at t
 	for i := range account[1:] {
 		if child := &account[i+1]; child.Status == hatua.StepPending {
 			child.Status = hatua.StepSkipped
+		}
+	}
+	for i := range account {
+		for j := range account[i].Passes {
+			account[i].Passes[j].Steps = nil
 		}
 	}
 	return account

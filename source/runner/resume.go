@@ -171,8 +171,9 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // emitted before it stopped, and emitted through WithRecorder as it changes:
 // it starts when the run started, and a Step whose success the Run State
 // holds keeps the account it was given as it succeeded — its resolved input,
-// its output, how long it ran, and for a container its children's and its
-// passes' — as does each Step listed flat after it. A container in progress
+// its output, how long it ran, and for a container its children's and, for a
+// loop, its passes' index, status and duration but not their body's accounts —
+// as does each Step listed flat after it. A container in progress
 // is restarted in the record as the walk re-enters it, keeping what it
 // recorded at its last commit point but for a loop's completed passes, which
 // keep only their count. A resumed run's record is the one an uninterrupted

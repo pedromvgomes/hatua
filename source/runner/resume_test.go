@@ -2182,7 +2182,7 @@ func summarisedSteps(t *testing.T, got, want []hatua.StepRun, loops map[Path]Loo
 		if got[i].ID != out[i].ID || len(got[i].Iterations) != len(out[i].Iterations) {
 			continue
 		}
-		path, loop, _ := loopAt(loops, prefix, out[i].ID)
+		path, loop, found := loopAt(loops, prefix, out[i].ID)
 		passes := slices.Clone(out[i].Iterations)
 		for j, pass := range got[i].Iterations {
 			if j < loop.Next {
@@ -2190,6 +2190,11 @@ func summarisedSteps(t *testing.T, got, want []hatua.StepRun, loops map[Path]Loo
 					t.Errorf("pass %d of %s, restored by the resume, = %s with %d Steps, want succeeded with none", j, out[i].ID, pass.Status, len(pass.Steps))
 				}
 				passes[j].Steps, passes[j].DurationMS = pass.Steps, pass.DurationMS
+				continue
+			}
+			if !found && len(pass.Steps) == 0 {
+				// A loop completed before the resume is restored without its passes' body accounts.
+				passes[j].Steps = pass.Steps
 				continue
 			}
 			passes[j].Steps = summarisedSteps(t, pass.Steps, passes[j].Steps, loops, path.pass(j))

@@ -935,11 +935,8 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 		t.Errorf("stored account of call resolved %#v, want %#v", got, masked)
 	}
 	each := commits[len(commits)-1].state.Records["each"]
-	if len(each) != 1 || len(each[0].Passes) != 2 || len(each[0].Passes[0].Steps) != 1 {
-		t.Fatalf("stored account of each = %+v, want both its passes", each)
-	}
-	if got := each[0].Passes[0].Steps[0].Input; !reflect.DeepEqual(got, map[string]any{"url": "https://vault.example/b", "token": SecretPlaceholder}) {
-		t.Errorf("stored account of the first pass's call resolved %#v, want its token masked", got)
+	if len(each) != 1 || len(each[0].Passes) != 2 || len(each[0].Passes[0].Steps) != 0 || len(each[0].Passes[1].Steps) != 0 {
+		t.Fatalf("stored account of each = %+v, want both its passes without body accounts", each)
 	}
 	// The definition holds the token sealed, and nothing the run resolved
 	// from it keeps it.
