@@ -1237,6 +1237,16 @@ func TestResumeRefusesLoopProgressNoWalkCanContinueFrom(t *testing.T) {
 			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: -1, Reason: "is below 0"},
 		},
 		{
+			"a completed repeat above the passes it is restored with",
+			map[Path]LoopState{"again": {Next: maxRestoredPasses + 1, Done: true, Record: []StepRecord{{ID: "again", Status: hatua.StepSucceeded}}}},
+			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: maxRestoredPasses + 1, Reason: "is above the 1048576 passes a completed repeat is restored with"},
+		},
+		{
+			"a completed repeat whose passes would not fit in memory",
+			map[Path]LoopState{"again": {Next: 1 << 40, Done: true, Record: []StepRecord{{ID: "again", Status: hatua.StepSucceeded}}}},
+			InvalidRunStateError{RunID: "run_1", Path: "again", Field: "loops.next", Value: 1 << 40, Reason: "is above the 1048576 passes a completed repeat is restored with"},
+		},
+		{
 			"a for_each in a Block past the end of its list",
 			map[Path]LoopState{"call.walk/each": {Next: 2, Items: []any{"c"}}},
 			InvalidRunStateError{RunID: "run_1", Path: "call.walk/each", Field: "loops.next", Value: 2, Reason: "is past the end of the list of 1 stored"},

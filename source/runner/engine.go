@@ -56,9 +56,10 @@ var (
 	ErrNilObserver = errors.New("runner: observer is nil")
 	// ErrNilSealer reports a nil Sealer given through WithSealer.
 	ErrNilSealer = errors.New("runner: sealer is nil")
-	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
+	// ErrRepeatCeiling reports a repeat ceiling below 1, or above the 1048576
+	// passes a completed repeat is resumed with, given through
 	// WithRepeatCeiling.
-	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
+	ErrRepeatCeiling = fmt.Errorf("runner: repeat ceiling must be from 1 to %d", maxRestoredPasses)
 	// ErrMaxConcurrentBranches reports a concurrency bound below 1 given
 	// through WithMaxConcurrentBranches.
 	ErrMaxConcurrentBranches = errors.New("runner: max concurrent branches must be at least 1")
@@ -239,8 +240,9 @@ func WithRunContext(keys []hatua.ContextKey) Option {
 // WithRepeatCeiling sets the most passes of its body a `core.repeat` runs per
 // entry into the loop; DefaultRepeatCeiling when not given. A loop whose
 // `until` still does not hold after that many passes fails the run with an
-// uncatchable *RepeatCeilingError. NewEngine refuses a ceiling below 1 with
-// ErrRepeatCeiling.
+// uncatchable *RepeatCeilingError. NewEngine refuses a ceiling below 1 or
+// above 1048576 with ErrRepeatCeiling: a Run State holding a completed repeat
+// of more passes than that is refused on resume, so no Engine may complete one.
 func WithRepeatCeiling(n int) Option {
 	return func(e *Engine) { e.repeatCeiling = n }
 }
@@ -404,7 +406,8 @@ type Engine struct {
 // It returns ErrNilRegistry when reg is nil, ErrNilLogger when WithLogger is
 // given a nil logger, ErrNilObserver when WithObserver is given a nil
 // Observer, ErrNilSealer when WithSealer is given a nil Sealer, an error wrapping
-// ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
+// ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1 or above
+// 1048576, one
 // wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
 // given a budget below 1, one wrapping ErrSessionTTL when WithSessionTTL is
@@ -456,7 +459,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	if e.nilSealer {
 		return nil, ErrNilSealer
 	}
-	if e.repeatCeiling < 1 {
+	if e.repeatCeiling < 1 || e.repeatCeiling > maxRestoredPasses {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)
 	}
 	if e.maxConcurrentBranches < 1 {

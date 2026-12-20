@@ -360,25 +360,32 @@ func setsVar(steps []hatua.Step) bool {
 	return found
 }
 
+// maxRestoredPasses is the most passes a completed `core.repeat` is restored
+// with. A completed repeat restores one pass record per stored pass whatever the
+// ceiling is now, so without a bound a Store returning a huge Next makes every
+// resume of the run allocate until it runs out of memory. It sits far above
+// DefaultRepeatCeiling, and NewEngine refuses a ceiling above it, so no Engine
+// completes a repeat that this refuses to resume.
+const maxRestoredPasses = 1 << 20
+
 // validLoops refuses, with an *InvalidRunStateError, loop progress the walk
-// cannot continue from: a Next pass below 0, or a `core.for_each`'s past the
-// end of the list it stored. A `core.for_each` indexes its list by Next, so
-// without this a Store returning a negative one panics the walk, and every
-// later resume of the run panics alike. A `core.repeat` is not held to the
-// ceiling: a Next at or above a lowered ceiling is left for the walk to fail as
-// a RepeatCeilingError. A `core.for_each` is told from a `core.repeat` by def,
-// not by its stored Items: a list stored empty round-trips through
-// encoding/json as none at all. Paths are checked in order, so the same Run
-// State is always refused with the same error.
+// cannot continue from: a Next pass below 0, a `core.for_each`'s past the end
+// of the list it stored, or a completed `core.repeat`'s above
+// maxRestoredPasses. A `core.for_each` indexes its list by Next, so without
+// this a Store returning a negative one panics the walk, and every later resume
+// of the run panics alike. A running `core.repeat` is not held to the ceiling:
+// a Next at or above a lowered ceiling is left for the walk to fail as a
+// RepeatCeilingError, and it restores at most the ceiling's passes. A loop's
+// verb is told by def, not by its stored Items: a list stored empty
+// round-trips through encoding/json as none at all. Paths are checked in
+// order, so the same Run State is always refused with the same error.
 func validLoops(def hatua.Definition, runID string, loops map[Path]LoopState) error {
 	if len(loops) == 0 {
 		return nil
 	}
-	forEach := map[string]bool{}
+	verbs := map[string]string{}
 	hatua.WalkDocument(def, func(ref hatua.StepRef, step hatua.Step) {
-		if step.Use == hatua.ForEachVerb {
-			forEach[hatua.StepKey(ref.Board, ref.ID)] = true
-		}
+		verbs[hatua.StepKey(ref.Board, ref.ID)] = step.Use
 	})
 	for _, path := range slices.Sorted(maps.Keys(loops)) {
 		loop := loops[path]
@@ -387,8 +394,11 @@ func validLoops(def hatua.Definition, runID string, loops map[Path]LoopState) er
 		case loop.Next < 0:
 			invalid.Reason = "is below 0"
 			return invalid
-		case forEach[path.key()] && loop.Next > len(loop.Items):
+		case verbs[path.key()] == hatua.ForEachVerb && loop.Next > len(loop.Items):
 			invalid.Reason = fmt.Sprintf("is past the end of the list of %d stored", len(loop.Items))
+			return invalid
+		case verbs[path.key()] == hatua.RepeatVerb && loop.Done && loop.Next > maxRestoredPasses:
+			invalid.Reason = fmt.Sprintf("is above the %d passes a completed repeat is restored with", maxRestoredPasses)
 			return invalid
 		}
 	}
