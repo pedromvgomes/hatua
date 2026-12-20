@@ -1778,6 +1778,30 @@ func TestResumeOfAConcurrentForkEndsWithTheVariablesOfAnUninterruptedRun(t *test
 	checkCommits(t, store, "run_1")
 }
 
+func TestResumeOfAConcurrentForkKeepsTheAccountOfAWriteItCommitted(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(firstBranch))
+	var emitted emissions
+	engine, _ := interrupt(t, newResumeHarness("split.two"), def, WithMaxConcurrentBranches(1), WithClock(tickingClock()), WithRecorder(emitted.emit))
+	stored := stepRun(t, emitted.got[len(emitted.got)-1].Steps, "mark_y")
+	if stored.Status != hatua.StepSucceeded || stored.DurationMS <= 0 || stored.ResolvedInput == nil {
+		t.Fatalf("the write committed before the stop = %+v, want succeeded with a duration and its input", stored)
+	}
+
+	// A resumed run reads a clock that has moved on, so a write timed again
+	// would not keep the duration stored.
+	emitted.got = nil
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if got := stepRun(t, result.Execution.Steps, "mark_y"); !reflect.DeepEqual(got, stored) {
+		t.Errorf("reapplied write = %+v, want it as the interrupted run recorded it: %+v", got, stored)
+	}
+	if outlines := emitted.outlines(); slices.ContainsFunc(outlines, func(o string) bool { return strings.Contains(o, "mark_y=running") }) {
+		t.Errorf("emitted %v, want mark_y never running again", outlines)
+	}
+}
+
 func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	want, _ := reference(t, def)

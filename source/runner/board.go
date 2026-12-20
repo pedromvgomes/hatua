@@ -156,7 +156,7 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (next flow, err error) {
 	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		if step.Use == hatua.SetVarVerb && b.walk != nil && b.walk.concurrent {
-			return flowNext, b.reapply(scope, step)
+			return flowNext, b.reapply(scope, step, path)
 		}
 		b.replay(scope, step, path, output)
 		return flowNext, nil
@@ -354,14 +354,31 @@ func (b *boardRun) replay(scope *Scope, step hatua.Step, path Path, output map[s
 // and the commit of that write's success. A re-walk of such a Branch therefore
 // starts from the fork's Base and writes each variable again, in order, from
 // the outputs replayed before it.
-func (b *boardRun) reapply(scope *Scope, step hatua.Step) error {
-	b.record.start(b.walk, step)
-	err := b.assign(scope, step)
-	if err == nil {
-		b.traced(step, nil)
+//
+// The record takes back the account the Run State holds at path, as a replayed
+// Step's does, so the Step keeps the duration and input it was given when it
+// ran; a Step the Run State holds no account of is timed and marked succeeded.
+// A write that fails is marked failed either way.
+func (b *boardRun) reapply(scope *Scope, step hatua.Step, path Path) error {
+	account := b.persist.recordAt(path)
+	if account == nil {
+		b.record.start(b.walk, step)
 	}
-	b.record.finish(b.walk, step, err)
-	return err
+	err := b.assign(scope, step)
+	if err != nil {
+		if account != nil {
+			b.record.start(b.walk, step)
+		}
+		b.record.finish(b.walk, step, err)
+		return err
+	}
+	b.traced(step, nil)
+	if account == nil {
+		b.record.finish(b.walk, step, nil)
+		return nil
+	}
+	b.record.restore(b.walk, account)
+	return nil
 }
 
 // recordsOutput reports whether step records its output under `steps.<id>` in
