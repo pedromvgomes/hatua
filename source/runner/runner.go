@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -147,12 +148,16 @@ type Runner struct {
 
 	// results is guarded by mu. order lists the runs it holds, oldest first,
 	// waiting the Await callers' rendezvous by run, and submitting the Submit
-	// calls in flight by run.
+	// calls in flight by run. marks holds, by run, the mark of the walk this
+	// Runner began on it and has not settled, each drawn from attempts and none
+	// ever drawn twice.
 	mu         sync.Mutex
 	results    map[string]Result
 	order      []string
 	waiting    map[string]*awaited
 	submitting map[string]*submission
+	marks      map[string]uint64
+	attempts   uint64
 }
 
 // submission is one Submit call in flight: err is set before done is closed, and
@@ -221,6 +226,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 		results:        map[string]Result{},
 		waiting:        map[string]*awaited{},
 		submitting:     map[string]*submission{},
+		marks:          map[string]uint64{},
 	}, nil
 }
 
@@ -333,6 +339,7 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		}
 		return fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
+	r.forget(runID)
 	return nil
 }
 
@@ -386,6 +393,7 @@ func (r *Runner) queue(ctx context.Context, runID string) error {
 	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
 		return fmt.Errorf("runner: resume run %q: queue run: %w", runID, err)
 	}
+	r.forget(runID)
 	return nil
 }
 
@@ -393,7 +401,9 @@ func (r *Runner) queue(ctx context.Context, runID string) error {
 // whether that was before or after the call. It returns ctx's error when ctx
 // ends first. A Result is kept for the WithAwaitRetention most recent runs the
 // Runner ended, so a run another Runner ended, one the Runner has not ended
-// yet, and one older than the retention wait until ctx ends.
+// yet, and one older than the retention wait until ctx ends. A run this Runner
+// queues again, by Resume or by a Submit that creates it anew, has its kept
+// Result dropped, and Await waits for the new attempt to end.
 func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 	r.mu.Lock()
 	if result, ok := r.results[runID]; ok {
@@ -421,14 +431,57 @@ func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 	}
 }
 
-// retain keeps result as the Result of the run runID, evicting the oldest kept
-// beyond the retention, and wakes the Await calls waiting on it.
-func (r *Runner) retain(runID string, result Result) {
+// forget drops the Result kept for the run runID and the mark of any walk of it
+// this Runner began, so Await waits for the run's next attempt and a walk begun
+// before discards its Result. queue and create call it once their Commit puts a
+// new attempt of the run on the queue: without it, Await returns the earlier
+// attempt's Result at once — an earlier run's, when a forgotten id is reused —
+// and a walk that ends after the Commit puts its Result back.
+func (r *Runner) forget(runID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if _, ok := r.results[runID]; !ok {
-		r.order = append(r.order, runID)
+	delete(r.marks, runID)
+	if _, ok := r.results[runID]; ok {
+		delete(r.results, runID)
+		r.order = slices.DeleteFunc(r.order, func(id string) bool { return id == runID })
 	}
+}
+
+// begin returns a new mark for a walk of the run runID, which holds its
+// Session. Only a retain with the run's latest mark keeps a Result.
+func (r *Runner) begin(runID string) uint64 {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.attempts++
+	r.marks[runID] = r.attempts
+	return r.attempts
+}
+
+// abandon settles the walk of the run runID with mark without keeping a Result.
+func (r *Runner) abandon(runID string, mark uint64) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.marks[runID] == mark {
+		delete(r.marks, runID)
+	}
+}
+
+// retain keeps result as the Result of the run runID, the newest kept, evicting
+// the oldest kept beyond the retention, and wakes the Await calls waiting on
+// it. It discards result unless mark is the run's latest from begin: the walk
+// that produced it was overtaken by a forget, and its Result is not the
+// current attempt's.
+func (r *Runner) retain(runID string, mark uint64, result Result) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if current, ok := r.marks[runID]; !ok || current != mark {
+		return
+	}
+	delete(r.marks, runID)
+	if _, ok := r.results[runID]; ok {
+		r.order = slices.DeleteFunc(r.order, func(id string) bool { return id == runID })
+	}
+	r.order = append(r.order, runID)
 	r.results[runID] = result
 	for len(r.order) > r.awaitRetention {
 		delete(r.results, r.order[0])

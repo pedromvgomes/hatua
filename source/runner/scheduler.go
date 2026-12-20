@@ -199,16 +199,26 @@ func (s *scheduler) wasRefused(runID string) bool {
 // refused before the walk is reported once, unless it is the losing side of a
 // race — another worker holds the run, or stopped it — or Serve is shutting
 // down.
+//
+// The walk takes a mark from the Runner as it commits the run running, holding
+// its Session so no Resume or Submit of the run interleaves, and its Result is
+// kept only while that mark is the run's latest.
 func (s *scheduler) work(ctx context.Context, runID string) {
 	r := s.runner
 	defer func() { s.ended <- runID }()
-	result, err := r.engine.resume(ctx, runID, true)
+	var mark uint64
+	defer func() {
+		if mark != 0 {
+			r.abandon(runID, mark)
+		}
+	}()
+	result, err := r.engine.resume(ctx, runID, true, func() { mark = r.begin(runID) })
 	if result.Status != "" {
 		s.mu.Lock()
 		delete(s.refused, runID)
 		s.mu.Unlock()
 		if result.Status != StatusCancelled && !lostSession(result.Err, runID) {
-			r.retain(runID, result)
+			r.retain(runID, mark, result)
 		}
 		return
 	}

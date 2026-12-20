@@ -184,7 +184,6 @@ func (s *served) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 // zero Result and the refusal.
 func (s *served) Resume(ctx context.Context, runID string) (Result, error) {
 	s.stop()
-	s.runner.forget(runID)
 	for len(s.refusals) > 0 {
 		<-s.refusals
 	}
@@ -199,20 +198,6 @@ func (s *served) Resume(ctx context.Context, runID string) (Result, error) {
 	return result, result.Err
 }
 
-// forget drops the Result the Runner keeps for runID, so the next Await waits
-// for the run to end again.
-func (r *Runner) forget(runID string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	delete(r.results, runID)
-	for i, id := range r.order {
-		if id == runID {
-			r.order = append(r.order[:i], r.order[i+1:]...)
-			break
-		}
-	}
-}
-
 // walkRun runs def on the Runner's engine in the calling goroutine, without
 // queueing it, and returns what the walk returns. It reaches what a Runner
 // does not report: the Result of a run that was cancelled or lost its Session,
@@ -223,5 +208,5 @@ func (s *served) walkRun(ctx context.Context, def hatua.Definition, in RunInput)
 
 // walkResume is walkRun for the run runID, carried on from its stored Run State.
 func (s *served) walkResume(ctx context.Context, runID string) (Result, error) {
-	return s.engine.resume(ctx, runID, false)
+	return s.engine.resume(ctx, runID, false, nil)
 }

@@ -209,7 +209,7 @@ func TestAwaitReturnsAResultRetainedBeforeAndAfterTheCall(t *testing.T) {
 	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
 	ctx := context.Background()
 
-	runner.retain("early", Result{Status: StatusSucceeded})
+	runner.retain("early", runner.begin("early"), Result{Status: StatusSucceeded})
 	got, err := runner.Await(ctx, "early")
 	if err != nil || got.Status != StatusSucceeded {
 		t.Fatalf("Await after the run ended = %q, %v", got.Status, err)
@@ -229,7 +229,7 @@ func TestAwaitReturnsAResultRetainedBeforeAndAfterTheCall(t *testing.T) {
 		t.Fatalf("Await returned before the run ended: %+v", o)
 	case <-time.After(20 * time.Millisecond):
 	}
-	runner.retain("late", Result{Status: StatusFailed})
+	runner.retain("late", runner.begin("late"), Result{Status: StatusFailed})
 	if o := <-done; o.err != nil || o.result.Status != StatusFailed {
 		t.Fatalf("Await = %q, %v; want failed", o.result.Status, o.err)
 	}
@@ -294,7 +294,7 @@ func TestAwaitWhoseContextEndsLeavesTheOtherWaitersOnTheRun(t *testing.T) {
 	if err := <-gone; !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled Await = %v, want context.Canceled", err)
 	}
-	runner.retain("run", Result{Status: StatusSucceeded})
+	runner.retain("run", runner.begin("run"), Result{Status: StatusSucceeded})
 	if o := <-stays; o.err != nil || o.result.Status != StatusSucceeded {
 		t.Fatalf("Await = %q, %v; want succeeded", o.result.Status, o.err)
 	}
@@ -308,7 +308,7 @@ func TestAwaitWhoseContextEndsLeavesTheOtherWaitersOnTheRun(t *testing.T) {
 func TestAwaitKeepsOnlyTheMostRecentResults(t *testing.T) {
 	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithAwaitRetention(2))
 	for _, id := range []string{"a", "b", "c"} {
-		runner.retain(id, Result{Status: StatusSucceeded})
+		runner.retain(id, runner.begin(id), Result{Status: StatusSucceeded})
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -320,6 +320,126 @@ func TestAwaitKeepsOnlyTheMostRecentResults(t *testing.T) {
 			t.Fatalf("Await(%q) = %v", id, err)
 		}
 	}
+}
+
+func TestAwaitKeepsARunThatEndsAgainAsTheNewest(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithAwaitRetention(2))
+	for _, id := range []string{"a", "b", "a", "c"} {
+		runner.retain(id, runner.begin(id), Result{Status: StatusSucceeded})
+	}
+	if !retained(runner, "a") || !retained(runner, "c") {
+		t.Fatal("the two runs that ended last are not both kept")
+	}
+	if retained(runner, "b") {
+		t.Fatal("the run that ended least recently is kept beyond the retention")
+	}
+}
+
+// awaitsNothing fails the test unless Await of runID on runner is still waiting
+// after a moment.
+func awaitsNothing(t *testing.T, runner *Runner, runID string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if result, err := runner.Await(ctx, runID); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Await(%q) = %q, %v; want it waiting", runID, result.Status, err)
+	}
+}
+
+func TestAwaitOfAResumedRunWaitsForItsRetry(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	var calls atomic.Int64
+	retrying, release := make(chan struct{}), make(chan struct{})
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		if calls.Add(1) == 1 {
+			return nil, errors.New("down")
+		}
+		close(retrying)
+		<-release
+		return nil, nil
+	}
+	runner := newStoreRunner(t, NewMemoryStore(), handlers, WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, runner)
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("resumed"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
+		t.Fatalf("run = %q, want failed", result.Status)
+	}
+	if err := runner.Resume(context.Background(), runID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	<-retrying
+	awaitsNothing(t, runner, runID)
+	close(release)
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+		t.Fatalf("resumed run = %q, want succeeded", result.Status)
+	}
+}
+
+func TestAwaitOfARunIdSubmittedAgainWaitsForTheNewRun(t *testing.T) {
+	store := NewMemoryStore()
+	handlers := standardHandlers(&recorder{})
+	var failing atomic.Bool
+	failing.Store(true)
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		if failing.Load() {
+			return nil, errors.New("down")
+		}
+		return nil, nil
+	}
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock((&manualClock{}).clock()))
+	stop := serve(t, runner)
+	def := loadDefinition(t, flowDefinition)
+	runID, err := runner.Submit(context.Background(), def, runInput("reused"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
+		t.Fatalf("first run = %q, want failed", result.Status)
+	}
+	stop()
+	if err := store.Forget(runID); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+
+	failing.Store(false)
+	if _, err := runner.Submit(context.Background(), def, runInput(runID)); err != nil {
+		t.Fatalf("second Submit: %v", err)
+	}
+	awaitsNothing(t, runner, runID)
+	serve(t, runner)
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+		t.Fatalf("second run = %q, want succeeded", result.Status)
+	}
+}
+
+func TestAResultRetainedAfterTheRunIsQueuedAgainIsDiscarded(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		return nil, errors.New("down")
+	}
+	runner := newStoreRunner(t, NewMemoryStore(), handlers, WithSchedulerClock((&manualClock{}).clock()))
+	stop := serve(t, runner)
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("stale"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
+		t.Fatalf("run = %q, want failed", result.Status)
+	}
+	stop()
+
+	stale := runner.begin(runID)
+	if err := runner.Resume(context.Background(), runID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	runner.retain(runID, stale, Result{Status: StatusFailed})
+	if retained(runner, runID) {
+		t.Fatal("a walk begun before the Resume kept its Result")
+	}
+	awaitsNothing(t, runner, runID)
 }
 
 // newStoreRunner returns a Runner over store, with the engine tests'
@@ -656,7 +776,6 @@ func TestSubmitAndResumeWakeServeOnlyOnceTheRunIsDue(t *testing.T) {
 		if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
 			t.Fatalf("run = %q, want failed", result.Status)
 		}
-		runner.forget(runID)
 		failing.Store(false)
 		if err := runner.Resume(context.Background(), runID); err != nil {
 			t.Fatalf("Resume: %v", err)
