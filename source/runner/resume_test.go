@@ -2115,10 +2115,19 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 		store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
 		got, _ := engine(store, started).Run(ctx, def, startInput())
 		cancel()
-		var restored resumedState
-		if got.Status == StatusCancelled {
-			restored = resumedState{loops: store.lastLoops, records: store.lastRecords}
-			got, _ = engine(store, started.Add(time.Hour)).Resume(context.Background(), "run_1")
+		// The commit before the last stores the final Step's success; the run
+		// then ends without looking at its context again, so a cancel there
+		// interrupts nothing.
+		if at == counted.commits-2 {
+			continue
+		}
+		if got.Status != StatusCancelled {
+			t.Fatalf("a run cancelled at commit %d of %d ended %s, want %s", at, counted.commits, got.Status, StatusCancelled)
+		}
+		restored := resumedState{loops: store.lastLoops, records: store.lastRecords}
+		got, err := engine(store, started.Add(time.Hour)).Resume(context.Background(), "run_1")
+		if err != nil {
+			t.Fatalf("resume at commit %d: %v", at, err)
 		}
 		if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 			t.Errorf("record after a resume at commit %d =\n%#v\nwant the uninterrupted run's\n%#v", at, ended(got.Execution), ended(wanted))
@@ -2131,16 +2140,53 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 // the run with stop once the commit numbered at, counted from 0, is stored.
 // lastLoops and lastRecords are the Loops and Records of the last Run State
 // committed, which a resume restores its loops' passes from; they are read
-// before the resume commits.
+// before the resume commits. lastAttempts is its Attempts.
 type boundaryStore struct {
 	*MemoryStore
 	at   int
 	stop context.CancelFunc
 
-	mu          sync.Mutex
-	commits     int
-	lastLoops   map[Path]LoopState
-	lastRecords map[Path][]StepRecord
+	mu           sync.Mutex
+	commits      int
+	lastLoops    map[Path]LoopState
+	lastRecords  map[Path][]StepRecord
+	lastAttempts map[Path]int
+}
+
+// attemptsUnder reports whether the last Run State committed holds attempts
+// started at or beneath a `core.try` whose id is in tries.
+func (s *boundaryStore) attemptsUnder(tries map[string]bool) bool {
+	for path := range s.lastAttempts {
+		for _, segment := range strings.FieldsFunc(string(path), func(r rune) bool { return r == '.' || r == '/' }) {
+			if tries[strings.SplitN(segment, "#", 2)[0]] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// tryIDs is the id of every `core.try` in def, in its Blocks too.
+func tryIDs(def hatua.Definition) map[string]bool {
+	ids := map[string]bool{}
+	var walk func(steps []hatua.Step)
+	walk = func(steps []hatua.Step) {
+		for _, step := range steps {
+			if step.Use == hatua.TryVerb {
+				ids[step.ID] = true
+			}
+			walk(step.Steps)
+			walk(step.Handler)
+			for _, branch := range step.Branches {
+				walk(branch.Steps)
+			}
+		}
+	}
+	walk(def.Steps)
+	for _, block := range def.Blocks {
+		walk(block.Steps)
+	}
+	return ids
 }
 
 func (s *boundaryStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
@@ -2173,6 +2219,7 @@ func (s *boundarySession) Commit(ctx context.Context, expected int64, state RunS
 	s.store.commits++
 	s.store.lastLoops = decoded.Loops
 	s.store.lastRecords = decoded.Records
+	s.store.lastAttempts = decoded.Attempts
 	s.store.mu.Unlock()
 	if n == s.store.at && s.store.stop != nil {
 		s.store.stop()
@@ -2329,7 +2376,8 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 				t.Skip("the run is refused before it commits anything")
 			}
 			counted := &boundaryStore{MemoryStore: NewMemoryStore(), at: -1}
-			want, _ := reference.run(context.Background(), reference.engine(t, counted, started))
+			want, wantErr := reference.run(context.Background(), reference.engine(t, counted, started))
+			tries := tryIDs(reference.def)
 			// The last commit ends the run, so there is nothing to resume after it.
 			for at := range counted.commits - 1 {
 				t.Run(fmt.Sprint(at), func(t *testing.T) {
@@ -2338,16 +2386,27 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 					defer cancel()
 					store := &boundaryStore{MemoryStore: NewMemoryStore(), at: at, stop: cancel}
 					got, _ := r.run(ctx, r.engine(t, store, started))
+					// A run the cancel did not stop has nothing left to resume, so
+					// its own record is the one compared.
 					var restored resumedState
 					if got.Status == StatusCancelled {
 						restored = resumedState{loops: store.lastLoops, records: store.lastRecords}
-						got, _ = r.engine(t, store, resumed).Resume(context.Background(), "run_1")
-					}
-					// A `core.try` resumed mid-retry starts a fresh budget of
-					// attempts, so its Handlers can be called more often than an
-					// uninterrupted run calls them, and take another path.
-					if !reflect.DeepEqual(r.script.next, reference.script.next) || len(r.script.problems()) > 0 {
-						t.Skipf("the resumed run called its Handlers %v times, the uninterrupted run %v", r.script.next, reference.script.next)
+						inTry := store.attemptsUnder(tries)
+						var err error
+						got, err = r.engine(t, store, resumed).Resume(context.Background(), "run_1")
+						// A `core.try` resumed with attempts started starts a fresh
+						// budget of them, so its Handlers can be called more often
+						// than an uninterrupted run calls them, and take another
+						// path. Anywhere else the calls match exactly.
+						if !reflect.DeepEqual(r.script.next, reference.script.next) || len(r.script.problems()) > 0 {
+							if !inTry {
+								t.Errorf("the resumed run called its Handlers %v times, the uninterrupted run %v, problems %v", r.script.next, reference.script.next, r.script.problems())
+							}
+							return
+						}
+						if (err == nil) != (wantErr == nil) {
+							t.Fatalf("resume at commit %d returned %v, the uninterrupted run %v", at, err, wantErr)
+						}
 					}
 					if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 						t.Errorf("record after a resume at commit %d =\n%#v\n%#v\nwant the uninterrupted run's\n%#v\n%#v", at, ended(got.Execution), got.Execution.Trigger, ended(wanted), want.Execution.Trigger)
