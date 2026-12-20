@@ -66,3 +66,43 @@ type Result struct {
 	// Steps, or stopped at a `core.end` declaring no entries.
 	Outcome map[string]any
 }
+
+// clone is a copy of the Result that shares no map, slice or pointer with it,
+// so one Await caller changing its Result cannot change another's. Err is the
+// one value shared: an error is not meant to be mutated.
+func (r Result) clone() Result {
+	r.Execution = cloneExecution(r.Execution)
+	r.Steps = cloneEach(r.Steps, func(s StepResult) StepResult {
+		s.Output = copyMap(s.Output)
+		return s
+	})
+	r.Vars = copyMap(r.Vars)
+	r.Outcome = copyMap(r.Outcome)
+	return r
+}
+
+func cloneExecution(x hatua.Execution) hatua.Execution {
+	if x.Trigger != nil {
+		trigger := *x.Trigger
+		trigger.Payload = copyMap(trigger.Payload)
+		x.Trigger = &trigger
+	}
+	x.Steps = cloneEach(x.Steps, cloneStepRun)
+	x.Log = cloneEach(x.Log, func(e hatua.LogEntry) hatua.LogEntry { return e })
+	x.Outcome = copyMap(x.Outcome)
+	x.Error = copyError(x.Error)
+	return x
+}
+
+func cloneStepRun(s hatua.StepRun) hatua.StepRun {
+	s.ResolvedInput = copyValue(s.ResolvedInput)
+	s.Output = copyValue(s.Output)
+	s.Metadata = copyMap(s.Metadata)
+	s.Error = copyError(s.Error)
+	s.Iterations = cloneEach(s.Iterations, func(i hatua.Iteration) hatua.Iteration {
+		i.Steps = cloneEach(i.Steps, cloneStepRun)
+		i.Error = copyError(i.Error)
+		return i
+	})
+	return s
+}

@@ -408,7 +408,7 @@ func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 	r.mu.Lock()
 	if result, ok := r.results[runID]; ok {
 		r.mu.Unlock()
-		return result, nil
+		return result.clone(), nil
 	}
 	wait, ok := r.waiting[runID]
 	if !ok {
@@ -419,7 +419,7 @@ func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 	r.mu.Unlock()
 	select {
 	case <-wait.done:
-		return wait.result, nil
+		return wait.result.clone(), nil
 	case <-ctx.Done():
 		r.mu.Lock()
 		wait.waiters--

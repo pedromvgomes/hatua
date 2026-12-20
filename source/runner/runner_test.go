@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	hatua "hatua.dev/go"
 )
 
 // newTestRunner returns a Runner over a spyStore, with the engine tests'
@@ -1257,5 +1259,62 @@ func TestAStaleDueNeverWalksAFailedRunAgainAndResumeStillRetriesIt(t *testing.T)
 	}
 	if got := mails.Load(); got != 2 {
 		t.Fatalf("mail calls = %d, want 2", got)
+	}
+}
+
+func TestAwaitReturnsEachCallerItsOwnCopyOfTheResult(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	ctx := context.Background()
+	kept := Result{
+		Status:  StatusSucceeded,
+		Outcome: map[string]any{"k": "v"},
+		Vars:    map[string]any{"n": 1.0},
+		Steps:   []StepResult{{ID: "a", Output: map[string]any{"o": "x"}}},
+		Execution: hatua.Execution{
+			Trigger: &hatua.TriggerFired{ID: "t", Payload: map[string]any{"p": "secret"}},
+			Steps:   []hatua.StepRun{{ID: "a", Output: map[string]any{"o": "x"}}},
+		},
+	}
+	runner.retain("run", runner.begin("run"), kept)
+
+	first, err := runner.Await(ctx, "run")
+	if err != nil {
+		t.Fatalf("Await: %v", err)
+	}
+	first.Outcome["k"] = "changed"
+	first.Vars["n"] = 2.0
+	first.Steps[0].Output["o"] = "changed"
+	first.Execution.Trigger.Payload["p"] = "[redacted]"
+	first.Execution.Trigger.ID = "other"
+	first.Execution.Steps[0].Output.(map[string]any)["o"] = "changed"
+
+	second, err := runner.Await(ctx, "run")
+	if err != nil {
+		t.Fatalf("Await: %v", err)
+	}
+	if second.Outcome["k"] != "v" || second.Vars["n"] != 1.0 || second.Steps[0].Output["o"] != "x" ||
+		second.Execution.Trigger.Payload["p"] != "secret" || second.Execution.Trigger.ID != "t" ||
+		second.Execution.Steps[0].Output.(map[string]any)["o"] != "x" {
+		t.Fatalf("a second Await saw the first caller's changes: %+v", second)
+	}
+}
+
+func TestAwaitWaitersEachGetTheirOwnCopyOfTheResult(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	ctx := context.Background()
+	got := make(chan Result, 2)
+	for range 2 {
+		go func() {
+			result, _ := runner.Await(ctx, "late")
+			result.Outcome["k"] = "changed"
+			got <- result
+		}()
+	}
+	time.Sleep(20 * time.Millisecond)
+	runner.retain("late", runner.begin("late"), Result{Outcome: map[string]any{"k": "v"}})
+	<-got
+	<-got
+	if again, _ := runner.Await(ctx, "late"); again.Outcome["k"] != "v" {
+		t.Fatalf("Outcome = %v, want the retained value", again.Outcome)
 	}
 }
