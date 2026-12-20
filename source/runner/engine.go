@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -285,15 +286,30 @@ func WithStore(store Store) Option {
 }
 
 // WithSealer gives the engine the Sealer for the values of `kind: secret`
-// fields. NewEngine refuses a nil Sealer with ErrNilSealer.
+// fields. NewEngine refuses a nil Sealer, including a typed nil pointer held in
+// the interface, with ErrNilSealer.
 func WithSealer(s Sealer) Option {
 	return func(e *Engine) {
-		if s == nil {
+		if holdsNil(s) {
 			e.nilSealer = true
 			return
 		}
 		e.sealer = s
 	}
+}
+
+// holdsNil reports whether v is a nil interface or holds a nil pointer, map,
+// func, chan or slice. A typed nil passes a plain `== nil` check and panics
+// on first use.
+func holdsNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Chan, reflect.Slice, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
 }
 
 // WithSessionTTL sets how long a run's Execution Session holds the run

@@ -1,9 +1,19 @@
 package runner
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestWithSealerRefusesNil(t *testing.T) {
 	if _, err := NewEngine(NewRegistry(), nil, WithSealer(nil)); err != ErrNilSealer {
+		t.Fatalf("err = %v, want ErrNilSealer", err)
+	}
+}
+
+func TestWithSealerRefusesATypedNil(t *testing.T) {
+	var s *AESGCMSealer
+	if _, err := NewEngine(NewRegistry(), nil, WithSealer(s)); !errors.Is(err, ErrNilSealer) {
 		t.Fatalf("err = %v, want ErrNilSealer", err)
 	}
 }
