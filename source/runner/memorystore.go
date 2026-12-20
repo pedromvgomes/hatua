@@ -112,9 +112,18 @@ func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if limit <= 0 {
+		return nil, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	// due holds the oldest eligible runs seen so far, ordered by schedule change
+	// and then by id, never more than limit of them: a small poll over many runs
+	// costs O(n log limit), not a sort of every run.
+	order := func(a, b string) int {
+		return cmp.Or(cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt), cmp.Compare(a, b))
+	}
 	var due []string
 	for id, run := range s.runs {
 		if run.state == nil || (run.schedule != ScheduleQueued && run.schedule != ScheduleRunning) {
@@ -123,13 +132,16 @@ func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string
 		if holder := s.holders[id]; holder != nil && holder.live(now) {
 			continue
 		}
-		due = append(due, id)
+		at, _ := slices.BinarySearchFunc(due, id, order)
+		if at >= limit {
+			continue
+		}
+		due = slices.Insert(due, at, id)
+		if len(due) > limit {
+			due = due[:limit]
+		}
 	}
-	slices.SortFunc(due, func(a, b string) int { return cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt) })
-	if limit < 0 {
-		limit = 0
-	}
-	return due[:min(limit, len(due))], nil
+	return due, nil
 }
 
 // run is the data stored for runID, created when create is set and there is

@@ -801,3 +801,19 @@ func TestMemoryStoreCommitRefusesUnknownSchedule(t *testing.T) {
 		t.Fatal("Commit with no Schedule succeeded")
 	}
 }
+
+func TestMemoryStoreDueLimitBelowTheEligibleCountReturnsTheOldest(t *testing.T) {
+	store, _ := newTestStore()
+	ids := []string{"e", "c", "g", "a", "f", "b", "d"}
+	for _, id := range ids {
+		commitSchedule(t, store, id, ScheduleQueued, true)
+	}
+	for limit := 1; limit <= len(ids); limit++ {
+		if got := due(t, store, limit); !slices.Equal(got, ids[:limit]) {
+			t.Fatalf("Due limit %d = %v, want %v", limit, got, ids[:limit])
+		}
+	}
+	if got := due(t, store, -1); len(got) != 0 {
+		t.Fatalf("Due limit -1 = %v, want none", got)
+	}
+}
