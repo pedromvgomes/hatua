@@ -10,10 +10,11 @@ saw:
   `*SecretFieldError` reports (`steps[2].branches[0].steps[1]`, `triggers[0]`). `aesgcmAAD`
   (aesgcm.go) length-prefixes the envelope header and every scope component into the GCM associated
   data, so a value opens only at the position it was sealed at.
-- A run-id-only binding let anyone with write access to the stored definition move a sealed value
-  into another secret field of the same run, whose step they controlled, and have its Handler
-  receive the plaintext. Binding position, field and use closes that; ADR-0043 states it.
-- The cost: an edit that inserts, removes or reorders steps changes positions, so a definition
-  sealed before the edit cannot be opened after it. The definition a run resumes must be the
-  snapshot it sealed, which ADR-0041's stored source provides; anything that re-seals a stored
+- The scope binds position, field and use as well as the run id. Bound to the run id alone, a
+  sealed value could be moved by anyone with write access to the stored definition into another
+  secret field of the same run, one whose step they control, and that Handler would receive the
+  plaintext. ADR-0043 states the binding.
+- The cost of the binding: positions change when steps are inserted, removed or reordered, so a
+  sealed value opens only against the definition it was sealed in. The definition a run resumes
+  must be the snapshot it sealed, which ADR-0041's stored source provides. Re-sealing a stored
   definition must open with the old positions and seal with the new ones.
