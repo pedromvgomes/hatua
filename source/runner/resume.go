@@ -203,6 +203,21 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // Result.Steps lists replayed Steps as
 // completed, where the walk reached them.
 func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
+	return e.resume(ctx, runID, false)
+}
+
+// errRunStopped reports a resume, from a worker that took the run off the
+// queue, of a run whose Schedule is stopped: it failed or succeeded between
+// the Due call that listed it and the worker taking its Session. Only
+// Runner.Resume puts a failed run back on the queue.
+var errRunStopped = errors.New("runner: run has stopped")
+
+// resume is Resume. When due is set it is a worker's resume of a run Due
+// listed, and it refuses with errRunStopped, before any Step runs, a run whose
+// Schedule the Session loaded is stopped. Without that, a worker holding a
+// stale Due result walks a failed run again, since a failed run's Run State is
+// unfinished.
+func (e *Engine) resume(ctx context.Context, runID string, due bool) (Result, error) {
 	if runID == "" {
 		return Result{}, ErrNoRunID
 	}
@@ -234,7 +249,7 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 			closeSession(ctx, session, e.sessionTTL)
 		}
 	}()
-	state, def, handlers, err := e.resumable(ctx, session, runID)
+	state, def, handlers, err := e.resumable(ctx, session, runID, due)
 	if err != nil {
 		return Result{}, err
 	}
@@ -284,9 +299,10 @@ func (e *Engine) stopUnresumable(ctx context.Context, session Session, state Run
 // resumable loads the Run State of runID through session, and the definition
 // it holds, and checks the run may be carried on, returning the Handlers
 // check looked up for the definition. A refusal no worker can get past stops
-// the run's schedule through stopUnresumable before it is returned.
-func (e *Engine) resumable(ctx context.Context, session Session, runID string) (RunState, hatua.Definition, map[string]Handler, error) {
-	state, err := session.Load(ctx)
+// the run's schedule through stopUnresumable before it is returned. When due
+// is set, a run whose Schedule is stopped is refused with errRunStopped.
+func (e *Engine) resumable(ctx context.Context, session Session, runID string, due bool) (RunState, hatua.Definition, map[string]Handler, error) {
+	state, schedule, err := session.Load(ctx)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
 	}
@@ -295,6 +311,9 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 	}
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
+	}
+	if due && schedule.stopped() {
+		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
 	}
 	def, err := snapshot(runID, state.Definition)
 	if err != nil {

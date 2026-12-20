@@ -1,0 +1,192 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync"
+)
+
+// ErrServing reports a Serve on a Runner another Serve is already running on.
+var ErrServing = errors.New("runner: already serving")
+
+// Serve runs the Runner's scheduler and its worker pool until ctx ends, then
+// returns context.Cause(ctx). It asks the Store which runs are due every
+// WithPollInterval on the Runner's Clock, at once when it starts, and at once
+// when Submit or Resume queues a run on this Runner. Each due run is carried on
+// from the Run State its last Commit stored, executing the definition it holds,
+// with at most WithMaxConcurrentRuns runs executing at once.
+//
+// A worker takes the run's Session and commits it running before it walks, and
+// commits it succeeded, or failed for a run that failed or ended by
+// `core.stop`, as it ends; Await then returns its Result. A run another worker
+// holds, or that succeeded or failed between Due and taking its Session, is the
+// losing side of a race and is skipped silently: a failed run is walked again
+// only once Runner.Resume queues it. Any other refusal to carry a run on — a
+// Run State it cannot resume, a definition this Runner's Handlers do not
+// satisfy, a secret its Sealer cannot open — is given to the WithErrorHook hook
+// once per run for as long as Serve runs, and the run is retried at each poll
+// interval rather than at each wake, so a run that stays due without being
+// resumable neither spins the scheduler nor crowds due runs out of a poll.
+//
+// When ctx ends, Serve cancels every walk in flight and returns once each has
+// made its final commit and released its Session: a cancelled run stays
+// running, and is due again for the next worker. A run whose Session lapses or
+// is taken over while it walks is left to whoever holds it now; this Runner
+// commits nothing more of it and keeps no Result.
+//
+// Serve returns ErrServing at once while another Serve of the same Runner is
+// running. A Store whose Due fails is asked again at the next poll.
+func (r *Runner) Serve(ctx context.Context) error {
+	if !r.serving.CompareAndSwap(false, true) {
+		return ErrServing
+	}
+	defer r.serving.Store(false)
+	s := &scheduler{
+		runner:   r,
+		inFlight: map[string]bool{},
+		refused:  map[string]bool{},
+		ended:    make(chan string, r.maxRuns),
+	}
+	// tick carries the poll timer's firing. A firing that lands as the timer is
+	// stopped leaves one stale signal, which costs one early poll.
+	tick := make(chan struct{}, 1)
+	stop := func() bool { return false }
+	poll, retry, full := true, true, false
+	for {
+		if poll {
+			stop()
+			full = s.poll(ctx, retry)
+			stop = r.clock.AfterFunc(r.pollInterval, func() { signal(tick) })
+		}
+		select {
+		case <-ctx.Done():
+			stop()
+			for len(s.inFlight) > 0 {
+				delete(s.inFlight, <-s.ended)
+			}
+			return context.Cause(ctx)
+		case <-tick:
+			poll, retry = true, true
+		case <-r.wake:
+			poll, retry = true, false
+		case runID := <-s.ended:
+			// A freed slot is worth a poll only when the last one left due runs
+			// behind for want of slots; otherwise the timer keeps its period.
+			delete(s.inFlight, runID)
+			poll, retry = full, false
+		}
+	}
+}
+
+// signal sends on ch without blocking: a signal already pending says the same.
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// scheduler is the state of one Serve. inFlight is the runs a worker has been
+// started for and has not ended, read and written by Serve's loop alone, so a
+// run Due returns again before its worker has taken its Session is not started
+// twice. ended carries each worker's run id as it ends; it holds WithMaxConcurrentRuns, the most
+// workers there are, so a worker never blocks on it.
+type scheduler struct {
+	runner   *Runner
+	inFlight map[string]bool
+	ended    chan string
+
+	// refused is the runs whose resume this Serve has reported to the error
+	// hook, guarded by mu: workers write it and Serve's loop reads it.
+	mu      sync.Mutex
+	refused map[string]bool
+}
+
+// poll asks the Store for due runs and starts a worker for each that fits in
+// a free slot, skipping a run already in flight and, unless retry is set, one
+// whose resume was refused. It reports whether it filled every free slot or
+// Due returned as many runs as it was asked for, so there may be due runs it
+// left behind.
+//
+// The limit asked of Due counts the runs it may skip as well as the free
+// slots: in-flight and refused runs sort first in Due, their Schedule
+// unchanged, and would otherwise fill a batch on their own.
+func (s *scheduler) poll(ctx context.Context, retry bool) bool {
+	r := s.runner
+	free := r.maxRuns - len(s.inFlight)
+	if free == 0 || ctx.Err() != nil {
+		return free == 0
+	}
+	s.mu.Lock()
+	limit := free + len(s.inFlight) + len(s.refused)
+	s.mu.Unlock()
+	due, err := r.store.Due(ctx, r.clock.Now(), limit)
+	if err != nil {
+		if ctx.Err() == nil {
+			r.engine.logger.WarnContext(ctx, "due runs not listed", "error_type", fmt.Sprintf("%T", err))
+		}
+		return false
+	}
+	for _, runID := range due {
+		if free == 0 {
+			break
+		}
+		if s.inFlight[runID] || (!retry && s.wasRefused(runID)) {
+			continue
+		}
+		s.inFlight[runID] = true
+		free--
+		go s.work(ctx, runID)
+	}
+	return free == 0 || len(due) == limit
+}
+
+// wasRefused reports whether this Serve has reported the resume of runID.
+func (s *scheduler) wasRefused(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused[runID]
+}
+
+// work carries the run runID on, then reports it ended on s.ended.
+//
+// A Result reaches Await only for a run whose final commit stopped it: one
+// that succeeded or failed of its own accord. A walk that was cancelled, or
+// lost its Session, stopped nothing, and the run is due again. A resume
+// refused before the walk is reported once, unless it is the losing side of a
+// race — another worker holds the run, or stopped it — or Serve is shutting
+// down.
+func (s *scheduler) work(ctx context.Context, runID string) {
+	r := s.runner
+	defer func() { s.ended <- runID }()
+	result, err := r.engine.resume(ctx, runID, true)
+	if result.Status != "" {
+		s.mu.Lock()
+		delete(s.refused, runID)
+		s.mu.Unlock()
+		if result.Status != StatusCancelled && !lostSession(result.Err, runID) {
+			r.retain(runID, result)
+		}
+		return
+	}
+	if err == nil || ctx.Err() != nil || errors.Is(err, ErrSessionHeld) || errors.Is(err, ErrRunFinished) || errors.Is(err, errRunStopped) {
+		return
+	}
+	s.mu.Lock()
+	first := !s.refused[runID]
+	s.refused[runID] = true
+	s.mu.Unlock()
+	if first && r.errorHook != nil {
+		r.errorHook(runID, err)
+	}
+}
+
+// lostSession reports whether err carries the run runID's own lost Session, the
+// runLoss its walk ended on, rather than a Step failure that wraps another
+// run's. A walk failing so made no final commit, so the run's Schedule is
+// still running.
+func lostSession(err error, runID string) bool {
+	var loss *runLoss
+	return errors.As(err, &loss) && loss.owner != nil && loss.owner.runID == runID
+}

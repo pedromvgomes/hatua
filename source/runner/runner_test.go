@@ -3,7 +3,11 @@ package runner
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -250,5 +254,520 @@ func TestAwaitKeepsOnlyTheMostRecentResults(t *testing.T) {
 		if _, err := runner.Await(context.Background(), id); err != nil {
 			t.Fatalf("Await(%q) = %v", id, err)
 		}
+	}
+}
+
+// newStoreRunner returns a Runner over store, with the engine tests'
+// manifests, the Handlers handlers and a Session ttl of testTTL.
+func newStoreRunner(t *testing.T, store Store, handlers map[string]Handler, opts ...RunnerOption) *Runner {
+	t.Helper()
+	reg := NewRegistry()
+	for verb, h := range handlers {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	opts = append([]RunnerOption{WithRunContext(engineContextKeys), WithSessionTTL(testTTL)}, opts...)
+	runner, err := NewRunner(reg, loadEngineManifests(t), store, opts...)
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	return runner
+}
+
+// serve runs runner.Serve until the returned stop is called, or the test ends.
+// stop returns once Serve has, and fails the test unless Serve returned the
+// cancellation.
+func serve(t *testing.T, runner *Runner) (stop func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- runner.Serve(ctx) }()
+	stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; !errors.Is(err, context.Canceled) {
+			t.Errorf("Serve = %v, want context.Canceled", err)
+		}
+	})
+	t.Cleanup(stop)
+	return stop
+}
+
+// awaitRun returns the Result of runID from the first of runners to end it.
+func awaitRun(t *testing.T, runID string, runners ...*Runner) Result {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	results := make(chan Result, len(runners))
+	for _, r := range runners {
+		go func() {
+			if result, err := r.Await(ctx, runID); err == nil {
+				results <- result
+			}
+		}()
+	}
+	select {
+	case result := <-results:
+		return result
+	case <-ctx.Done():
+		t.Fatalf("Await(%q): no runner ended the run", runID)
+		return Result{}
+	}
+}
+
+// retained reports whether runner keeps a Result for runID.
+func retained(runner *Runner, runID string) bool {
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	_, ok := runner.results[runID]
+	return ok
+}
+
+// eventually fails the test unless cond holds within a few seconds.
+func eventually(t *testing.T, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(time.Millisecond)
+	}
+}
+
+// manualClock is a Runner Clock whose timers fire only when fire is called, so
+// a Serve on it polls only when it starts, when it is woken and when fire runs.
+type manualClock struct {
+	mu     sync.Mutex
+	timers []*manualTimer
+}
+
+type manualTimer struct {
+	f    func()
+	done bool
+}
+
+func (c *manualClock) clock() Clock {
+	return Clock{
+		Now: func() time.Time { return time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC) },
+		AfterFunc: func(_ time.Duration, f func()) func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			timer := &manualTimer{f: f}
+			c.timers = append(c.timers, timer)
+			return func() bool {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				stopped := !timer.done
+				timer.done = true
+				return stopped
+			}
+		},
+	}
+}
+
+// pending returns the timers armed and neither fired nor stopped.
+func (c *manualClock) pending() []*manualTimer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var armed []*manualTimer
+	for _, timer := range c.timers {
+		if !timer.done {
+			armed = append(armed, timer)
+		}
+	}
+	return armed
+}
+
+// fire waits for a timer to be armed and fires every armed one.
+func (c *manualClock) fire(t *testing.T) {
+	t.Helper()
+	eventually(t, "an armed timer", func() bool { return len(c.pending()) > 0 })
+	c.mu.Lock()
+	var due []func()
+	for _, timer := range c.timers {
+		if !timer.done {
+			timer.done = true
+			due = append(due, timer.f)
+		}
+	}
+	c.mu.Unlock()
+	for _, f := range due {
+		f()
+	}
+}
+
+// countingStore is a Store that counts its StartSession calls.
+type countingStore struct {
+	Store
+	sessions atomic.Int64
+}
+
+func (s *countingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	s.sessions.Add(1)
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+// keyCounter counts the Handler calls of each idempotency key.
+type keyCounter struct {
+	mu    sync.Mutex
+	calls map[string]int
+}
+
+func (k *keyCounter) handlers() map[string]Handler {
+	count := func(ctx context.Context) {
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if k.calls == nil {
+			k.calls = map[string]int{}
+		}
+		k.calls[IdempotencyKey(ctx)]++
+	}
+	handlers := standardHandlers(&recorder{})
+	for verb, h := range handlers {
+		handlers[verb] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+			count(ctx)
+			return h(ctx, fields)
+		}
+	}
+	return handlers
+}
+
+func (k *keyCounter) snapshot() map[string]int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return maps.Clone(k.calls)
+}
+
+func runInput(runID string) RunInput {
+	in := startInput()
+	in.RunID = runID
+	return in
+}
+
+func TestTwoRunnersOnOneStoreNeverDuplicateAStep(t *testing.T) {
+	store := NewMemoryStore()
+	counter := &keyCounter{}
+	hook := WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) })
+	first := newStoreRunner(t, store, counter.handlers(), WithMaxConcurrentRuns(3), hook)
+	second := newStoreRunner(t, store, counter.handlers(), WithMaxConcurrentRuns(3), hook)
+	const runs = 20
+	ids := make([]string, runs)
+	for i := range ids {
+		id, err := first.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(fmt.Sprintf("run_%02d", i)))
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		ids[i] = id
+	}
+
+	stopFirst, stopSecond := serve(t, first), serve(t, second)
+	for _, id := range ids {
+		if result := awaitRun(t, id, first, second); result.Status != StatusSucceeded {
+			t.Fatalf("run %q = %q, %v; want succeeded", id, result.Status, result.Err)
+		}
+	}
+	stopFirst()
+	stopSecond()
+
+	calls := counter.snapshot()
+	if len(calls) != 2*runs {
+		t.Fatalf("idempotency keys called = %d, want %d", len(calls), 2*runs)
+	}
+	for key, n := range calls {
+		if n != 1 {
+			t.Errorf("key %q called %d times, want once", key, n)
+		}
+	}
+	if due, _ := store.Due(context.Background(), time.Now(), runs); len(due) != 0 {
+		t.Fatalf("Due = %v, want every run stopped", due)
+	}
+}
+
+func TestServeShutdownLeavesARunRunningAndARestartCarriesItOn(t *testing.T) {
+	store := &spyStore{inner: NewMemoryStore()}
+	entered := make(chan struct{})
+	handlers := standardHandlers(&recorder{})
+	handlers["component.mail.send@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	first := newStoreRunner(t, store, handlers, WithSchedulerClock((&manualClock{}).clock()))
+	runID, err := first.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	stop := serve(t, first)
+	<-entered
+	if err := first.Serve(context.Background()); !errors.Is(err, ErrServing) {
+		t.Fatalf("second Serve = %v, want ErrServing", err)
+	}
+	stop()
+
+	commits := store.accepted()
+	for _, c := range commits {
+		if c.schedule == ScheduleFailed || c.schedule == ScheduleSucceeded {
+			t.Fatalf("a commit stopped the run as %q on shutdown", c.schedule)
+		}
+	}
+	if last := commits[len(commits)-1]; last.schedule != ScheduleRunning {
+		t.Fatalf("last commit schedule = %q, want running", last.schedule)
+	}
+	if due, _ := store.Due(context.Background(), time.Now(), 10); !reflect.DeepEqual(due, []string{runID}) {
+		t.Fatalf("Due = %v, want %s released and due", due, runID)
+	}
+	if retained(first, runID) {
+		t.Fatal("the shut-down Runner kept a Result for a run that did not end")
+	}
+
+	counter := &keyCounter{}
+	restarted := newStoreRunner(t, store, counter.handlers(), WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, restarted)
+	if result := awaitRun(t, runID, restarted); result.Status != StatusSucceeded {
+		t.Fatalf("restarted run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if got := len(counter.snapshot()); got != 1 {
+		t.Fatalf("restart called %d Steps, want only the mail Step the shutdown cut short", got)
+	}
+}
+
+func TestAFailedRunNeverComesBackFromDue(t *testing.T) {
+	store := &countingStore{Store: NewMemoryStore()}
+	var mails atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		mails.Add(1)
+		return nil, errors.New("down")
+	}
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock(clock.clock()))
+	stop := serve(t, runner)
+	failed, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("failed"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, failed, runner); result.Status != StatusFailed {
+		t.Fatalf("run = %q, want failed", result.Status)
+	}
+	if due, _ := store.Due(context.Background(), time.Now(), 10); len(due) != 0 {
+		t.Fatalf("Due = %v, want the failed run stopped", due)
+	}
+
+	sessions := store.sessions.Load()
+	for range 3 {
+		clock.fire(t)
+	}
+	stop()
+	if got := mails.Load(); got != 1 {
+		t.Fatalf("mail calls = %d, want 1", got)
+	}
+	if got := store.sessions.Load(); got != sessions {
+		t.Fatalf("sessions started after the run failed = %d, want none", got-sessions)
+	}
+}
+
+func TestALostSessionIsCarriedOnByAnotherRunner(t *testing.T) {
+	store, storeClock := newTestStore()
+	entered, release := make(chan struct{}), make(chan struct{})
+	var mails atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		mails.Add(1)
+		return map[string]any{"sent": "yes"}, nil
+	}
+	stalled := maps.Clone(handlers)
+	stalled["component.crm.lookup@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		close(entered)
+		<-release
+		return map[string]any{"customer": "late"}, nil
+	}
+	first := newStoreRunner(t, store, stalled, WithSchedulerClock((&manualClock{}).clock()))
+	runID, err := first.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	stopFirst := serve(t, first)
+	<-entered
+	storeClock.Advance(testTTL + time.Second)
+
+	second := newStoreRunner(t, store, handlers, WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, second)
+	if result := awaitRun(t, runID, second); result.Status != StatusSucceeded {
+		t.Fatalf("carried-on run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	close(release)
+	stopFirst()
+
+	if retained(first, runID) {
+		t.Fatal("the Runner that lost the Session kept a Result for the run")
+	}
+	if got := mails.Load(); got != 1 {
+		t.Fatalf("mail calls = %d, want 1", got)
+	}
+	if due, _ := store.Due(context.Background(), time.Now(), 10); len(due) != 0 {
+		t.Fatalf("Due = %v, want the run stopped", due)
+	}
+}
+
+func TestServeRunsAtMostMaxConcurrentRuns(t *testing.T) {
+	store := NewMemoryStore()
+	release := make(chan struct{})
+	var active, most atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	lookup := handlers["component.crm.lookup@1"]
+	handlers["component.crm.lookup@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+		n := active.Add(1)
+		defer active.Add(-1)
+		for {
+			m := most.Load()
+			if n <= m || most.CompareAndSwap(m, n) {
+				break
+			}
+		}
+		<-release
+		return lookup(ctx, fields)
+	}
+	runner := newStoreRunner(t, store, handlers, WithMaxConcurrentRuns(2), WithSchedulerClock((&manualClock{}).clock()))
+	var ids []string
+	for i := range 5 {
+		id, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(fmt.Sprintf("run_%d", i)))
+		if err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		ids = append(ids, id)
+	}
+
+	serve(t, runner)
+	eventually(t, "two runs executing", func() bool { return active.Load() == 2 })
+	time.Sleep(20 * time.Millisecond)
+	if got := most.Load(); got != 2 {
+		t.Fatalf("runs executing at once = %d, want 2", got)
+	}
+	close(release)
+	for _, id := range ids {
+		if result := awaitRun(t, id, runner); result.Status != StatusSucceeded {
+			t.Fatalf("run %q = %q, want succeeded", id, result.Status)
+		}
+	}
+	if got := most.Load(); got != 2 {
+		t.Fatalf("runs executing at once = %d, want at most 2", got)
+	}
+}
+
+func TestServeReportsAResumeRefusalOncePerRun(t *testing.T) {
+	store := &countingStore{Store: NewMemoryStore()}
+	submitter := newStoreRunner(t, store, standardHandlers(&recorder{}))
+	runID, err := submitter.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	var mu sync.Mutex
+	var reported []error
+	handlers := standardHandlers(&recorder{})
+	delete(handlers, "component.mail.send@1")
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock(clock.clock()), WithErrorHook(func(id string, err error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if id != runID {
+			t.Errorf("hook run = %q, want %q", id, runID)
+		}
+		reported = append(reported, err)
+	}))
+	// A poll that lands while the last attempt is still in flight skips the run,
+	// so the timer fires until three polls after the first have each retried it.
+	stop := serve(t, runner)
+	eventually(t, "the run retried at each poll", func() bool {
+		if store.sessions.Load() >= 5 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	stop()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reported) != 1 {
+		t.Fatalf("refusals reported = %d, want 1", len(reported))
+	}
+	var missing *MissingHandlersError
+	if !errors.As(reported[0], &missing) {
+		t.Fatalf("refusal = %v, want *MissingHandlersError", reported[0])
+	}
+	if due, _ := store.Due(context.Background(), time.Now(), 10); !reflect.DeepEqual(due, []string{runID}) {
+		t.Fatalf("Due = %v, want the refused run still due", due)
+	}
+}
+
+// staleDueStore is a Store whose Due lists the runs due as it was built,
+// whatever their Schedule is now: the answer a Runner that called Due before
+// another Runner stopped those runs still holds.
+type staleDueStore struct {
+	Store
+	due []string
+}
+
+func (s *staleDueStore) Due(context.Context, time.Time, int) ([]string, error) {
+	return s.due, nil
+}
+
+func TestAStaleDueNeverWalksAFailedRunAgainAndResumeStillRetriesIt(t *testing.T) {
+	store := NewMemoryStore()
+	var mails atomic.Int64
+	handlers := standardHandlers(&recorder{})
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+		if mails.Add(1) == 1 {
+			return nil, errors.New("down")
+		}
+		return send(ctx, fields)
+	}
+	hook := WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) })
+	first := newStoreRunner(t, store, handlers, WithSchedulerClock((&manualClock{}).clock()), hook)
+	runID, err := first.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	stopFirst := serve(t, first)
+	if result := awaitRun(t, runID, first); result.Status != StatusFailed {
+		t.Fatalf("run = %q, %v; want failed", result.Status, result.Err)
+	}
+	stopFirst()
+
+	stale := &countingStore{Store: store}
+	clock := &manualClock{}
+	second := newStoreRunner(t, &staleDueStore{Store: stale, due: []string{runID}}, handlers, WithSchedulerClock(clock.clock()), hook)
+	// A run is in flight until its worker ends, so a third Session started on it
+	// means at least two workers took it and ended without being cancelled.
+	stopSecond := serve(t, second)
+	eventually(t, "the failed run taken at each poll", func() bool {
+		if stale.sessions.Load() >= 3 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+	stopSecond()
+	if got := mails.Load(); got != 1 {
+		t.Fatalf("mail calls = %d, want 1: a stale Due walked the failed run again", got)
+	}
+	if retained(second, runID) {
+		t.Fatal("the Runner holding a stale Due kept a Result for a run it did not end")
+	}
+
+	retrying := newStoreRunner(t, store, handlers, WithSchedulerClock((&manualClock{}).clock()), hook)
+	if err := retrying.Resume(context.Background(), runID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	serve(t, retrying)
+	if result := awaitRun(t, runID, retrying); result.Status != StatusSucceeded {
+		t.Fatalf("resumed run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if got := mails.Load(); got != 2 {
+		t.Fatalf("mail calls = %d, want 2", got)
 	}
 }

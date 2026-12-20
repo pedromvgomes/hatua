@@ -87,6 +87,11 @@ func (s Schedule) valid() bool {
 	return false
 }
 
+// stopped reports whether s is ScheduleSucceeded or ScheduleFailed.
+func (s Schedule) stopped() bool {
+	return s == ScheduleSucceeded || s == ScheduleFailed
+}
+
 // Change is what a Commit records beside the Run State: the run's Schedule
 // after it, and the ids of the Signals it consumed from the run's inbox.
 type Change struct {
@@ -116,15 +121,18 @@ type Change struct {
 // to its backend: one that ignores its context holds the run's goroutine for
 // as long as the backend stalls.
 type Session interface {
-	// Load returns the run's Run State as its last Commit stored it. It fails
-	// with ErrNoRunState when the run has never committed. The Run State's
+	// Load returns the run's Run State and Schedule as its last Commit stored
+	// them. It fails with ErrNoRunState when the run has never committed. A
+	// worker reads the Schedule to tell a run it may walk from one that stopped
+	// after a Due call listed it: a failed run's Run State is unfinished, and
+	// only its Schedule says it is not due. The Run State's
 	// RunID is the run this Session was started on: a resume refuses one naming
 	// any other with a *RunIDMismatchError, because the run id is what every
 	// idempotency key the resumed run hands a Handler is built from.
 	//
 	// The returned Run State shares nothing with the Store: changing it
 	// changes nothing stored.
-	Load(ctx context.Context) (RunState, error)
+	Load(ctx context.Context) (RunState, Schedule, error)
 
 	// Commit is the atomic unit of a run's persistence. In one indivisible
 	// write it replaces the Run State with state, sets the run's Schedule to

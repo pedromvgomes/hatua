@@ -126,7 +126,7 @@ func loadStored(t *testing.T, store Store, runID string) RunState {
 		t.Fatalf("StartSession after the run: %v", err)
 	}
 	defer session.Close(context.Background())
-	state, err := session.Load(context.Background())
+	state, _, err := session.Load(context.Background())
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}

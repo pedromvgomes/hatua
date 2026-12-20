@@ -81,7 +81,7 @@ func journalOf(store *MemoryStore, runID string) []JournalEntry {
 func TestMemoryStoreLoadWithoutCommitIsNoRunState(t *testing.T) {
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if _, err := session.Load(context.Background()); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := session.Load(context.Background()); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load = %v, want ErrNoRunState", err)
 	}
 }
@@ -94,15 +94,18 @@ func TestMemoryStoreCommitThenLoad(t *testing.T) {
 	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("a"), failed("b")}); err != nil {
 		t.Fatalf("first Commit: %v", err)
 	}
-	if err := session.Commit(ctx, 0, testState(1), running, []JournalEntry{succeeded("c")}); err != nil {
+	if err := session.Commit(ctx, 0, testState(1), Change{Schedule: ScheduleFailed}, []JournalEntry{succeeded("c")}); err != nil {
 		t.Fatalf("second Commit: %v", err)
 	}
-	got, err := session.Load(ctx)
+	got, schedule, err := session.Load(ctx)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
 	if got.Version != 1 || got.Vars["n"] != float64(1) {
 		t.Fatalf("Load = %+v, want the second commit's state", got)
+	}
+	if schedule != ScheduleFailed {
+		t.Fatalf("Load schedule = %q, want the second commit's %q", schedule, ScheduleFailed)
 	}
 	journal := journalOf(store, "run-1")
 	if len(journal) != 3 || journal[0].Path != "a" || journal[1].Path != "b" || journal[2].Path != "c" {
@@ -124,7 +127,7 @@ func TestMemoryStoreCopiesWhatItStoresAndReturns(t *testing.T) {
 	state.Vars["n"] = "mutated after commit"
 	entry.Output["k"] = "mutated after commit"
 
-	loaded, err := session.Load(ctx)
+	loaded, _, err := session.Load(ctx)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
@@ -132,7 +135,7 @@ func TestMemoryStoreCopiesWhatItStoresAndReturns(t *testing.T) {
 		t.Fatalf("stored state changed with the caller's: %v", loaded.Vars)
 	}
 	loaded.Vars["n"] = "mutated after load"
-	again, _ := session.Load(ctx)
+	again, _, _ := session.Load(ctx)
 	if again.Vars["n"] != float64(0) {
 		t.Fatalf("stored state changed with a loaded copy: %v", again.Vars)
 	}
@@ -173,7 +176,7 @@ func TestMemoryStoreCommitRefusesAStateVersionThatIsNotExpectedPlusOne(t *testin
 	if err == nil || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Commit = %v, want a plain refusal", err)
 	}
-	if _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load after refused commit = %v, want ErrNoRunState", err)
 	}
 }
@@ -194,7 +197,7 @@ func TestMemoryStoreFailedCommitChangesNothing(t *testing.T) {
 		t.Fatalf("Commit = %v, want ErrVersionConflict", err)
 	}
 
-	got, _ := session.Load(ctx)
+	got, _, _ := session.Load(ctx)
 	if got.Version != 0 {
 		t.Fatalf("state version = %d, want 0", got.Version)
 	}
@@ -355,7 +358,7 @@ func TestMemoryStoreTakeoverAfterExpiry(t *testing.T) {
 	clock.Advance(testTTL)
 
 	next := startSession(t, store, "run-1")
-	got, err := next.Load(ctx)
+	got, _, err := next.Load(ctx)
 	if err != nil || got.Version != 0 {
 		t.Fatalf("takeover Load = %+v, %v; want the committed state", got, err)
 	}
@@ -407,7 +410,7 @@ func TestMemoryStoreCloseKeepsRunState(t *testing.T) {
 	}
 	session.Close(ctx)
 	next := startSession(t, store, "run-1")
-	if got, err := next.Load(ctx); err != nil || got.Version != 0 {
+	if got, _, err := next.Load(ctx); err != nil || got.Version != 0 {
 		t.Fatalf("Load = %+v, %v; want the state Close left", got, err)
 	}
 	if len(journalOf(store, "run-1")) != 1 {
@@ -426,7 +429,7 @@ func TestMemoryStoreASessionThatWritesNothingLeavesNothingBehind(t *testing.T) {
 	ctx := context.Background()
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load = %v, want ErrNoRunState", err)
 	}
 	if _, found, err := session.LoadCheckpoint(ctx, "a"); found || err != nil {
@@ -452,7 +455,7 @@ func TestMemoryStoreCommitRefusesAStateNamingAnotherRun(t *testing.T) {
 	if err == nil || errors.Is(err, ErrVersionConflict) || errors.Is(err, ErrSessionLost) {
 		t.Fatalf("Commit of run-1's state = %v, want a plain refusal", err)
 	}
-	if _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := session.Load(ctx); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load after refused commit = %v, want ErrNoRunState", err)
 	}
 	if runs, _ := storedRuns(store); runs != 0 || journalOf(store, "run-2") != nil {
@@ -467,7 +470,7 @@ func TestMemoryStoreCreatesARunOnItsFirstWrite(t *testing.T) {
 	if err := checkpointed.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
 		t.Fatalf("SaveCheckpoint: %v", err)
 	}
-	if _, err := checkpointed.Load(ctx); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := checkpointed.Load(ctx); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load after only a Checkpoint = %v, want ErrNoRunState", err)
 	}
 	committed := startSession(t, store, "run-2")
@@ -500,7 +503,7 @@ func TestMemoryStoreForgetRemovesARun(t *testing.T) {
 		t.Fatalf("after Forget: %d runs, %d holders; want nothing", runs, holders)
 	}
 	next := startSession(t, store, "run-1")
-	if _, err := next.Load(ctx); !errors.Is(err, ErrNoRunState) {
+	if _, _, err := next.Load(ctx); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load after Forget = %v, want ErrNoRunState", err)
 	}
 	if _, found, _ := next.LoadCheckpoint(ctx, "a"); found {
@@ -521,7 +524,7 @@ func TestMemoryStoreForgetIsRefusedWhileASessionHoldsTheRun(t *testing.T) {
 	if err := store.Forget("run-1"); !errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Forget while held = %v, want ErrSessionHeld", err)
 	}
-	if got, err := session.Load(ctx); err != nil || got.Version != 0 {
+	if got, _, err := session.Load(ctx); err != nil || got.Version != 0 {
 		t.Fatalf("Load after a refused Forget = %+v, %v; want the state intact", got, err)
 	}
 
@@ -557,7 +560,7 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 func assertSessionLost(t *testing.T, session Session) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := session.Load(ctx); !errors.Is(err, ErrSessionLost) {
+	if _, _, err := session.Load(ctx); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("Load = %v, want ErrSessionLost", err)
 	}
 	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("lost")}); !errors.Is(err, ErrSessionLost) {
@@ -624,7 +627,7 @@ func TestMemoryStoreConcurrentCommitsAdmitExactlyOneWriterPerVersion(t *testing.
 			if _, _, err := session.LoadCheckpoint(ctx, path); err != nil {
 				t.Errorf("LoadCheckpoint: %v", err)
 			}
-			if _, err := session.Load(ctx); err != nil && !errors.Is(err, ErrNoRunState) {
+			if _, _, err := session.Load(ctx); err != nil && !errors.Is(err, ErrNoRunState) {
 				t.Errorf("Load: %v", err)
 			}
 		}()

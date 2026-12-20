@@ -181,17 +181,17 @@ func (m *memorySession) guard(ctx context.Context) error {
 }
 
 // Load implements Session.
-func (m *memorySession) Load(ctx context.Context) (RunState, error) {
+func (m *memorySession) Load(ctx context.Context) (RunState, Schedule, error) {
 	m.store.mu.Lock()
 	defer m.store.mu.Unlock()
 	if err := m.guard(ctx); err != nil {
-		return RunState{}, err
+		return RunState{}, "", err
 	}
 	run := m.store.run(m.runID, false)
 	if run == nil || run.state == nil {
-		return RunState{}, ErrNoRunState
+		return RunState{}, "", ErrNoRunState
 	}
-	return run.state.clone(), nil
+	return run.state.clone(), run.schedule, nil
 }
 
 // Commit implements Session. Every check runs before anything is written, so a

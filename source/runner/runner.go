@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	hatua "hatua.dev/go"
@@ -125,10 +126,10 @@ func WithSchedulerClock(clock Clock) RunnerOption {
 	return runnerOption(func(c *runnerConfig) { c.clock = clock })
 }
 
-// Runner queues Workflow Definitions as runs on a Store and reports how they
-// end. It holds an Engine, which validates a definition and executes a run, and
-// the queue the Store keeps: Submit puts a run on it, and Resume puts a failed
-// one back.
+// Runner queues Workflow Definitions as runs on a Store, executes them and
+// reports how they end. It holds an Engine, which validates a definition and
+// executes a run, and the queue the Store keeps: Submit puts a run on it,
+// Resume puts a failed one back, and Serve takes due runs off it.
 //
 // A Runner is safe for concurrent use.
 type Runner struct {
@@ -139,6 +140,10 @@ type Runner struct {
 	errorHook      func(runID string, err error)
 	awaitRetention int
 	clock          Clock
+
+	// serving is set while Serve runs, and wake tells it a run was queued.
+	serving atomic.Bool
+	wake    chan struct{}
 
 	// results is guarded by mu. order lists the runs it holds, oldest first,
 	// and waiting the Await callers' rendezvous by run.
@@ -200,6 +205,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 		errorHook:      cfg.errorHook,
 		awaitRetention: cfg.awaitRetention,
 		clock:          cfg.clock,
+		wake:           make(chan struct{}, 1),
 		results:        map[string]Result{},
 		waiting:        map[string]*awaited{},
 	}, nil
@@ -208,7 +214,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 // Submit validates def, commits the run's initial Run State, holding def
 // sealed as its snapshot, with the Schedule ScheduleQueued, and returns the
 // run's id: in.RunID when it is set, a generated one otherwise. It does not
-// wait for the run.
+// wait for the run; a Serve running on the Runner polls for it at once.
 //
 // A run whose id already exists is returned as it is: Submit compares nothing
 // of def or in against it, and validates neither, so a Host retrying a Submit
@@ -237,7 +243,7 @@ func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		return "", fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
 	}
 	defer closeSession(ctx, session, e.sessionTTL)
-	if _, err := session.Load(ctx); err == nil {
+	if _, _, err := session.Load(ctx); err == nil {
 		return runID, nil
 	} else if !errors.Is(err, ErrNoRunState) {
 		return "", fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
@@ -259,20 +265,22 @@ func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		}
 		return "", fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
+	signal(r.wake)
 	return runID, nil
 }
 
 // Resume puts the run runID back on the queue with the Schedule ScheduleQueued,
 // its Run State otherwise as its last Commit left it: the way to carry on a run
-// that failed. It refuses, queueing nothing:
+// that failed, which a Serve running on the Runner polls for at once. It
+// refuses, queueing nothing:
 //
 //   - an empty runID: ErrNoRunID;
 //   - a run no Run State is stored for: ErrNoRunState;
 //   - a run that succeeded: ErrRunFinished;
 //   - a run another Session holds: ErrSessionHeld.
 //
-// A Run State does not say which unfinished Schedule it was left at, so Resume
-// queues a run that is queued, running or parked as it does a failed one.
+// Resume queues a run that is queued, running or parked as it does a failed
+// one.
 func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if runID == "" {
 		return ErrNoRunID
@@ -285,7 +293,7 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 		return fmt.Errorf("runner: resume run %q: start execution session: %w", runID, err)
 	}
 	defer closeSession(ctx, session, e.sessionTTL)
-	state, err := session.Load(ctx)
+	state, _, err := session.Load(ctx)
 	if err != nil {
 		return fmt.Errorf("runner: resume run %q: load run state: %w", runID, err)
 	}
@@ -302,6 +310,7 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
 		return fmt.Errorf("runner: resume run %q: queue run: %w", runID, err)
 	}
+	signal(r.wake)
 	return nil
 }
 
