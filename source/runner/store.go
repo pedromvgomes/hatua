@@ -10,10 +10,11 @@ import (
 // what the engine asks of a backend, so a Host implements it over whatever it
 // already runs — a database, a key-value store, memory.
 //
-// A Store is reached only through a Session, which owns one run's execution
-// exclusively while it lives. Two workers never write the same run: the
-// session fences the stale one out, and the version compare-and-set on Commit
-// refuses its write even when the fence is late.
+// A run is written and loaded only through a Session, which owns one run's
+// execution exclusively while it lives. Two workers never write the same run:
+// the session fences the stale one out, and the version compare-and-set on
+// Commit refuses its write even when the fence is late. Lookup and Due read
+// without a Session, and what they say may be stale the instant they return.
 //
 // A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
 // what it is given, and a caller handles the sensitivity of what it saves.
@@ -37,6 +38,21 @@ type Store interface {
 	// Starting a Session reads and writes no Run State: a run that has never
 	// committed has a Session and no Run State until its first Commit.
 	StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error)
+
+	// Lookup reports whether a Run State is stored for runID, and the Schedule
+	// its last Commit stored, without taking a Session: it reads through any
+	// Session that holds the run and leaves it held. A run that has a Session
+	// and has never committed has no Run State, and found is false. What it
+	// reports may be stale the instant it returns, since a holder may commit
+	// at any moment.
+	//
+	// A Submit that finds the run's Session held reads it to tell an existing
+	// run from a concurrent Submit of the same id that has not committed, which
+	// it reports as ErrSubmitContended rather than as a run it cannot vouch for.
+	//
+	// A Runner bounds each call by a Session ttl through ctx; the bound holds
+	// only for a Store that honours its context.
+	Lookup(ctx context.Context, runID string) (schedule Schedule, found bool, err error)
 
 	// Due returns the ids of at most limit runs a worker may take, the run whose
 	// Schedule changed longest ago first. A run is due when it has no live

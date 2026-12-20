@@ -290,6 +290,37 @@ func TestMemoryStoreStartSessionFailsWhileHeld(t *testing.T) {
 	}
 }
 
+// Lookup reads a run through the Session that holds it and leaves it held: a
+// run with a Session and no Commit is not found, and one with a Commit reports
+// the Schedule it stored.
+func TestMemoryStoreLookupReadsWithoutASessionAndLeavesTheHoldInPlace(t *testing.T) {
+	store, _ := newTestStore()
+	ctx := context.Background()
+	session := startSession(t, store, "run-1")
+
+	if schedule, found, err := store.Lookup(ctx, "run-1"); err != nil || found || schedule != "" {
+		t.Fatalf("Lookup of a held run never committed = %q, %v, %v; want nothing found", schedule, found, err)
+	}
+	if err := session.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	if _, found, _ := store.Lookup(ctx, "run-1"); found {
+		t.Fatal("Lookup found a run with a Checkpoint and no Run State")
+	}
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), Change{Schedule: ScheduleParked}, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	if schedule, found, err := store.Lookup(ctx, "run-1"); err != nil || !found || schedule != ScheduleParked {
+		t.Fatalf("Lookup of a committed run = %q, %v, %v; want parked", schedule, found, err)
+	}
+	if err := session.Renew(ctx); err != nil {
+		t.Fatalf("Renew after Lookup = %v, want the Session still held", err)
+	}
+	if _, found, err := store.Lookup(ctx, "run-2"); err != nil || found {
+		t.Fatalf("Lookup of an unknown run = %v, %v; want nothing found", found, err)
+	}
+}
+
 func TestMemoryStoreStartSessionRejectsNonPositiveTTL(t *testing.T) {
 	store, _ := newTestStore()
 	for _, ttl := range []time.Duration{0, -time.Second} {
@@ -548,6 +579,9 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 	}
 	if _, err := store.StartSession(ctx, "run-2", testTTL); !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartSession = %v, want context.Canceled", err)
+	}
+	if _, found, err := store.Lookup(ctx, "run-1"); !errors.Is(err, context.Canceled) || found {
+		t.Fatalf("Lookup = %v, %v; want nothing found and context.Canceled", found, err)
 	}
 	commitSchedule(t, store, "queued", ScheduleQueued, true)
 	if ids, err := store.Due(ctx, time.Time{}, 10); !errors.Is(err, context.Canceled) || ids != nil {

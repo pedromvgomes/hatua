@@ -45,6 +45,13 @@ var (
 	ErrAwaitRetention = errors.New("runner: await retention must be at least 1")
 )
 
+// ErrSubmitContended reports a Submit that found the run's Session held and no
+// Run State stored: a Submit of the same id on another Runner is in flight and
+// has not committed. Whether the run comes to exist depends on that Submit, so
+// the caller retries with the same RunInput.RunID. It matches ErrSessionHeld
+// with errors.Is.
+var ErrSubmitContended = fmt.Errorf("runner: a submit of the run is in flight elsewhere: %w", ErrSessionHeld)
+
 // Clock is the Runner's source of time: Now reads it, and AfterFunc runs f once
 // d has passed on it, returning a stop that cancels f and reports whether it
 // did so before f started. A Host gives its own to drive a Runner's timers
@@ -246,7 +253,11 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 // of def or in against it, and validates neither, so a Host retrying a Submit
 // that may have landed gets the run it made. A Submit of a run id this Runner is
 // already submitting waits for that Submit, or for ctx to end, and returns what
-// it returned. A run whose Session another holder has is returned as existing.
+// it returned. A run whose Session another holder has is returned as existing
+// when Store.Lookup finds its Run State. When it finds none, the holder is a
+// Submit of the same id on another Runner that has not committed, and Submit
+// returns the run's id with ErrSubmitContended: a retry once that Submit ends
+// returns the run, or creates it if that Submit failed.
 //
 // Submit refuses, before it runs a Step, and returns the error, queueing nothing: an invalid definition, a
 // Trigger the definition does not declare, a payload that does not fit it, a
@@ -311,8 +322,9 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 // create commits the initial Run State of the run in.RunID unless one exists.
 // Its Session is closed when it returns, so the Serve that Submit's wake starts
 // a poll on finds the run due: a poll that lands while the Session is live
-// skips the run until the next interval. unknown is set with an error from the
-// Commit that creates the run, which may have stored it.
+// skips the run until the next interval. unknown is set with an error after
+// which the run may yet be stored: one from the Commit that creates the run, and
+// ErrSubmitContended.
 func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) (unknown bool, err error) {
 	runID := in.RunID
 	ctx, end := enterRun(ctx, runID)
@@ -322,10 +334,18 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 	e := r.engine
 	session, err := e.store.StartSession(ctx, runID, e.sessionTTL)
 	if errors.Is(err, ErrSessionHeld) {
-		// A holder other than a Submit on this Runner is taken to be executing an
-		// existing run. A Submit of the same id on another Runner that holds the
-		// Session and then fails is not told apart: the Store offers no read
-		// without a Session.
+		// The holder is a worker on an existing run, or a Submit of the same id
+		// on another Runner that may not have committed and may yet fail. Only a
+		// stored Run State is a run this Submit can vouch for.
+		lookupCtx, cancel := context.WithTimeout(ctx, e.sessionTTL)
+		defer cancel()
+		_, found, err := e.store.Lookup(lookupCtx, runID)
+		if err != nil {
+			return false, fmt.Errorf("runner: submit run %q: look up run: %w", runID, err)
+		}
+		if !found {
+			return true, fmt.Errorf("%w: run %q", ErrSubmitContended, runID)
+		}
 		return false, nil
 	}
 	if err != nil {

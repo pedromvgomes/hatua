@@ -90,6 +90,20 @@ func (s *MemoryStore) StartSession(ctx context.Context, runID string, ttl time.D
 	return session, nil
 }
 
+// Lookup implements Store.
+func (s *MemoryStore) Lookup(ctx context.Context, runID string) (Schedule, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[runID]
+	if run == nil || run.state == nil {
+		return "", false, nil
+	}
+	return run.schedule, true, nil
+}
+
 // Forget removes everything stored for runID: its Run State, its journal and
 // its Checkpoints. It refuses with ErrSessionHeld while a live Session holds
 // the run; a Session that has lapsed is lost for good, as a takeover would

@@ -7,11 +7,11 @@ import (
 	"time"
 )
 
-// submitRetriedDuringTheFirst submits order-7 twice on runner, the second while
-// the first is inside its Commit, which store holds until the second has either
-// returned or had time to start waiting, and then lets end. It returns the error
-// of the first and the outcome of the second.
-func submitRetriedDuringTheFirst(t *testing.T, runner *Runner, store *spyStore, end error) (firstErr error, retryID string, retryErr error) {
+// submitRetriedDuringTheFirst submits order-7 on first and then on retry, the
+// second while the first is inside its Commit, which store holds until the
+// second has either returned or had time to start waiting, and then lets end. It
+// returns the error of the first and the outcome of the second.
+func submitRetriedDuringTheFirst(t *testing.T, first, retry *Runner, store *spyStore, end error) (firstErr error, retryID string, retryErr error) {
 	t.Helper()
 	entered := make(chan struct{})
 	release := make(chan struct{})
@@ -29,10 +29,10 @@ func submitRetriedDuringTheFirst(t *testing.T, runner *Runner, store *spyStore, 
 	in.RunID = "order-7"
 	ctx := context.Background()
 
-	first := make(chan error, 1)
+	firstDone := make(chan error, 1)
 	go func() {
-		_, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), in)
-		first <- err
+		_, err := first.Submit(ctx, loadDefinition(t, flowDefinition), in)
+		firstDone <- err
 	}()
 	<-entered
 
@@ -40,21 +40,21 @@ func submitRetriedDuringTheFirst(t *testing.T, runner *Runner, store *spyStore, 
 		id  string
 		err error
 	}
-	retry := make(chan outcome, 1)
+	retryDone := make(chan outcome, 1)
 	go func() {
-		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), in)
-		retry <- outcome{id, err}
+		id, err := retry.Submit(ctx, loadDefinition(t, flowDefinition), in)
+		retryDone <- outcome{id, err}
 	}()
 
 	var got outcome
 	select {
-	case got = <-retry:
+	case got = <-retryDone:
 		close(release)
 	case <-time.After(50 * time.Millisecond):
 		close(release)
-		got = <-retry
+		got = <-retryDone
 	}
-	return <-first, got.id, got.err
+	return <-firstDone, got.id, got.err
 }
 
 // storedRunState loads the Run State of runID straight from store's MemoryStore.
@@ -78,7 +78,7 @@ func TestSubmitRetriedWhileTheFirstFailsReturnsTheFirstsError(t *testing.T) {
 	runner, store := newTestRunner(t, standardHandlers(&recorder{}))
 	refused := errors.New("store refuses the commit")
 
-	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, runner, store, refused)
+	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, runner, runner, store, refused)
 
 	if !errors.Is(firstErr, refused) {
 		t.Fatalf("first Submit = %v, want the store's refusal", firstErr)
@@ -94,7 +94,7 @@ func TestSubmitRetriedWhileTheFirstFailsReturnsTheFirstsError(t *testing.T) {
 func TestSubmitRetriedWhileTheFirstSucceedsReturnsTheSameRunCommittedOnce(t *testing.T) {
 	runner, store := newTestRunner(t, standardHandlers(&recorder{}))
 
-	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, runner, store, nil)
+	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, runner, runner, store, nil)
 
 	if firstErr != nil {
 		t.Fatalf("first Submit: %v", firstErr)
@@ -107,6 +107,57 @@ func TestSubmitRetriedWhileTheFirstSucceedsReturnsTheSameRunCommittedOnce(t *tes
 	}
 	if err := storedRunState(t, store, "order-7"); err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+}
+
+// twoRunners returns two Runners queueing on one spyStore, as two processes
+// sharing a Host's Store do.
+func twoRunners(t *testing.T) (a, b *Runner, store *spyStore) {
+	t.Helper()
+	store = &spyStore{inner: NewMemoryStore()}
+	return newStoreRunner(t, store, standardHandlers(&recorder{})),
+		newStoreRunner(t, store, standardHandlers(&recorder{})), store
+}
+
+// A Submit retried on a second Runner while the first Runner's Submit holds the
+// run's Session and has not committed cannot tell whether the run will exist, so
+// it returns ErrSubmitContended with the run id: acknowledging the run leaves a
+// caller to Await one that is never stored when the first Submit fails.
+func TestSubmitOnAnotherRunnerWhileTheFirstFailsIsContendedAndStoresNothing(t *testing.T) {
+	a, b, store := twoRunners(t)
+	refused := errors.New("store refuses the commit")
+
+	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, a, b, store, refused)
+
+	if !errors.Is(firstErr, refused) {
+		t.Fatalf("first Submit = %v, want the store's refusal", firstErr)
+	}
+	if !errors.Is(retryErr, ErrSubmitContended) || !errors.Is(retryErr, ErrSessionHeld) || retryID != "order-7" {
+		t.Fatalf("retried Submit = %q, %v; want ErrSubmitContended matching ErrSessionHeld and the run id", retryID, retryErr)
+	}
+	if err := storedRunState(t, store, "order-7"); !errors.Is(err, ErrNoRunState) {
+		t.Fatalf("Load = %v, want ErrNoRunState", err)
+	}
+}
+
+func TestSubmitOnAnotherRunnerWhileTheFirstSucceedsIsContendedAndARetryReturnsTheRun(t *testing.T) {
+	a, b, store := twoRunners(t)
+
+	firstErr, retryID, retryErr := submitRetriedDuringTheFirst(t, a, b, store, nil)
+
+	if firstErr != nil {
+		t.Fatalf("first Submit: %v", firstErr)
+	}
+	if !errors.Is(retryErr, ErrSubmitContended) || retryID != "order-7" {
+		t.Fatalf("retried Submit = %q, %v; want ErrSubmitContended and the run id", retryID, retryErr)
+	}
+	in := startInput()
+	in.RunID = "order-7"
+	if id, err := b.Submit(context.Background(), loadDefinition(t, flowDefinition), in); err != nil || id != "order-7" {
+		t.Fatalf("Submit once the first ended = %q, %v; want order-7 and no error", id, err)
+	}
+	if got := len(store.accepted()); got != 1 {
+		t.Fatalf("commits = %d, want 1", got)
 	}
 }
 

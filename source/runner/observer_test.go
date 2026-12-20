@@ -689,8 +689,8 @@ func TestARunRefusedBeforeItsWalkTellsObserversNothing(t *testing.T) {
 		t.Fatalf("Submit with an unknown trigger = %v", err)
 	}
 	held := startSession(t, store, "run_1")
-	if _, err := engine.Submit(context.Background(), def, startInput()); err != nil {
-		t.Fatalf("Submit on a held Session = %v, want it skipped silently", err)
+	if _, err := engine.Submit(context.Background(), def, startInput()); !errors.Is(err, ErrSubmitContended) {
+		t.Fatalf("Submit on a held Session with no run state = %v, want ErrSubmitContended", err)
 	}
 	_ = held.Close(context.Background())
 	if _, err := engine.Resume(context.Background(), "run_2"); !errors.Is(err, ErrNoRunState) {

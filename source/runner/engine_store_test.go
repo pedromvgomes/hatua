@@ -54,6 +54,10 @@ func (s *spyStore) Due(ctx context.Context, now time.Time, limit int) ([]string,
 	return s.inner.Due(ctx, now, limit)
 }
 
+func (s *spyStore) Lookup(ctx context.Context, runID string) (Schedule, bool, error) {
+	return s.inner.Lookup(ctx, runID)
+}
+
 // accepted returns a copy of the Commits accepted so far.
 func (s *spyStore) accepted() []spyCommit {
 	s.mu.Lock()
@@ -651,7 +655,9 @@ func TestACommitRefusedForAVersionConflictEndsTheRunAsALostSession(t *testing.T)
 	}
 }
 
-func TestSubmitSkipsARunWhoseSessionIsHeldAndReturnsOneWhoseRunStateExists(t *testing.T) {
+// A Submit that finds the run's Session held vouches only for a stored Run
+// State: a holder with none may be a Submit elsewhere that is yet to fail.
+func TestSubmitOfAHeldRunIsContendedUntilItsRunStateExistsAndThenReturnsIt(t *testing.T) {
 	store, _ := newSpyStore()
 	rec := &recorder{}
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
@@ -661,8 +667,8 @@ func TestSubmitSkipsARunWhoseSessionIsHeldAndReturnsOneWhoseRunStateExists(t *te
 	if err != nil {
 		t.Fatalf("StartSession: %v", err)
 	}
-	if runID, err := engine.Submit(context.Background(), def, startInput()); err != nil || runID != "run_1" {
-		t.Fatalf("Submit while held = %q, %v; want run_1 and no error", runID, err)
+	if _, err := engine.Submit(context.Background(), def, startInput()); !errors.Is(err, ErrSubmitContended) || !errors.Is(err, ErrSessionHeld) {
+		t.Fatalf("Submit while held with no run state = %v, want ErrSubmitContended matching ErrSessionHeld", err)
 	}
 	if got := len(store.accepted()); got != 0 {
 		t.Fatalf("commits while held = %d, want none", got)
@@ -672,8 +678,20 @@ func TestSubmitSkipsARunWhoseSessionIsHeldAndReturnsOneWhoseRunStateExists(t *te
 	if _, err := engine.Run(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("first Run: %v", err)
 	}
+	commits := len(store.accepted())
+	held, err = store.StartSession(context.Background(), "run_1", testTTL)
+	if err != nil {
+		t.Fatalf("StartSession on the existing run: %v", err)
+	}
+	if runID, err := engine.Submit(context.Background(), def, startInput()); err != nil || runID != "run_1" {
+		t.Fatalf("Submit of the existing run while held = %q, %v; want run_1 and no error", runID, err)
+	}
+	held.Close(context.Background())
 	if runID, err := engine.Submit(context.Background(), def, startInput()); err != nil || runID != "run_1" {
 		t.Fatalf("second Submit = %q, %v; want run_1 and no error", runID, err)
+	}
+	if got := len(store.accepted()); got != commits {
+		t.Fatalf("commits = %d, want %d: a Submit of an existing run writes nothing", got, commits)
 	}
 	if got := rec.verbs(); !slices.Equal(got, []string{"component.crm.lookup@1", "component.mail.send@1"}) {
 		t.Fatalf("handlers called = %v, want only the first run's", got)
