@@ -50,6 +50,13 @@ The runner seals what a manifest declares secret. A **Handler** that copies a se
 copies one into a variable, stores it in plaintext, because the runner cannot tell a secret from any other string once it
 leaves the field. A **Host** that needs those closed encrypts in its **Store**.
 
+A step's recorded error, message and payload alike, is persisted as the **Handler** returned it, so an error that quotes a
+secret it received is stored in plaintext.
+
+The **Store** is trusted for integrity. The scope binds a sealed value to its run, position, field and `use`, not to the
+rest of the stored definition, so whoever can write the **Store** can change a step's other fields and keep its sealed
+value, which a resume then opens into the changed step.
+
 ## Considered options
 
 - **Encrypting inside the Store.** The runner's guarantee would depend on a backend it does not see, and a **Store**
