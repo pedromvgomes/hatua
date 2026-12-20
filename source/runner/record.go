@@ -383,7 +383,7 @@ func (r *record) progress(w *walk, step hatua.Step) []StepRecord {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return r.accountLocked(w, step)
+	return r.accountLocked(w, step, true)
 }
 
 // loopProgress is the loop step's own account in the list w stands in, without
@@ -403,7 +403,7 @@ func (r *record) loopProgress(w *walk, step hatua.Step) []StepRecord {
 	}
 	own := *entry
 	own.iterations = nil
-	return []StepRecord{own.stored()}
+	return []StepRecord{own.stored(true)}
 }
 
 // completed is progress for step succeeding at the instant at with output:
@@ -419,7 +419,7 @@ func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at t
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	account := r.accountLocked(w, step)
+	account := r.accountLocked(w, step, false)
 	if account == nil {
 		return nil
 	}
@@ -436,24 +436,20 @@ func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at t
 			child.Status = hatua.StepSkipped
 		}
 	}
-	for i := range account {
-		for j := range account[i].Passes {
-			account[i].Passes[j].Steps = nil
-		}
-	}
 	return account
 }
 
-// accountLocked is progress for a caller holding mu.
-func (r *record) accountLocked(w *walk, step hatua.Step) []StepRecord {
+// accountLocked is progress for a caller holding mu. withBodies says whether a
+// loop's passes keep their body's accounts.
+func (r *record) accountLocked(w *walk, step hatua.Step, withBodies bool) []StepRecord {
 	entry := r.entry(w, step)
 	if entry == nil {
 		return nil
 	}
-	account := []StepRecord{entry.stored()}
+	account := []StepRecord{entry.stored(withBodies)}
 	for _, child := range flatChildren(step) {
 		if entry := r.entry(w, child); entry != nil {
-			account = append(account, entry.stored())
+			account = append(account, entry.stored(withBodies))
 		}
 	}
 	return account
@@ -479,8 +475,9 @@ func (r *record) restore(w *walk, account []StepRecord) {
 	r.changed()
 }
 
-// stored is the entry as a Run State keeps it.
-func (e *stepEntry) stored() StepRecord {
+// stored is the entry as a Run State keeps it. Without bodies a loop's passes
+// carry no Steps, and the pass bodies are never visited.
+func (e *stepEntry) stored(withBodies bool) StepRecord {
 	out := StepRecord{
 		ID:         e.id,
 		Status:     e.status,
@@ -491,8 +488,10 @@ func (e *stepEntry) stored() StepRecord {
 	}
 	for _, pass := range e.iterations {
 		stored := PassRecord{Index: pass.index, Status: pass.status, DurationMS: pass.durationMS, Error: storedError(pass.err)}
-		for _, step := range pass.steps.steps {
-			stored.Steps = append(stored.Steps, step.stored())
+		if withBodies {
+			for _, step := range pass.steps.steps {
+				stored.Steps = append(stored.Steps, step.stored(true))
+			}
 		}
 		out.Passes = append(out.Passes, stored)
 	}
