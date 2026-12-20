@@ -1,5 +1,5 @@
 ---
-about: "A sealed secret value is authenticated against its run id, its position in the definition, its field key and its use, so reordering steps of a stored definition makes every sealed value after the change unopenable"
+about: "A sealed secret value is authenticated against its run id, its position in the definition, its field key and its use, so an edit that inserts, removes or reorders steps makes unopenable the sealed values whose position it changes"
 saw:
   - source/runner/secrets.go
   - source/runner/aesgcm.go
