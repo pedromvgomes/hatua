@@ -6,11 +6,15 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/fips140"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
 )
+
+// versionOneEnvelope is the hex of the hand-built version-1 value below.
+const versionOneEnvelope = "01026b31070707070707070707070707fe98c7c866d8d48c69f66559c8b402b2d384f5b60f0e61fad81b59e1d3c77e7ccadeb26d2c5acb"
 
 const sealerPlaintext = "sk-live-plaintext-token"
 
@@ -120,11 +124,20 @@ func TestAESGCMSealerCarriesItsNonceRightAfterTheHeader(t *testing.T) {
 
 // A value laid out by hand — header, a fixed nonce, then GCM's ciphertext and
 // tag under that nonce — is the documented version-1 envelope, and Open reads
-// it whichever AEAD constructor Seal uses.
+// it whichever AEAD constructor Seal uses. The associated data is spelled out
+// byte by byte and the envelope is compared with a frozen hex literal, so a
+// change to the associated-data encoding or the header layout fails here
+// instead of silently making every stored version-1 value unopenable.
 func TestAESGCMSealerOpensAHandBuiltVersionOneValue(t *testing.T) {
 	key := testKey(1)
 	header := []byte{aesgcmVersion, 2, 'k', '1'}
 	nonce := bytes.Repeat([]byte{7}, aesgcmNonceSize)
+	// The header, then run id, position, field and use, each after its uvarint length.
+	aad := []byte{1, 2, 'k', '1'}
+	aad = append(aad, append([]byte{0x05}, "run_1"...)...)
+	aad = append(aad, append([]byte{0x08}, "steps[0]"...)...)
+	aad = append(aad, append([]byte{0x05}, "token"...)...)
+	aad = append(aad, append([]byte{0x16}, "component.vault.call@1"...)...)
 	var sealed []byte
 	// GODEBUG=fips140=only refuses a caller's nonce; building the fixture is
 	// the one place that needs one.
@@ -137,8 +150,11 @@ func TestAESGCMSealerOpensAHandBuiltVersionOneValue(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		sealed = aead.Seal(append(bytes.Clone(header), nonce...), nonce, []byte(sealerPlaintext), aesgcmAAD(header, testScope))
+		sealed = aead.Seal(append(bytes.Clone(header), nonce...), nonce, []byte(sealerPlaintext), aad)
 	})
+	if got := hex.EncodeToString(sealed); got != versionOneEnvelope {
+		t.Fatalf("envelope = %s, want %s", got, versionOneEnvelope)
+	}
 	s := newTestSealer(t, map[string][]byte{"k1": key}, "k1")
 	got, err := s.Open(context.Background(), testScope, sealed)
 	if err != nil {
