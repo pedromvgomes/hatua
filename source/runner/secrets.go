@@ -29,10 +29,10 @@ var secretEncoding = base64.RawURLEncoding
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value string) (string, error) {
+	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value string) (text string, err error) {
 		sealed, err := sealer.Seal(ctx, scope, []byte(value))
 		if err != nil {
-			return "", err
+			return
 		}
 		return secretEncoding.EncodeToString(sealed), nil
 	})
@@ -50,14 +50,14 @@ func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, runID, true, func(scope SecretScope, value string) (string, error) {
+	return turnSecrets(def, manifests, runID, true, func(scope SecretScope, value string) (text string, err error) {
 		sealed, err := secretEncoding.DecodeString(value)
 		if err != nil {
-			return "", err
+			return
 		}
 		plaintext, err := sealer.Open(ctx, scope, sealed)
 		if err != nil {
-			return "", err
+			return
 		}
 		return string(plaintext), nil
 	})

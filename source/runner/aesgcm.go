@@ -51,6 +51,8 @@ var (
 type AESGCMSealer struct {
 	keys   map[string][]byte
 	active string
+	// header is aesgcmHeader(active), the start of every value Seal seals.
+	header []byte
 }
 
 // NewAESGCMSealer returns an AESGCMSealer that seals under the key keyring
@@ -66,22 +68,24 @@ func NewAESGCMSealer(keyring map[string][]byte, active string) (*AESGCMSealer, e
 		return nil, fmt.Errorf("%w: it holds no key", ErrInvalidKeyring)
 	}
 	keys := make(map[string][]byte, len(keyring))
+	var header []byte
 	for id, key := range keyring {
-		if id == "" {
-			return nil, fmt.Errorf("%w: a key id is empty", ErrInvalidKeyring)
-		}
-		if len(id) > aesgcmMaxKeyID {
-			return nil, fmt.Errorf("%w: a key id is %d bytes, more than %d", ErrInvalidKeyring, len(id), aesgcmMaxKeyID)
+		idHeader, err := aesgcmHeader(id)
+		if err != nil {
+			return nil, err
 		}
 		if len(key) != aesgcmKeySize {
 			return nil, fmt.Errorf("%w: key %q is %d bytes, not %d", ErrInvalidKeyring, id, len(key), aesgcmKeySize)
 		}
 		keys[id] = append([]byte(nil), key...)
+		if id == active {
+			header = idHeader
+		}
 	}
-	if _, ok := keys[active]; !ok {
+	if header == nil {
 		return nil, fmt.Errorf("%w: it holds no key for the active key id %q", ErrInvalidKeyring, active)
 	}
-	return &AESGCMSealer{keys: keys, active: active}, nil
+	return &AESGCMSealer{keys: keys, active: active, header: header}, nil
 }
 
 // Seal encrypts plaintext under the active key for scope, with a fresh random
@@ -91,16 +95,27 @@ func (s *AESGCMSealer) Seal(_ context.Context, scope SecretScope, plaintext []by
 	if err != nil {
 		return nil, err
 	}
-	header := 2 + len(s.active)
-	out := make([]byte, header+aesgcmNonceSize, header+aesgcmNonceSize+len(plaintext)+aesgcmTagSize)
-	out[0] = aesgcmVersion
-	out[1] = byte(len(s.active))
-	copy(out[2:], s.active)
-	nonce := out[header:]
+	nonce := make([]byte, aesgcmNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
 		return nil, fmt.Errorf("runner: seal: read a nonce: %w", err)
 	}
-	return aead.Seal(out, nonce, plaintext, aesgcmAAD(out[:header], scope)), nil
+	out := append(append([]byte(nil), s.header...), nonce...)
+	return aead.Seal(out, nonce, plaintext, aesgcmAAD(s.header, scope)), nil
+}
+
+// aesgcmHeader is the header of every value sealed under the key id keyID:
+// the version, the key id's length and the key id. It fails with an error
+// wrapping ErrInvalidKeyring when keyID is empty or longer than the one-byte
+// length field holds.
+func aesgcmHeader(keyID string) ([]byte, error) {
+	size := len(keyID)
+	if size == 0 {
+		return nil, fmt.Errorf("%w: a key id is empty", ErrInvalidKeyring)
+	}
+	if size > aesgcmMaxKeyID {
+		return nil, fmt.Errorf("%w: a key id is %d bytes, more than %d", ErrInvalidKeyring, size, aesgcmMaxKeyID)
+	}
+	return append([]byte{aesgcmVersion, uint8(size)}, keyID...), nil
 }
 
 // Open decrypts a value Seal sealed for scope, under the key the value names.
@@ -112,7 +127,8 @@ func (s *AESGCMSealer) Open(_ context.Context, scope SecretScope, sealed []byte)
 	if sealed[0] != aesgcmVersion {
 		return nil, fmt.Errorf("%w: its version is not one this sealer reads", ErrUnsealable)
 	}
-	if len(sealed) < 2 {
+	// A version byte alone has no key id length to read.
+	if len(sealed) == 1 {
 		return nil, fmt.Errorf("%w: it is truncated", ErrUnsealable)
 	}
 	header := 2 + int(sealed[1])
