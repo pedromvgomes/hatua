@@ -126,7 +126,7 @@ func TestASucceededRunLogsItsStartAndEndAndEachStepWithoutData(t *testing.T) {
 	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), sentinelInput()); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	rec.RequireRecord(t, slog.LevelInfo, "run started", map[string]any{"run_id": "run_1", "workflow": "wf_flow", "resumed": true})
+	rec.RequireRecord(t, slog.LevelInfo, "run started", map[string]any{"run_id": "run_1", "workflow": "wf_flow", "resumed": false})
 	rec.RequireRecord(t, slog.LevelInfo, "step finished", map[string]any{"run_id": "run_1", "step": "lookup", "status": "succeeded"})
 	rec.RequireRecord(t, slog.LevelInfo, "run finished", map[string]any{"run_id": "run_1", "status": "succeeded"})
 	rec.RequireNone(t, slog.LevelWarn)

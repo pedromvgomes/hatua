@@ -340,8 +340,40 @@ func TestObserversAreToldEachAttemptOfARetriedStepWithTheFailureBeforeIt(t *test
 		}
 	}
 	run := log.runs[0]
-	if run.RunID != "run_1" || run.Workflow != "wf_policy" || run.WorkflowVersion != 1 || run.Trigger != "start" || !run.Resumed {
-		t.Errorf("RunInfo = %+v, want run_1 of wf_policy v1, fired by start, carried on from its stored Run State", run)
+	if run.RunID != "run_1" || run.Workflow != "wf_policy" || run.WorkflowVersion != 1 || run.Trigger != "start" || run.Resumed {
+		t.Errorf("RunInfo = %+v, want run_1 of wf_policy v1, fired by start, not resumed", run)
+	}
+}
+
+func TestAWalkCarryingOnAnInterruptedRunIsResumed(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	send := handlers["component.mail.send@1"]
+	var engine *served
+	var interrupt atomic.Bool
+	interrupt.Store(true)
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if interrupt.CompareAndSwap(true, false) {
+			engine.halt()
+			return nil, ctx.Err()
+		}
+		return send(ctx, f)
+	}
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ = observedEngine(t, handlers, store, log)
+
+	runID, err := engine.interrupted(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("interrupted run: %v", err)
+	}
+	engine.serve()
+	if result, err := engine.Await(context.Background(), runID); err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Await = %s, %v", result.Status, err)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if len(log.runs) != 2 || log.runs[0].Resumed || !log.runs[1].Resumed {
+		t.Errorf("runs = %+v, want two walks: the first not resumed, the one after the interruption resumed", log.runs)
 	}
 }
 
@@ -410,8 +442,8 @@ func TestAResumedRunTellsObserversNothingOfTheStepsItReplays(t *testing.T) {
 		"step+ done", "step- done succeeded",
 		"run- succeeded",
 	})
-	if !log.runs[1].Resumed || !log.runs[0].Resumed {
-		t.Errorf("Resumed = %t then %t, want true for each walk: a Runner carries every run on from its stored Run State", log.runs[0].Resumed, log.runs[1].Resumed)
+	if log.runs[0].Resumed || !log.runs[1].Resumed {
+		t.Errorf("Resumed = %t then %t, want false for the first walk and true for the walk after Resume", log.runs[0].Resumed, log.runs[1].Resumed)
 	}
 	if resumed := log.attempts[len(log.attempts)-1]; resumed.PreviousFailure != nil || resumed.Delay != 0 {
 		t.Errorf("first attempt after the resume = %+v, want no previous failure and no delay", resumed)

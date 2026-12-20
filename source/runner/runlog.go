@@ -16,7 +16,8 @@ import (
 // text of an error, which can quote any of them. A Failure's message is for an
 // Observer and is not logged.
 
-// logRunStarted records that a run starts, or resumes when resumed.
+// logRunStarted records that a run starts, with resumed as RunInfo.Resumed
+// reports it.
 func (e *engine) logRunStarted(ctx context.Context, resumed bool) {
 	e.logger.InfoContext(ctx, "run started", "resumed", resumed)
 }

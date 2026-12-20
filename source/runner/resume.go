@@ -262,13 +262,17 @@ func (e *engine) resume(ctx context.Context, runID string, due bool) (Result, er
 		scope.SetVar(key, value)
 	}
 
+	// Submit creates the Run State at Version 0 and every later Commit raises
+	// it — a walk's schedule commit, Runner.Resume queueing the run again — so
+	// a Run State still at Version 0 is one no walk has begun.
+	resumed := state.Version > 0
 	persist := resumedPersister(e, state, session, scope, cancel)
 	persist.owner = owner
 	if err := persist.write(ctx); err != nil {
 		return Result{}, fmt.Errorf("runner: resume run %q: schedule run: %w", runID, err)
 	}
 	handed = true
-	return e.walk(ctx, def, in, handlers, scope, persist, true, stop)
+	return e.walk(ctx, def, in, handlers, scope, persist, resumed, stop)
 }
 
 // stopUnresumable commits state as it was loaded, one Version higher, with the
