@@ -12,12 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"gopkg.in/yaml.v3"
 
 	hatua "hatua.dev/go"
+	"hatua.dev/go/expressions"
 )
 
 // resumeHarness counts the Handler calls made at each Path, and stops the run
@@ -514,7 +516,7 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 			store := NewMemoryStore()
 			commitRunState(t, store, RunState{RunID: "run_1", Definition: c.definition, Trigger: "start", Now: startInput().Now})
 			rec := &recorder{}
-			engine, _ := storeEngine(t, standardHandlers(rec), store)
+			engine, clock := storeEngine(t, standardHandlers(rec), store)
 			result, err := engine.Resume(context.Background(), "run_1")
 			var invalid *InvalidRunStateError
 			if !errors.As(err, &invalid) || !errors.Is(err, ErrInvalidRunState) || !reflect.DeepEqual(result, Result{}) {
@@ -528,6 +530,9 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 			}
 			if got := rec.verbs(); len(got) != 0 {
 				t.Errorf("handlers called = %v, want none", got)
+			}
+			if ticker := clock.ticker(t); !ticker.stopped.Load() {
+				t.Error("the refused resume's keepalive is still running after it returned")
 			}
 			loadStored(t, store, "run_1")
 		})
@@ -1805,6 +1810,72 @@ func TestResumeOfAConcurrentForkKeepsTheAccountOfAWriteItCommitted(t *testing.T)
 	}
 }
 
+// refusableFunctions declares ops.suffix, which returns "+" while refuse is
+// unset and fails the Template calling it once refuse is set.
+func refusableFunctions(t *testing.T, refuse *atomic.Bool) expressions.Registry {
+	t.Helper()
+	host, err := expressions.HostFunctions(
+		[]expressions.FunctionSpec{{
+			Namespace: "ops",
+			Name:      "suffix",
+			Qualified: "ops.suffix",
+			Returns:   expressions.TypeText,
+		}},
+		map[string]expressions.FunctionImpl{
+			"ops.suffix": func([]expressions.Value, expressions.Context) expressions.Value {
+				if refuse.Load() {
+					panic(&expressions.Error{Diagnostics: []expressions.Diagnostic{{Message: "ops.suffix refused"}}})
+				}
+				return "+"
+			},
+		},
+	)
+	if err != nil {
+		t.Fatalf("HostFunctions: %v", err)
+	}
+	return host
+}
+
+func TestResumeOfAConcurrentForkTimesAFailedReapplyOfACommittedWriteFromItsOwnStart(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_refused_write
+name: Refused write
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: y, t: text, value: base }
+steps:
+  - id: split
+    use: core.fork@1
+    branches:
+      - label: First
+        steps:
+          - { id: mark_y, use: core.set_var@1, with: { key: y, value: "{{var.y}}{{ops.suffix()}}" } }
+          - { id: two, use: component.mail.send@1, with: { to: "{{var.y}}" } }
+      - label: Second
+        steps:
+          - { id: three, use: component.mail.send@1, with: { to: ops } }
+`)
+	var refuse atomic.Bool
+	engine, _ := interrupt(t, newResumeHarness("split.two"), def, WithMaxConcurrentBranches(1), WithClock(tickingClock()), WithFunctions(refusableFunctions(t, &refuse)))
+
+	refuse.Store(true)
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err == nil || result.Status != StatusFailed {
+		t.Fatalf("Resume = %s, %v; want failed on the refused write", result.Status, err)
+	}
+	// The write is started in the record again as it fails, so its duration
+	// runs from the reapply, one tick of the clock, and it holds no input,
+	// failing before it resolves one.
+	got := stepRun(t, result.Execution.Steps, "mark_y")
+	if got.Status != hatua.StepFailed || got.ResolvedInput != nil || got.DurationMS != 1 {
+		t.Errorf("refused write = %+v, want failed with no input and a duration of 1ms", got)
+	}
+}
+
 func TestResumeOfAConcurrentForkRederivesEveryBranchsVariablesFromBase(t *testing.T) {
 	def := loadDefinition(t, concurrentDefinition(firstBranch))
 	want, _ := reference(t, def)
@@ -2422,11 +2493,15 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 	for _, path := range paths {
 		t.Run(strings.TrimSuffix(filepath.Base(path), ".yaml"), func(t *testing.T) {
 			reference := loadCorpusRun(t, path)
-			if reference.c.Expect.Status == "refused" {
-				t.Skip("the run is refused before it commits anything")
-			}
 			counted := &boundaryStore{MemoryStore: NewMemoryStore(), at: -1}
 			want, wantErr := reference.run(context.Background(), reference.engine(t, counted, started))
+			// A refused run commits nothing, so there is no commit to resume at.
+			if reference.c.Expect.Status == "refused" {
+				if wantErr == nil || counted.commits != 0 {
+					t.Fatalf("refused run = %v after %d commits, want an error and none", wantErr, counted.commits)
+				}
+				return
+			}
 			tries := tryIDs(reference.def)
 			// The last commit ends the run, so there is nothing to resume after it.
 			for at := range counted.commits - 1 {

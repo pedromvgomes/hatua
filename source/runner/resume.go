@@ -236,11 +236,6 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	}()
 	state, def, handlers, err := e.resumable(ctx, session, runID)
 	if err != nil {
-		if state.RunID != "" && unresumable(err) {
-			if commitErr := e.stopUnresumable(ctx, session, state); commitErr != nil {
-				err = errors.Join(err, fmt.Errorf("runner: resume run %q: stop schedule: %w", runID, commitErr))
-			}
-		}
 		return Result{}, err
 	}
 	setWorkflow(ctx, def)
@@ -264,34 +259,32 @@ func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	return e.walk(ctx, def, in, handlers, scope, persist, true, stop)
 }
 
-// unresumable reports whether err refuses a Run State every resume of which
-// is refused alike, whichever worker takes it: a Run State holding no
-// definition, loop progress no walk can continue from, or a Branch whose writes
-// cannot be re-derived. A refusal that depends on the worker — a Sealer without
-// the key, a definition its SDK does not load, a definition its Handlers and
-// manifests do not satisfy — is not one. resumable hands back a state only for
-// the refusals that are not worker-dependent.
-func unresumable(err error) bool {
-	return errors.Is(err, ErrInvalidRunState) || errors.Is(err, ErrUnresumableBranch)
-}
-
 // stopUnresumable commits state as it was loaded, one Version higher, with the
-// Schedule ScheduleFailed, so a run no resume can carry on stops being due.
-// Without it the run stays running, comes back from every Store.Due call and
-// crowds healthy runs out of its batches. It returns the Commit's error: a
-// Commit that fails leaves the run running and due, as a refusal that commits
-// nothing does.
-func (e *Engine) stopUnresumable(ctx context.Context, session Session, state RunState) error {
+// Schedule ScheduleFailed, so a run no resume can carry on stops being due, and
+// returns refusal joined with the Commit's error, if any. It is called for a
+// refusal every resume of the Run State meets alike, whichever worker takes it:
+// a Run State holding no definition, loop progress no walk can continue from,
+// or a Branch whose writes cannot be re-derived. A refusal that depends on the
+// worker — a Sealer without the key, a definition its SDK does not load, a
+// definition its Handlers and manifests do not satisfy — leaves the run to a
+// worker that can carry it on. Without the Commit the run stays running, comes
+// back from every Store.Due call and crowds healthy runs out of its batches; a
+// Commit that fails leaves it so, as a refusal that commits nothing does.
+func (e *Engine) stopUnresumable(ctx context.Context, session Session, state RunState, refusal error) error {
 	commitCtx, cancel := detached(ctx, e.sessionTTL)
 	defer cancel()
 	expected := state.Version
 	state.Version++
-	return session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil)
+	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleFailed}, nil); err != nil {
+		return errors.Join(refusal, fmt.Errorf("runner: resume run %q: stop schedule: %w", state.RunID, err))
+	}
+	return refusal
 }
 
 // resumable loads the Run State of runID through session, and the definition
 // it holds, and checks the run may be carried on, returning the Handlers
-// check looked up for the definition.
+// check looked up for the definition. A refusal no worker can get past stops
+// the run's schedule through stopUnresumable before it is returned.
 func (e *Engine) resumable(ctx context.Context, session Session, runID string) (RunState, hatua.Definition, map[string]Handler, error) {
 	state, err := session.Load(ctx)
 	if err != nil {
@@ -309,7 +302,7 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 		// loads depends on the worker's SDK, so no state comes back for it and
 		// the run is left to a worker that can open it.
 		if state.Definition == "" {
-			return state, hatua.Definition{}, nil, err
+			return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
 		}
 		return RunState{}, hatua.Definition{}, nil, err
 	}
@@ -317,14 +310,14 @@ func (e *Engine) resumable(ctx context.Context, session Session, runID string) (
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)
 	}
 	if err := validLoops(def, runID, state.Loops); err != nil {
-		return state, hatua.Definition{}, nil, err
+		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
 	}
 	handlers, err := e.check(def)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, err
 	}
 	if err := rederivable(def, runID, state); err != nil {
-		return state, hatua.Definition{}, nil, err
+		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err)
 	}
 	return state, def, handlers, nil
 }
