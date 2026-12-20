@@ -41,6 +41,12 @@ var ErrServing = errors.New("runner: already serving")
 // a poll interval, as it does a refused run, so a Store that keeps rejecting a
 // walk's commits is not handed the run again at the pace of its own failures.
 //
+// A panic out of a walk does not end the Host's process: the run is committed
+// failed, as a run whose Step failed is, Await returns a failed Result whose
+// error says the run panicked, the error hook is told, and its slot is freed.
+// The hook is called on its own goroutine, off the slot, and a Serve that
+// returns does not wait for it.
+//
 // Serve returns ErrServing at once while another Serve of the same Runner is
 // running. A Store whose Due fails is asked again at the next poll.
 func (r *Runner) Serve(ctx context.Context) error {
@@ -222,16 +228,39 @@ func (s *scheduler) wasRefused(runID string) bool {
 // race — another worker holds the run, or stopped it — or Serve is shutting
 // down.
 //
+// A panic out of the walk — a Handler's, or any other Host code the run
+// calls — is recovered here, so it neither ends the Host's process nor keeps
+// the slot: the walk has committed the run failed, and the run keeps a failed
+// Result whose error matches errPanicked, which the error hook is given too,
+// once for each panic. The run leaves refused, as a run that failed of its own
+// accord does, so a Resume of it is taken at the next wake. The log names the
+// panic's type, never its value, whose text can carry the data the run
+// withholds.
+//
 // The walk takes a mark from the Runner as it commits the run running, holding
 // its Session so no Resume or Submit of the run interleaves, and its Result is
 // kept only while that mark is the run's latest.
 func (s *scheduler) work(ctx context.Context, runID string) {
 	r := s.runner
-	defer func() { s.ended <- runID }()
 	var mark uint64
+	var report error
 	defer func() {
+		if p := recover(); p != nil {
+			r.engine.warnPanic(ctx, "run panicked", p)
+			report = fmt.Errorf("runner: run %q: %w", runID, errPanicked)
+			s.mu.Lock()
+			delete(s.refused, runID)
+			s.mu.Unlock()
+			if mark != 0 {
+				r.retain(runID, mark, Result{Status: StatusFailed, Err: report})
+			}
+		}
 		if mark != 0 {
 			r.abandon(runID, mark)
+		}
+		s.ended <- runID
+		if report != nil && r.errorHook != nil {
+			go s.tell(ctx, runID, report)
 		}
 	}()
 	result, err := r.engine.resume(ctx, runID, true, func() { mark = r.begin(runID) })
@@ -256,9 +285,30 @@ func (s *scheduler) work(ctx context.Context, runID string) {
 	first := !s.refused[runID].reported
 	s.refused[runID] = refusal{reported: true}
 	s.mu.Unlock()
-	if first && r.errorHook != nil {
-		r.errorHook(runID, err)
+	if first {
+		report = err
 	}
+}
+
+// tell gives the error hook err for the run runID. It runs on its own
+// goroutine, off the worker's slot, so a hook slow to return holds neither
+// the next run nor Serve's return; a panic out of the hook is recovered and
+// logged by its type alone.
+func (s *scheduler) tell(ctx context.Context, runID string, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			s.runner.engine.warnPanic(ctx, "error hook panicked", p)
+		}
+	}()
+	s.runner.errorHook(runID, err)
+}
+
+// warnPanic logs msg at warn level with the type of what Host code panicked
+// with, never its value. A panic out of the Host's log handler is recovered,
+// so logging a contained panic never raises another.
+func (e *engine) warnPanic(ctx context.Context, msg string, p any) {
+	defer func() { _ = recover() }()
+	e.logger.WarnContext(ctx, msg, "panic_type", fmt.Sprintf("%T", p))
 }
 
 // lostSession reports whether err carries the run runID's own lost Session, the

@@ -656,8 +656,8 @@ type RunInput struct {
 // so its Handlers are handed the values a Resume of it hands them, and holds
 // an Execution Session for its whole length,
 // renewed about every third of its ttl, and closed when the run ends — a
-// Handler's panic included, which Run lets through once it has stopped the
-// renewal and closed the Session, making no final commit. It
+// Handler's panic included, which Run lets through once it has committed the
+// run failed, stopped the renewal and closed the Session. It
 // creates the run's Run State at Version 0, holding def as YAML source with
 // its secret fields sealed, when the run started, the Trigger, the Run
 // Context, the run's instant and the seeded variables, and commits it again, one Version higher each time, at
@@ -801,8 +801,11 @@ func (e *engine) observed() bool {
 // renewing persist's Session, which walk takes over; when it is nil walk starts
 // one on the context it is given.
 // RunFinished follows once the Session is released and the record has ended. A
-// Handler's panic, which walk lets through, still releases the Session and is
-// told as a failed run.
+// Handler's panic, which walk lets through, is told as a failed run, and a run
+// with a Session that has not reached its final commit is committed failed
+// before the Session is released, so it stops being due as a failed Step's run
+// does and a Resume carries it on. Without that commit the run stays running,
+// and every worker that takes it again panics again.
 func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool, keepalive func()) (Result, error) {
 	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
 	// The cleanup is deferred before anything that calls Host code (the clock,
@@ -828,10 +831,21 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	// rather than a panic unwinding it.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
+	// final reports the walk has reached its final commit, which a panic out of
+	// it, or out of anything after it, does not make again.
+	final := false
 	var began time.Time
 	var own []context.Context
 	var rec *record
 	defer func() {
+		if !ended && !final && persist.session != nil {
+			// A Store that panics here leaves the run running, and the
+			// Session is still released.
+			func() {
+				defer func() { _ = recover() }()
+				_ = persist.finish(ctx, StatusFailed)
+			}()
+		}
 		release()
 		if !ended {
 			if rec != nil {
@@ -885,6 +899,7 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		result.Status = StatusFailed
 	}
 	if persist.session != nil {
+		final = true
 		// The run's own lost Session is not written through again. A run whose final
 		// commit fails has not durably recorded its end, whatever that end
 		// was, and another worker may already own it, so it fails as a lost

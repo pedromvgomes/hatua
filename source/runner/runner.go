@@ -104,8 +104,12 @@ func WithMaxConcurrentRuns(n int) RunnerOption {
 }
 
 // WithErrorHook gives the Runner a function that receives, once per run, the
-// refusal of a resume the Runner attempted on its own. NewRunner refuses a nil
-// hook with ErrNilErrorHook.
+// refusal of a resume the Runner attempted on its own, and each panic out of a
+// run Serve walked. The hook runs on a goroutine of its own and is given no
+// context: a hook slow to return holds no run back, it may run while the next
+// run starts, and a Serve that is shutting down does not wait for it. A panic
+// out of the hook is recovered. NewRunner refuses a nil hook with
+// ErrNilErrorHook.
 func WithErrorHook(hook func(runID string, err error)) RunnerOption {
 	return runnerOption(func(c *runnerConfig) {
 		c.errorHook = hook
