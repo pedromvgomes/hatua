@@ -375,8 +375,8 @@ func (r *record) skip(w *walk, steps []hatua.Step) {
 
 // progress is step's account in the list w stands in, followed by the account
 // of each Step listed flat after it, as they stand: what a resume restores of
-// a container in progress. It is nil for a nil *record, and for a step the
-// list does not hold.
+// a container in progress. It is nil for a nil *record, the record of a
+// Block's Board.
 func (r *record) progress(w *walk, step hatua.Step) []StepRecord {
 	if r == nil {
 		return nil
@@ -390,18 +390,14 @@ func (r *record) progress(w *walk, step hatua.Step) []StepRecord {
 // its passes: what a Run State keeps of a loop in progress, whose own account
 // does not change from one pass to the next. Leaving the passes out keeps a
 // pass boundary's work from growing with the passes already run. It is nil for
-// a nil *record, and for a step the list does not hold.
+// a nil *record, the record of a Block's Board.
 func (r *record) loopProgress(w *walk, step hatua.Step) []StepRecord {
 	if r == nil {
 		return nil
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	entry := r.entry(w, step)
-	if entry == nil {
-		return nil
-	}
-	own := *entry
+	own := *r.entry(w, step)
 	own.iterations = nil
 	return []StepRecord{own.stored(true)}
 }
@@ -420,9 +416,6 @@ func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at t
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	account := r.accountLocked(w, step, false)
-	if account == nil {
-		return nil
-	}
 	entry := r.entry(w, step)
 	entry.succeeded = at
 	own := &account[0]
@@ -441,12 +434,15 @@ func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at t
 
 // accountLocked is progress for a caller holding mu. withBodies says whether a
 // loop's passes keep their body's accounts.
+//
+// step is one the persister commits progress or success for, walked by w on
+// the root Board, whose record this is, so the list w stands in holds it:
+// a Step outside a loop's body is in the root list, which holds every Step
+// listed flat, a Branch's walk reading the list of the walk its fork is on,
+// and a Step in a loop's body runs only while beginPass has made that pass's
+// list the one w stands in. A Block's Steps run on a Board with no record.
 func (r *record) accountLocked(w *walk, step hatua.Step, withBodies bool) []StepRecord {
-	entry := r.entry(w, step)
-	if entry == nil {
-		return nil
-	}
-	account := []StepRecord{entry.stored(withBodies)}
+	account := []StepRecord{r.entry(w, step).stored(withBodies)}
 	for _, child := range flatChildren(step) {
 		if entry := r.entry(w, child); entry != nil {
 			account = append(account, entry.stored(withBodies))

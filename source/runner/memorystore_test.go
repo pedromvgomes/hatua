@@ -546,6 +546,10 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 	if _, err := store.StartSession(ctx, "run-2", testTTL); !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartSession = %v, want context.Canceled", err)
 	}
+	commitSchedule(t, store, "queued", ScheduleQueued, true)
+	if ids, err := store.Due(ctx, time.Time{}, 10); !errors.Is(err, context.Canceled) || ids != nil {
+		t.Fatalf("Due = %v, %v; want no runs and context.Canceled", ids, err)
+	}
 }
 
 // assertSessionLost fails unless every method but Close refuses session with

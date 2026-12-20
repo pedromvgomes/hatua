@@ -2765,3 +2765,171 @@ steps:
 		t.Errorf("Handler calls = %v, want none", harness.calls)
 	}
 }
+
+func TestAResumeWhoseFirstCommitIsRefusedLeavesTheRunToTheNext(t *testing.T) {
+	def := loadDefinition(t, resumeDefinition)
+	want, _ := reference(t, def)
+	h := newResumeHarness("lookup")
+	engine, store := interrupt(t, h, def)
+	stored := loadStored(t, store, "run_1")
+
+	refusal := errors.New("the database went away")
+	store.mu.Lock()
+	first := store.calls + 1
+	store.refuse = func(n int) error {
+		if n == first {
+			return refusal
+		}
+		return nil
+	}
+	store.mu.Unlock()
+	_, err := engine.Resume(context.Background(), "run_1")
+	if !errors.Is(err, refusal) || !strings.Contains(err.Error(), "schedule run") {
+		t.Fatalf("Resume = %v, want the refused commit scheduling the run", err)
+	}
+	if got := loadStored(t, store, "run_1"); got.Version != stored.Version {
+		t.Fatalf("Run State at Version %d after the refused commit, want %d", got.Version, stored.Version)
+	}
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("second Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(result.Vars, want.Vars) {
+		t.Errorf("resumed vars =\n%#v\nwant\n%#v", result.Vars, want.Vars)
+	}
+}
+
+// branchLoopDefinition runs a loop in the first Branch of a sequential fork
+// and a Step in the second, so a run stopped in the second resumes with the
+// first Branch, its loop's passes included, in the fork's progress.
+const branchLoopDefinition = `
+id: wf_branch_loop
+name: Branch loop
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: split
+    use: core.fork@1
+    concurrent: false
+    branches:
+      - label: Looped
+        when: "{{true}}"
+        steps:
+          - id: each
+            use: core.for_each@1
+            with: { list: [a, b] }
+            steps:
+              - id: item
+                use: component.mail.send@1
+                with: { to: "{{steps.each.item}}" }
+      - label: Last
+        when: "{{true}}"
+        steps:
+          - id: last
+            use: component.mail.send@1
+            with: { to: last }
+`
+
+func TestResumeRestoresTheLoopPassesOfAFinishedBranchIntoTheRecord(t *testing.T) {
+	def := loadDefinition(t, branchLoopDefinition)
+	h := newResumeHarness("split.last")
+	engine, _ := interrupt(t, h, def)
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	passes := stepRun(t, result.Execution.Steps, "each").Iterations
+	if len(passes) != 2 {
+		t.Fatalf("restored loop lists %d passes, want the 2 it ran", len(passes))
+	}
+	for i, to := range []string{"a", "b"} {
+		item := stepRun(t, passes[i].Steps, "item")
+		if item.Status != hatua.StepSucceeded || !reflect.DeepEqual(item.ResolvedInput, map[string]any{"to": to}) ||
+			!reflect.DeepEqual(item.Output, map[string]any{"sent": "to " + to}) {
+			t.Errorf("pass %d's item = %+v, want succeeded with the input and output it had", i, item)
+		}
+	}
+	if calls := h.calls; calls["split.each#0.item"] != 1 || calls["split.each#1.item"] != 1 {
+		t.Errorf("handler calls by path = %v, want each pass's item called once", calls)
+	}
+}
+
+// blockForkDefinition calls a Block holding a sequential fork, whose record is
+// the call's one entry: the fork's Branches commit with no account of their
+// own.
+const blockForkDefinition = `
+id: wf_block_fork
+name: Block fork
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: trail, t: text, value: "" }
+blocks:
+  - id: pair
+    name: Pair
+    outputs:
+      - { k: line, label: Line, t: text }
+    vars:
+      - { key: first, t: text, value: "" }
+      - { key: second, t: text, value: "" }
+    steps:
+      - id: split
+        use: core.fork@1
+        concurrent: false
+        branches:
+          - label: First
+            when: "{{true}}"
+            steps:
+              - id: one
+                use: component.mail.send@1
+                with: { to: one }
+              - id: mark_one
+                use: core.set_var@1
+                with: { key: first, value: "|{{steps.one.sent}}" }
+          - label: Second
+            when: "{{true}}"
+            steps:
+              - id: two
+                use: component.mail.send@1
+                with: { to: two }
+              - id: mark_two
+                use: core.set_var@1
+                with: { key: second, value: "|{{steps.two.sent}}" }
+      - id: ret
+        use: core.return@1
+        with: { line: "{{var.first}}{{var.second}}" }
+steps:
+  - id: call
+    use: block.pair
+  - id: final
+    use: core.set_var@1
+    with: { key: trail, value: "{{steps.call.line}}" }
+`
+
+func TestResumeCarriesOnAForkInsideABlockCallFromTheBranchItStoppedIn(t *testing.T) {
+	def := loadDefinition(t, blockForkDefinition)
+	want, wantCalls := reference(t, def)
+	if want.Vars["trail"] != "|to one|to two" {
+		t.Fatalf("reference trail = %v, want both Branches' sends", want.Vars["trail"])
+	}
+	h := newResumeHarness("call.pair/split.pair/two")
+	engine, store := interrupt(t, h, def)
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if !reflect.DeepEqual(result.Vars, want.Vars) {
+		t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+	}
+	checkResumed(t, h, wantCalls)
+	checkCommits(t, store, "run_1")
+}

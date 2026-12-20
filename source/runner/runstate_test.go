@@ -364,6 +364,9 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	if _, ok := p.committedOutput("s"); ok {
 		t.Error("committedOutput found an output")
 	}
+	if account := p.recordAt("s"); account != nil {
+		t.Errorf("recordAt found an account: %v", account)
+	}
 	if _, ok := p.forkAt("s"); ok {
 		t.Error("forkAt found progress")
 	}

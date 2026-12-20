@@ -1880,3 +1880,57 @@ func TestRunWithAStoreRefusesADefinitionTheSDKCannotReload(t *testing.T) {
 		t.Errorf("handlers ran: %v", rec.calls)
 	}
 }
+
+// nullYAML is a Go value the definition holds as itself but writes as null.
+type nullYAML string
+
+func (nullYAML) MarshalYAML() (any, error) { return nil, nil }
+
+var errUnwritable = errors.New("this value has no YAML form")
+
+// unwritableYAML is a Go value yaml.Marshal refuses to write.
+type unwritableYAML string
+
+func (unwritableYAML) MarshalYAML() (any, error) { return nil, errUnwritable }
+
+func TestRunWithAStoreChecksTheDefinitionItReloads(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = nullYAML("Ada")
+	if _, err := engine.check(def); err != nil {
+		t.Fatalf("check of the definition as given = %v, want it accepted", err)
+	}
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Run = %v, want an *InvalidDefinitionError for the required field the reload holds as null", err)
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
+	}
+}
+
+func TestRunWithAStoreRefusesADefinitionThatCannotBeWrittenAsYAML(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = unwritableYAML("Ada")
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, errUnwritable) {
+		t.Fatalf("Run = %v, want the error writing the definition", err)
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
+	}
+}
