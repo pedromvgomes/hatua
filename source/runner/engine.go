@@ -651,7 +651,9 @@ type RunInput struct {
 // Host's recorder receives a copy of the record at every change while the
 // run proceeds.
 //
-// With a Store, the run holds an Execution Session for its whole length,
+// With a Store, the run executes def as it reloads from YAML (see roundTrip),
+// so its Handlers are handed the values a Resume of it hands them, and holds
+// an Execution Session for its whole length,
 // renewed about every third of its ttl, and closed when the run ends — a
 // Handler's panic included, which Run lets through once it has stopped the
 // renewal and closed the Session, making no final commit. It
@@ -701,6 +703,14 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 	handlers, err := e.check(def)
 	if err != nil {
 		return Result{}, err
+	}
+	if e.store != nil {
+		if def, err = roundTrip(def, in.RunID); err != nil {
+			return Result{}, err
+		}
+		if handlers, err = e.check(def); err != nil {
+			return Result{}, err
+		}
 	}
 	at := slices.IndexFunc(def.Triggers, func(t hatua.Trigger) bool { return t.ID == in.Trigger })
 	if at < 0 {

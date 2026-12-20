@@ -1146,6 +1146,38 @@ func TestResumeReadsTheRunContextAndInstantTheRunStartedWith(t *testing.T) {
 	}
 }
 
+func TestResumeHandsAHandlerTheLiteralTheRunHandedIt(t *testing.T) {
+	def := loadDefinition(t, contextDefinition)
+	def.Steps[1].With = hatua.With{"to": "{{dt.now()}}", "weight": float32(1.5)}
+
+	h := newResumeHarness("notify")
+	handlers := h.handlers()
+	var mu sync.Mutex
+	var weights []any
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		mu.Lock()
+		weights = append(weights, f["weight"])
+		mu.Unlock()
+		return send(ctx, f)
+	}
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, handlers, store)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	h.stop = cancel
+	if result, err := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
+		t.Fatalf("interrupted run = %s, %v; want cancelled", result.Status, err)
+	}
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+	}
+	if len(weights) != 2 || !reflect.DeepEqual(weights[0], weights[1]) {
+		t.Errorf("weights handed on the run and the resume = %#v, want the same value twice", weights)
+	}
+}
+
 func TestResumeEndsAsALostSessionWhenItsKeepaliveCannotRenew(t *testing.T) {
 	def := loadDefinition(t, flowDefinition)
 	store, storeClock := newSpyStore()

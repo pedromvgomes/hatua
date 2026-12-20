@@ -508,6 +508,25 @@ type persister struct {
 	children map[Path]map[Path]struct{}
 }
 
+// roundTrip is def written as YAML and reloaded by the SDK, the definition a
+// Resume of the run reloads from its Run State, secrets aside. Run executes it
+// rather than def on an Engine with a Store: a `with:` value or a variable's
+// default def holds as a Go value the YAML does not keep (a float32, a named
+// type) reaches a Handler as the reload decodes it, so a fresh run and its
+// resume see the same values. The plaintext copy is never persisted; the Run
+// State holds it sealed (see newPersister).
+func roundTrip(def hatua.Definition, runID string) (hatua.Definition, error) {
+	source, err := yaml.Marshal(def)
+	if err != nil {
+		return hatua.Definition{}, fmt.Errorf("runner: run %q: write the definition: %w", runID, err)
+	}
+	reloaded, err := hatua.LoadDefinition(source)
+	if err != nil {
+		return hatua.Definition{}, fmt.Errorf("runner: run %q: the definition does not reload: %w", runID, err)
+	}
+	return *reloaded, nil
+}
+
 // newPersister starts the Run State of the run of def fired as in, at the
 // instant now, reading the root Board's variables from scope. The run starts
 // as the Engine's clock reads now. It holds no Session until the run is given
