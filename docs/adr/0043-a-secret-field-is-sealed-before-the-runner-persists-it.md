@@ -21,9 +21,14 @@ stored source "as authored": the stored text is the authored definition with its
 fields through the manifests it already holds, in every step and trigger, including those inside forks, loops, try handlers
 and blocks.
 
-**The port.** `Seal(ctx, runID, plaintext []byte) ([]byte, error)` and `Open(ctx, runID, sealed []byte) ([]byte, error)`.
-The context is there because a **Host** may seal through a key service. The runner base64url-encodes the bytes, so the sealed
-form is a string that survives the YAML round-trip.
+**The port.** `Seal(ctx, scope SecretScope, plaintext []byte) ([]byte, error)` and
+`Open(ctx, scope SecretScope, sealed []byte) ([]byte, error)`. The scope names the field a value belongs to: the run id, the
+position of its step or trigger in the definition (the position an error names), the field's key, and the `use` whose
+manifest declares it secret. A **Sealer** binds a value to its whole scope, so a value opens only in the field it was sealed
+for: one copied into another run, or into another secret field of the same run whose step the copier controls, does not
+open. The context is there because a **Host** may seal through a key service. The runner base64url-encodes the bytes, so the
+sealed form is a string that survives the YAML round-trip. Every resume executes the snapshot the run persisted, so a value
+is opened at the position it was sealed at for the life of the run.
 
 **What is sealed.** The UTF-8 bytes of the field's string value. A blank or absent value holds no secret and is left as it
 is.
@@ -31,19 +36,19 @@ is.
 **No Sealer, no persisted secret.** A run whose definition has a non-blank secret field and whose engine has no **Sealer**
 refuses to persist it, rather than store the value in plaintext.
 
-**The default sealer** is AES-256-GCM, standard library only. Each value gets a random 96-bit nonce and the run id is the
-associated data, so a value copied from one run does not open under another. A version byte and a key id prefix the
-ciphertext, so a **Host** can rotate keys: the sealer takes a keyring of 32-byte keys and an active key id, seals under the
-active one and opens under whichever the prefix names. A value that cannot be opened fails with an error that names the
-field's position and never the value or a key. A field that is secret in the manifest but holds a value that was never
-sealed fails the same way and is never handed to a **Handler**.
+**The default sealer** is AES-256-GCM, standard library only. Each value gets a random 96-bit nonce. A version byte and a
+key id prefix the ciphertext. The associated data is that header — version byte, key id length and key id — followed by the
+run id, position, field key and `use`, each after its length, so the whole envelope is authenticated and no two scopes share
+an encoding. The key id lets a **Host** rotate keys: the sealer takes a keyring of 32-byte keys and an active key id, seals
+under the active one and opens under whichever the prefix names. A value that cannot be opened fails with an error that
+names the field's position and never the value or a key. A field that is secret in the manifest but holds a value that was
+never sealed fails the same way and is never handed to a **Handler**.
 
 ## What it does not cover
 
 The runner seals what a manifest declares secret. A **Handler** that copies a secret into its output, or a definition that
 copies one into a variable, stores it in plaintext, because the runner cannot tell a secret from any other string once it
-leaves the field. The run id alone is the associated data, so a sealed value moved to another secret field of the same run
-still opens. A **Host** that needs that closed encrypts in its **Store**.
+leaves the field. A **Host** that needs those closed encrypts in its **Store**.
 
 ## Considered options
 

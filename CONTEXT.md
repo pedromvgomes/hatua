@@ -83,7 +83,8 @@ _Avoid_: database, repository, persistence layer, backend
 
 **Sealer**:
 The port a **Host** supplies so a **Runner** can persist a **Secret** field's value without its plaintext: the
-**Runner** seals the value before it saves and opens it after it loads, under the id of the run. Hatua ships a default
+**Runner** seals the value before it saves and opens it after it loads, bound to the run and to the field it sits in, so
+it opens in no other run and no other field. Hatua ships a default
 that needs keys; a run with a **Secret** and no **Sealer** is not persisted. It is not the **Store**, which keeps what it is given and encrypts nothing.
 _Avoid_: encrypter, vault, key store
 

@@ -53,6 +53,37 @@ func TestUnsafeIDErrorNamesTheIDItsKindAndItsBlock(t *testing.T) {
 	}
 }
 
+func TestSecretFieldErrorNamesTheFieldItsPositionAndWhichWayItFailed(t *testing.T) {
+	cause := errors.New("key service unavailable")
+	for name, c := range map[string]struct {
+		err      *SecretFieldError
+		want     string
+		sentinel error
+		other    error
+	}{
+		"sealing": {
+			&SecretFieldError{Position: "triggers[0]", Field: "signing_key", Err: cause},
+			`runner: secret field "signing_key" of triggers[0] cannot be sealed: key service unavailable`,
+			ErrSecretUnsealable, ErrSecretUnopenable,
+		},
+		"opening": {
+			&SecretFieldError{Position: "steps[2].branches[0].steps[1]", Field: "token", Opening: true, Err: cause},
+			`runner: secret field "token" of steps[2].branches[0].steps[1] cannot be opened: key service unavailable`,
+			ErrSecretUnopenable, ErrSecretUnsealable,
+		},
+	} {
+		if got := c.err.Error(); got != c.want {
+			t.Errorf("%s: Error() = %q, want %q", name, got, c.want)
+		}
+		if !errors.Is(c.err, c.sentinel) || !errors.Is(c.err, cause) {
+			t.Errorf("%s: does not match %v and its cause", name, c.sentinel)
+		}
+		if errors.Is(c.err, c.other) {
+			t.Errorf("%s: matches %v", name, c.other)
+		}
+	}
+}
+
 // raiserOf is the run that raised the first `core.fail` or `core.stop` in
 // err's chain, so a test reads a run's returned error as that run reads it.
 func raiserOf(err error) *runOwner {

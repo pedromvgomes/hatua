@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -53,6 +54,8 @@ var (
 	ErrNilLogger = errors.New("runner: logger is nil")
 	// ErrNilObserver reports a nil Observer given through WithObserver.
 	ErrNilObserver = errors.New("runner: observer is nil")
+	// ErrNilSealer reports a nil Sealer given through WithSealer.
+	ErrNilSealer = errors.New("runner: sealer is nil")
 	// ErrRepeatCeiling reports a repeat ceiling below 1 given through
 	// WithRepeatCeiling.
 	ErrRepeatCeiling = errors.New("runner: repeat ceiling must be at least 1")
@@ -282,6 +285,33 @@ func WithStore(store Store) Option {
 	return func(e *Engine) { e.store = store }
 }
 
+// WithSealer gives the engine the Sealer for the values of `kind: secret`
+// fields. NewEngine refuses a nil Sealer, including a typed nil pointer held in
+// the interface, with ErrNilSealer.
+func WithSealer(s Sealer) Option {
+	return func(e *Engine) {
+		if holdsNil(s) {
+			e.nilSealer = true
+			return
+		}
+		e.sealer = s
+	}
+}
+
+// holdsNil reports whether v is a nil interface or holds a nil pointer, map,
+// func, chan or slice. A typed nil passes a plain `== nil` check and panics
+// on first use.
+func holdsNil(v any) bool {
+	if v == nil {
+		return true
+	}
+	switch rv := reflect.ValueOf(v); rv.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Func, reflect.Chan, reflect.Slice, reflect.Interface:
+		return rv.IsNil()
+	}
+	return false
+}
+
 // WithSessionTTL sets how long a run's Execution Session holds the run
 // without a renewal; DefaultSessionTTL when not given. The run renews it about
 // every ttl/3. NewEngine refuses a ttl of zero or less with ErrSessionTTL.
@@ -346,6 +376,10 @@ type Engine struct {
 	clock func() time.Time
 	// store is where each run persists, as WithStore gave it, or nil.
 	store Store
+	// sealer is the Sealer WithSealer gave, or nil, and nilSealer records
+	// that it was given a nil one.
+	sealer    Sealer
+	nilSealer bool
 	// sessionTTL is how long a run's Session holds the run unrenewed, and
 	// sessionClock makes the tickers its keepalive renews on.
 	sessionTTL   time.Duration
@@ -368,7 +402,8 @@ type Engine struct {
 // the SDK's, as it does in the SDK's validator.
 //
 // It returns ErrNilRegistry when reg is nil, ErrNilLogger when WithLogger is
-// given a nil logger, an error wrapping
+// given a nil logger, ErrNilObserver when WithObserver is given a nil
+// Observer, ErrNilSealer when WithSealer is given a nil Sealer, an error wrapping
 // ErrRepeatCeiling when WithRepeatCeiling is given a ceiling below 1, one
 // wrapping ErrMaxConcurrentBranches when WithMaxConcurrentBranches is given a
 // bound below 1, one wrapping ErrMaxRunBranches when WithMaxRunBranches is
@@ -417,6 +452,9 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	}
 	if e.nilObserver {
 		return nil, ErrNilObserver
+	}
+	if e.nilSealer {
+		return nil, ErrNilSealer
 	}
 	if e.repeatCeiling < 1 {
 		return nil, fmt.Errorf("%w: %d", ErrRepeatCeiling, e.repeatCeiling)

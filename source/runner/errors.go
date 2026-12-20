@@ -202,6 +202,68 @@ func (e *InvalidRunStateError) Error() string {
 // Unwrap exposes ErrInvalidRunState.
 func (e *InvalidRunStateError) Unwrap() error { return ErrInvalidRunState }
 
+// Errors a *SecretFieldError matches with errors.Is, by which way the value
+// was being turned.
+var (
+	// ErrSecretUnsealable reports a `kind: secret` field whose value could not
+	// be sealed, so the definition holding it cannot be persisted.
+	ErrSecretUnsealable = errors.New("runner: secret field cannot be sealed")
+	// ErrSecretUnopenable reports a `kind: secret` field whose value could not
+	// be opened: it was sealed for another run or another field, or under a
+	// key the Sealer does not hold, was tampered with, or was never sealed at
+	// all.
+	ErrSecretUnopenable = errors.New("runner: secret field cannot be opened")
+)
+
+// errSecretNotText is the Err of a *SecretFieldError whose field holds a
+// value that is neither absent, null nor a string: only a string's UTF-8
+// bytes are sealed, and leaving any other value in place would persist it as
+// written.
+var errSecretNotText = errors.New("the value is not text")
+
+// errSealedEmpty is the Err of a *SecretFieldError whose value a Sealer sealed
+// to nothing: an empty field reads as blank when opened, so the Handler would
+// receive an empty secret without Open ever being called.
+var errSealedEmpty = errors.New("the sealer returned an empty sealed value")
+
+// SecretFieldError reports a `kind: secret` field whose value could not be
+// sealed or opened. Position names the Step or Trigger holding it from the
+// top of the definition — `triggers[0]`, `steps[2].branches[0].steps[1]`,
+// `blocks[1].steps[0].handler[0]` — and Field the field's key. Err is why:
+// the Sealer's error, the encoding's, or errSecretNotText.
+//
+// Its text never carries the value, its sealed form or its plaintext, because
+// it reaches the Go error chain and whatever logs it. Err is held to the same:
+// a Sealer's errors carry none of them, and an encoding error names only an
+// offset.
+type SecretFieldError struct {
+	Position string
+	Field    string
+	// Opening is true when the value was being opened, false when it was
+	// being sealed.
+	Opening bool
+	Err     error
+}
+
+// Error names the field, where it sits and why it could not be turned.
+func (e *SecretFieldError) Error() string {
+	verb := "sealed"
+	if e.Opening {
+		verb = "opened"
+	}
+	return fmt.Sprintf("runner: secret field %q of %s cannot be %s: %v", e.Field, e.Position, verb, e.Err)
+}
+
+// Unwrap exposes ErrSecretUnopenable or ErrSecretUnsealable, by Opening, and
+// Err.
+func (e *SecretFieldError) Unwrap() []error {
+	sentinel := ErrSecretUnsealable
+	if e.Opening {
+		sentinel = ErrSecretUnopenable
+	}
+	return []error{sentinel, e.Err}
+}
+
 // TypedError is an error that names its type. A Handler returns one to make
 // the failure's `error.type` something a `core.fork` in a `core.try`'s
 // handler can branch on; any other error's type is "error".
