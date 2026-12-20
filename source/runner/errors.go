@@ -164,9 +164,11 @@ func (e *RunIDMismatchError) Unwrap() error { return ErrRunIDMismatch }
 // engine never writes: one holding no definition, or a definition the SDK
 // refuses, or a value no walk can continue from, such as a loop's Next pass
 // below 0 or past the end of the list a `core.for_each` stored. Nothing of the
-// run is executed against it, and every resume of the same Run State is
-// refused alike until the Store's record is repaired. It matches
-// ErrInvalidRunState with errors.Is.
+// run is executed against it. A Run State holding no definition or invalid
+// loop progress is refused alike by every worker until the Store's record is
+// repaired; a definition the SDK refuses is refused by the workers whose SDK
+// does not load it (see WorkerDependent). It matches ErrInvalidRunState with
+// errors.Is.
 type InvalidRunStateError struct {
 	RunID string
 	// Path is the position the invalid entry is stored under, empty for a
@@ -178,6 +180,12 @@ type InvalidRunStateError struct {
 	// continues from it.
 	Value  int
 	Reason string
+	// WorkerDependent is true when the refusal depends on the resuming worker's
+	// SDK: the definition does not load there, and another worker may load it.
+	// Resume then commits nothing and the run stays due for a worker that can
+	// load it. When false every worker refuses the Run State alike, and Resume
+	// commits the Schedule failed.
+	WorkerDependent bool
 }
 
 // Error names the run, the entry and why it is refused.

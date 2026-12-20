@@ -25,7 +25,9 @@ var (
 	// *RunIDMismatchError matches it with errors.Is.
 	ErrRunIDMismatch = errors.New("runner: run state names another run")
 	// ErrInvalidRunState reports a Resume whose Session loaded a Run State
-	// holding a value no walk can continue from. Every *InvalidRunStateError
+	// holding no definition or a value no walk can continue from, or a
+	// definition this worker's SDK does not load (see
+	// InvalidRunStateError.WorkerDependent). Every *InvalidRunStateError
 	// matches it with errors.Is.
 	ErrInvalidRunState = errors.New("runner: run state is invalid")
 	// ErrUnresumableBranch reports a Resume of a run stopped inside a
@@ -77,7 +79,7 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 //     *RunIDMismatchError;
 //   - the Run State is marked finished: ErrRunFinished;
 //   - the Run State holds no definition, or one hatua.LoadDefinition refuses:
-//     *InvalidRunStateError;
+//     *InvalidRunStateError, with WorkerDependent set for the latter;
 //   - a `kind: secret` field of the definition holds a non-blank value the
 //     Engine's Sealer cannot open — one sealed for another run or field, or
 //     under a key it does not hold, or any value on an Engine given no
@@ -99,10 +101,16 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // better — Resume first commits the Run State as loaded with the Schedule
 // failed, so the run stops being due. Any other refusal leaves the Schedule as
 // it was: a run refused for a Sealer without the key, for a definition this
-// worker's SDK does not load, or for a definition this worker's Handlers and
-// manifests do not satisfy, stays due, and a Host's
+// worker's SDK does not load (an *InvalidRunStateError with WorkerDependent
+// set), or for a definition this worker's Handlers and manifests do not
+// satisfy, stays due, and a Host's
 // scheduler must back off from it itself or leave it to a worker that can carry
-// it on.
+// it on. The engine never stops such a run: one whose stored definition no
+// worker loads, damaged bytes or every worker on a stricter SDK, stays due
+// indefinitely and, since its Schedule never changes, comes first in every Due
+// batch. A Host's scheduler backs off from a run it keeps failing to resume,
+// and expires (marks failed in its own Store) one it judges no worker will ever
+// carry on, recognisable by an *InvalidRunStateError with WorkerDependent set.
 //
 // The resumed run reads the Trigger, its payload, the Run Context and the
 // run's instant from the Run State, never from the Engine's clock, and the
@@ -310,6 +318,7 @@ func snapshot(runID, source string) (hatua.Definition, error) {
 	def, err := hatua.LoadDefinition([]byte(source))
 	if err != nil {
 		invalid.Reason = fmt.Sprintf("does not load: %v", err)
+		invalid.WorkerDependent = true
 		return hatua.Definition{}, invalid
 	}
 	return *def, nil

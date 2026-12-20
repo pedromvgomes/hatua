@@ -46,8 +46,14 @@ type Store interface {
 	// shutdown's closed one both leave a running run due.
 	//
 	// A run a worker cannot resume for a reason of its own — a missing Sealer
-	// key or Handler — stays due until a worker that can carries it on, so a
-	// Host's scheduler backs off from a run it keeps failing to resume.
+	// key or Handler, or a definition its SDK does not load — stays due until a
+	// worker that can carries it on, so a Host's scheduler backs off from a run
+	// it keeps failing to resume. The engine never stops such a run: one whose
+	// stored definition no worker loads, damaged bytes or every worker on a
+	// stricter SDK, stays due indefinitely and, since its Schedule never changes,
+	// comes first in every Due batch. A Host's scheduler expires (marks failed in
+	// its own Store) one it judges no worker will ever carry on, recognisable by
+	// an *InvalidRunStateError with WorkerDependent set.
 	//
 	// now is the Runner's clock. It decides wake times only, never whether a
 	// Session is live. limit is greater than zero; a smaller one returns none.

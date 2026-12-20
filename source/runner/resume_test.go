@@ -503,11 +503,12 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 	})
 
 	for name, c := range map[string]struct {
-		definition string
-		reason     string
+		definition      string
+		reason          string
+		workerDependent bool
 	}{
-		"no definition":                {"", "is empty"},
-		"a definition that won't load": {"id: wf_flow\nsteps: oops\n", "does not load"},
+		"no definition":                {"", "is empty", false},
+		"a definition that won't load": {"id: wf_flow\nsteps: oops\n", "does not load", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			store := NewMemoryStore()
