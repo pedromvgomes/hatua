@@ -7,7 +7,7 @@ import "context"
 // keeps what it is given and encrypts nothing, and a Sealer is where a secret
 // value is encrypted and decrypted.
 //
-// Seal returns the sealed form of plaintext for scope, and Open returns the
+// Seal returns the non-empty sealed form of plaintext for scope, and Open returns the
 // plaintext of a value Seal sealed for the same scope. A value sealed for one
 // scope does not open for another: scope binds it, so a sealed value copied
 // into another run, or into another secret field of the same run, fails to

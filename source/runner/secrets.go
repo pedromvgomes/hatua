@@ -25,13 +25,17 @@ var secretEncoding = base64.RawURLEncoding
 // An absent, null or blank value holds no secret and is left as it is. Any
 // other value that is not a string fails with a *SecretFieldError matching
 // ErrSecretUnsealable rather than be persisted as written, and so does a value
-// sealer refuses.
+// sealer refuses or seals to nothing.
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
 	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value string) (text string, err error) {
 		sealed, err := sealer.Seal(ctx, scope, []byte(value))
 		if err != nil {
+			return
+		}
+		if len(sealed) == 0 {
+			err = errSealedEmpty
 			return
 		}
 		return secretEncoding.EncodeToString(sealed), nil

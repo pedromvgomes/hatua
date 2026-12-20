@@ -221,6 +221,11 @@ var (
 // written.
 var errSecretNotText = errors.New("the value is not text")
 
+// errSealedEmpty is the Err of a *SecretFieldError whose value a Sealer sealed
+// to nothing: an empty field reads as blank when opened, so the Handler would
+// receive an empty secret without Open ever being called.
+var errSealedEmpty = errors.New("the sealer returned an empty sealed value")
+
 // SecretFieldError reports a `kind: secret` field whose value could not be
 // sealed or opened. Position names the Step or Trigger holding it from the
 // top of the definition — `triggers[0]`, `steps[2].branches[0].steps[1]`,

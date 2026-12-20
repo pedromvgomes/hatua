@@ -341,6 +341,25 @@ func TestSealSecretsReportsWhereTheSealerFailed(t *testing.T) {
 	}
 }
 
+// emptySealer seals every value to an empty slice without an error.
+type emptySealer struct{}
+
+func (emptySealer) Seal(context.Context, SecretScope, []byte) ([]byte, error) {
+	return []byte{}, nil
+}
+
+func (emptySealer) Open(context.Context, SecretScope, []byte) ([]byte, error) {
+	return nil, errors.New("nothing to open")
+}
+
+func TestSealSecretsRefusesAnEmptySealedValue(t *testing.T) {
+	_, err := sealSecrets(context.Background(), secretsDefinition(), secretsManifests, secretsRunID, emptySealer{})
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "triggers[0]", "signing_key", sealerPlaintext)
+	if !errors.Is(err, errSealedEmpty) {
+		t.Errorf("err = %v, want errSealedEmpty in its chain", err)
+	}
+}
+
 func TestSealSecretsHandsTheSealerEachFieldsScopeAndTheValuesBytes(t *testing.T) {
 	sealer := &fakeSealer{}
 	sealed := mustSeal(t, secretsDefinition(), sealer)
