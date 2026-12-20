@@ -798,6 +798,24 @@ func TestMemoryStoreDueOldestScheduleChangeFirstAndLimited(t *testing.T) {
 	}
 }
 
+func TestMemoryStoreDueOrdersRunsOfTheSameScheduleChangeByID(t *testing.T) {
+	store, _ := newTestStore()
+	for _, id := range []string{"c", "a", "b"} {
+		commitSchedule(t, store, id, ScheduleQueued, true)
+	}
+	store.mu.Lock()
+	for _, run := range store.runs {
+		run.changedAt = 1
+	}
+	store.mu.Unlock()
+	if got := due(t, store, 10); !slices.Equal(got, []string{"a", "b", "c"}) {
+		t.Fatalf("Due = %v, want [a b c]", got)
+	}
+	if got := due(t, store, 2); !slices.Equal(got, []string{"a", "b"}) {
+		t.Fatalf("Due limit 2 = %v, want [a b]", got)
+	}
+}
+
 func TestMemoryStoreCommitRefusesUnknownSchedule(t *testing.T) {
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")

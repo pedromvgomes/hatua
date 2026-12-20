@@ -115,6 +115,15 @@ func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
+	// due holds the oldest eligible runs seen so far, ordered by schedule change
+	// and then by id, and never more than limit of them once each candidate is
+	// placed: a binary search finds where a run goes, its insert shifts at most
+	// limit ids, and whatever sorts at or past limit is cut off at once. A poll
+	// over n runs costs O(n log limit) comparisons and holds at most limit+1
+	// ids, and a limit of zero or below cuts every candidate.
+	order := func(a, b string) int {
+		return cmp.Or(cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt), cmp.Compare(a, b))
+	}
 	var due []string
 	for id, run := range s.runs {
 		if run.state == nil || (run.schedule != ScheduleQueued && run.schedule != ScheduleRunning) {
@@ -123,18 +132,11 @@ func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string
 		if holder := s.holders[id]; holder != nil && holder.live(now) {
 			continue
 		}
-		due = append(due, id)
+		at, _ := slices.BinarySearchFunc(due, id, order)
+		due = slices.Insert(due, at, id)
+		due = due[:max(0, min(len(due), limit))]
 	}
-	// Every eligible run is sorted, oldest schedule change first and then by
-	// id, so a poll costs O(n log n) in the eligible runs whatever its limit.
-	// That is fine for a store that lives in one process; a Store holding more
-	// runs than a poll can afford to sort answers Due from an index on the
-	// schedule change instead.
-	slices.SortFunc(due, func(a, b string) int {
-		return cmp.Or(cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt), cmp.Compare(a, b))
-	})
-	// A limit of zero or below clamps to an empty batch.
-	return due[:max(0, min(limit, len(due)))], nil
+	return due, nil
 }
 
 // run is the data stored for runID, created when create is set and there is
