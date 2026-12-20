@@ -5,11 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"reflect"
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
 	hatua "hatua.dev/go"
 )
 
@@ -344,8 +344,8 @@ func TestSecretsSealAndOpenAValueThatIsNotAString(t *testing.T) {
 		def := hatua.Definition{Steps: []hatua.Step{{ID: "pin", Use: secretsUse, With: hatua.With{"token": value}}}}
 		sealed := mustSeal(t, def, sealer)
 		text, ok := sealed.Steps[0].With["token"].(string)
-		if !ok || !strings.HasPrefix(text, secretJSONPrefix) {
-			t.Errorf("%s: sealed token = %#v, want text prefixed %q", name, sealed.Steps[0].With["token"], secretJSONPrefix)
+		if !ok || !strings.HasPrefix(text, secretYAMLPrefix) {
+			t.Errorf("%s: sealed token = %#v, want text prefixed %q", name, sealed.Steps[0].With["token"], secretYAMLPrefix)
 			continue
 		}
 		if strings.Contains(text, "s3cr3t") || strings.Contains(text, "482913") {
@@ -361,31 +361,39 @@ func TestSecretsSealAndOpenAValueThatIsNotAString(t *testing.T) {
 	}
 }
 
-func TestSealSecretsHandsTheSealerTheJSONOfAValueThatIsNotAString(t *testing.T) {
+func TestSealSecretsHandsTheSealerTheYAMLOfAValueThatIsNotAString(t *testing.T) {
 	sealer := &fakeSealer{}
 	def := hatua.Definition{Steps: []hatua.Step{{ID: "pin", Use: secretsUse, With: hatua.With{"token": structuredSecret()}}}}
 	sealed := mustSeal(t, def, sealer)
 	scope := SecretScope{RunID: secretsRunID, Position: "steps[0]", Field: "token", Use: secretsUse}
-	encoded, err := json.Marshal(structuredSecret())
+	encoded, err := yaml.Marshal(structuredSecret())
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := secretJSONPrefix + secretEncoding.EncodeToString([]byte(fakeScope(scope)+string(encoded)))
+	want := secretYAMLPrefix + secretEncoding.EncodeToString([]byte(fakeScope(scope)+string(encoded)))
 	if got := sealed.Steps[0].With["token"]; got != want {
 		t.Errorf("sealed token = %v, want %s", got, want)
 	}
 }
 
-func TestSealSecretsRefusesAValueWithNoJSONEncoding(t *testing.T) {
+// unencodable is a value the YAML encoder refuses, with an error that quotes
+// it.
+type unencodable string
+
+func (u unencodable) MarshalYAML() (any, error) {
+	return nil, fmt.Errorf("cannot encode %q", string(u))
+}
+
+func TestSealSecretsRefusesAValueWithNoYAMLEncoding(t *testing.T) {
 	sealer := &fakeSealer{}
 	def := hatua.Definition{Steps: []hatua.Step{
 		vaultStep("first"),
-		{ID: "nan", Use: secretsUse, With: hatua.With{"token": map[string]any{"n": math.NaN()}}},
+		{ID: "bad", Use: secretsUse, With: hatua.With{"token": map[string]any{"k": unencodable("s3cr3t-value")}}},
 	}}
 	_, err := sealSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
-	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[1]", "token", "NaN")
-	if !errors.Is(err, errSecretNotJSON) {
-		t.Errorf("err = %v, want errSecretNotJSON", err)
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[1]", "token", "s3cr3t")
+	if !errors.Is(err, errSecretNotYAML) {
+		t.Errorf("err = %v, want errSecretNotYAML", err)
 	}
 }
 
@@ -410,15 +418,17 @@ func TestOpenSecretsRefusesAStructuredValueSealedForAnotherScope(t *testing.T) {
 	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", moved, "s3cr3t")
 }
 
-func TestOpenSecretsRefusesAStringSealedValueMarkedAsJSON(t *testing.T) {
+func TestOpenSecretsRefusesAValueMarkedAsYAMLThatOpensToBytesThatAreNotYAML(t *testing.T) {
 	sealer := newSecretsSealer(t)
-	sealed := mustSeal(t, hatua.Definition{Steps: []hatua.Step{vaultStep("first")}}, sealer)
-	marked := secretJSONPrefix + sealed.Steps[0].With["token"].(string)
+	const notYAML = "s3cr3t: [unclosed"
+	def := hatua.Definition{Steps: []hatua.Step{{ID: "first", Use: secretsUse, With: hatua.With{"token": notYAML}}}}
+	sealed := mustSeal(t, def, sealer)
+	marked := secretYAMLPrefix + sealed.Steps[0].With["token"].(string)
 	sealed.Steps[0].With["token"] = marked
 	_, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
-	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", marked, sealerPlaintext)
-	if !errors.Is(err, errSecretNotJSON) {
-		t.Errorf("err = %v, want errSecretNotJSON", err)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", marked, "s3cr3t")
+	if !errors.Is(err, errSecretNotYAML) {
+		t.Errorf("err = %v, want errSecretNotYAML", err)
 	}
 }
 
@@ -711,6 +721,58 @@ func TestARunHandsAStructuredSecretOverAsAuthoredAndPersistsItSealed(t *testing.
 	}
 	if _, err := openSecrets(context.Background(), *stored, secretsManifests, "run_other", sealer); !errors.Is(err, ErrSecretUnopenable) {
 		t.Errorf("the stored token opened for another run: err = %v", err)
+	}
+}
+
+// wholeFloatRunDefinition calls the vault with a secret map holding floats
+// with whole values, one in exponent form.
+const wholeFloatRunDefinition = `
+id: wf_sealed
+name: Sealed
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: call
+    use: component.vault.call@1
+    with:
+      url: https://vault.example
+      token:
+        big: 1e18
+        million: 1000000.0
+`
+
+func TestAQueuedRunHandsASecretMapsWholeFloatsOverAsFloats(t *testing.T) {
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	tokens := make(chan any, 1)
+	reg := NewRegistry()
+	if err := reg.Register("component.vault.call@1", func(_ context.Context, f map[string]any) (map[string]any, error) {
+		tokens <- f["token"]
+		return map[string]any{"ok": true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	runner, err := NewRunner(reg, append(loadEngineManifests(t), vault...), NewMemoryStore(),
+		WithRunContext(engineContextKeys), WithSealer(newSecretsSealer(t)))
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, wholeFloatRunDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	serve(t, runner)
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+		t.Fatalf("run = %s, %v; want succeeded", result.Status, result.Err)
+	}
+	want := map[string]any{"big": 1e18, "million": 1000000.0}
+	if got := <-tokens; !reflect.DeepEqual(got, want) {
+		t.Errorf("Handler received token %#v, want %#v", got, want)
 	}
 }
 

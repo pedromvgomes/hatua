@@ -31,10 +31,13 @@ sealed form is a string that survives the YAML round-trip. Every resume executes
 is opened at the position it was sealed at for the life of the run.
 
 **What is sealed.** A string is sealed as its UTF-8 bytes. Any other value the field holds (a map, a list, a number, a
-boolean) is sealed as its JSON encoding, and its sealed form is prefixed with `json:`, which is outside the base64url
-alphabet, so a sealed string never starts with it. Opening a `json:` value decodes the JSON as the SDK decodes the
-definition's YAML, so the field holds the value it was authored with: a whole number stays an integer. A value with no JSON
-encoding, such as a NaN, is refused rather than persisted. A blank or absent value holds no secret and is left as it is.
+boolean) is sealed as its YAML encoding, written by the encoder that writes the rest of the definition into the Run State,
+and its sealed form is prefixed with `yaml:`, which is outside the base64url alphabet, so a sealed string never starts with
+it. Opening a `yaml:` value decodes the YAML with the decoder the SDK reloads the definition with, so the field holds the
+value every other field reloads as: a whole number stays an integer and a whole number written as a float stays a float.
+JSON is not used: `encoding/json` writes a whole float without its exponent, which the YAML decoder reads back as an
+integer, so a secret field would reach its **Handler** with types no other field has. A value with no YAML encoding, such
+as one whose `MarshalYAML` fails, is refused rather than persisted. A blank or absent value holds no secret and is left as it is.
 The prefix itself is not sealed; it says how to decode the plaintext and tells nothing of it, and the **Store** is trusted
 for integrity (below).
 

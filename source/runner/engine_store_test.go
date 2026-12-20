@@ -305,7 +305,6 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 		Version:    0,
 		RunID:      in.RunID,
 		Definition: created.state.Definition,
-		StartedAt:  created.state.StartedAt,
 		Trigger:    "start",
 		Payload:    map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
 		Run:        map[string]any{"tenant": "acme"},
@@ -315,8 +314,11 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 	if snapshot, err := hatua.LoadDefinition([]byte(created.state.Definition)); err != nil || snapshot.ID != "wf_store" || snapshot.Version != 3 {
 		t.Fatalf("created run state holds a definition that loads as %+v, %v; want wf_store version 3", snapshot, err)
 	}
-	if created.state.StartedAt.IsZero() {
-		t.Error("created run state holds no start time")
+	if !created.state.StartedAt.IsZero() {
+		t.Errorf("created run state starts at %s, want no start until a walk begins", created.state.StartedAt)
+	}
+	if commits[1].state.StartedAt.IsZero() {
+		t.Error("the first walk's commit holds no start time")
 	}
 	if created.expected != NoRunStateVersion || len(created.entries) != 0 || !reflect.DeepEqual(created.state, want) {
 		t.Fatalf("first commit = expected %d, %d entries, state\n%#v\nwant expected %d, no entries, state\n%#v",

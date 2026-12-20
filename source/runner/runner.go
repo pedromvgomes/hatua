@@ -390,6 +390,9 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 	}
 	persist.session = session
 	persist.schedule = ScheduleQueued
+	// No walk has begun, so the run has no start yet: the first walk stamps
+	// it (see resume).
+	persist.state.StartedAt = time.Time{}
 	// No Run State is stored and the Session is held, so whatever this Runner
 	// keeps for the id is an earlier run's. It is dropped before the Commit: a
 	// Commit that lands and reports an error, and a retry that then finds the

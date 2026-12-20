@@ -3,7 +3,6 @@ package runner
 import (
 	"context"
 	"encoding/base64"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,10 +16,10 @@ import (
 // YAML round-trip unquoted and needs no escaping in a key or a path.
 var secretEncoding = base64.RawURLEncoding
 
-// secretJSONPrefix leads the sealed text of a value sealed as its JSON
+// secretYAMLPrefix leads the sealed text of a value sealed as its YAML
 // encoding rather than as a string's bytes. Its colon is outside the
 // secretEncoding alphabet, so no sealed string ever starts with it.
-const secretJSONPrefix = "json:"
+const secretYAMLPrefix = "yaml:"
 
 // errNoSealer is the Err of a *SecretFieldError for a non-blank secret field
 // of a run on a Runner given no Sealer through WithSealer.
@@ -56,10 +55,11 @@ func (e *engine) secretSealer() Sealer {
 // no secret field and is copied as it is.
 //
 // A string is sealed as its UTF-8 bytes. Any other value — a map, a list, a
-// number, a boolean — is sealed as its JSON encoding, and its sealed text is
-// prefixed with secretJSONPrefix so openSecrets decodes it back. A value
-// encoding/json refuses, such as a NaN or a map with a non-string key, fails
-// with a *SecretFieldError matching ErrSecretUnsealable rather than be
+// number, a boolean — is sealed as its YAML encoding, written by the encoder
+// roundTrip writes the rest of the definition with, and its sealed text is
+// prefixed with secretYAMLPrefix so openSecrets decodes it back. A value the
+// encoder refuses, such as one whose MarshalYAML fails, fails with a
+// *SecretFieldError matching ErrSecretUnsealable rather than be
 // persisted as written, and so does a value sealer refuses or seals to
 // nothing. An absent, null or blank value holds no secret and is left as it
 // is.
@@ -72,11 +72,11 @@ func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 		if text, ok := value.(string); ok {
 			plaintext = []byte(text)
 		} else {
-			encoded, err := json.Marshal(value)
+			encoded, err := yaml.Marshal(value)
 			if err != nil {
-				return nil, errSecretNotJSON
+				return nil, errSecretNotYAML
 			}
-			plaintext, prefix = encoded, secretJSONPrefix
+			plaintext, prefix = encoded, secretYAMLPrefix
 		}
 		sealed, err := sealer.Seal(ctx, scope, plaintext)
 		if err != nil {
@@ -92,9 +92,10 @@ func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 // openSecrets is a copy of def with the value of every `kind: secret` field
 // sealSecrets sealed for the run runID put back as its plaintext, found as
 // sealSecrets finds them and opened for the same SecretScope. A value sealed
-// with secretJSONPrefix opens to its JSON decoded as the SDK decodes a
-// definition's YAML, so it is the value sealSecrets was given: a
-// map[string]any, a []any, an int, a float64 or a bool.
+// with secretYAMLPrefix opens to its YAML decoded by the decoder the SDK
+// reloads a definition with, so it holds the value every other field of the
+// definition reloads as: a map[string]any, a []any, an int, a float64 or a
+// bool, and a float64 for a whole number written as a float.
 //
 // An absent, null or blank value is left as it is. A value that is not a
 // string, is not secretEncoding text, or sealer cannot open — one sealed for
@@ -109,7 +110,7 @@ func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 		if !ok {
 			return nil, errSecretNotSealed
 		}
-		text, structured := strings.CutPrefix(text, secretJSONPrefix)
+		text, structured := strings.CutPrefix(text, secretYAMLPrefix)
 		sealed, err := secretEncoding.DecodeString(text)
 		if err != nil {
 			return nil, err
@@ -121,12 +122,9 @@ func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 		if !structured {
 			return string(plaintext), nil
 		}
-		// JSON is YAML, so the yaml.v3 decoder hands back the shapes the SDK
-		// loads a definition's values as: an int and not a float64 for a
-		// whole number.
 		var opened any
-		if !json.Valid(plaintext) || yaml.Unmarshal(plaintext, &opened) != nil {
-			return nil, errSecretNotJSON
+		if yaml.Unmarshal(plaintext, &opened) != nil {
+			return nil, errSecretNotYAML
 		}
 		return opened, nil
 	})

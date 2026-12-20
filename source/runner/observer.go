@@ -42,10 +42,9 @@ type RunInfo struct {
 	Workflow        string
 	WorkflowVersion int
 	Trigger         string
-	// Resumed reports a walk that continues a run something committed to
-	// after Submit created its Run State: an earlier walk that began it, or
-	// Runner.Resume queueing it again. A run's first walk after Submit is not
-	// Resumed.
+	// Resumed reports a walk that continues a run an earlier walk began. A
+	// run's first walk after Submit is not Resumed, however often
+	// Runner.Resume queued it before a worker took it.
 	Resumed   bool
 	StartedAt time.Time
 }

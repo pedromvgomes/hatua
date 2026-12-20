@@ -179,6 +179,40 @@ func TestResumeRequeuesAFailedRun(t *testing.T) {
 	}
 }
 
+// Runner.Resume of a run no walk has begun queues it again without
+// beginning it, so its first walk is not Resumed and its record starts when
+// that walk does.
+func TestAQueuedRunResumedBeforeAnyWalkStartsAsItsFirstWalk(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	log := &eventLog{}
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithClock(clock), WithObserver(log))
+	ctx := context.Background()
+	runID, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if err := runner.Resume(ctx, runID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	offset.Store(int64(time.Hour))
+	serve(t, runner)
+
+	result := awaitRun(t, runID, runner)
+	if result.Status != StatusSucceeded {
+		t.Fatalf("run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if want := "2026-01-02T04:04:05.000Z"; result.Execution.StartedAt != want {
+		t.Errorf("started_at = %s, want %s", result.Execution.StartedAt, want)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if len(log.runs) != 1 || log.runs[0].Resumed {
+		t.Errorf("runs = %+v, want one walk, not Resumed", log.runs)
+	}
+}
+
 func TestResumeRefusesWhatItCannotQueue(t *testing.T) {
 	runner, store := newTestRunner(t, standardHandlers(&recorder{}))
 	ctx := context.Background()
@@ -1420,14 +1454,23 @@ func TestAwaitWaitersEachGetTheirOwnCopyOfTheResult(t *testing.T) {
 	for range 2 {
 		go func() {
 			result, _ := runner.Await(ctx, "late")
-			result.Outcome["k"] = "changed"
 			got <- result
 		}()
 	}
-	time.Sleep(20 * time.Millisecond)
+	// Both calls wait on the run before it is retained, so neither takes a
+	// Result retained before the call.
+	eventually(t, "both Awaits waiting", func() bool {
+		runner.mu.Lock()
+		defer runner.mu.Unlock()
+		wait := runner.waiting["late"]
+		return wait != nil && wait.waiters == 2
+	})
 	runner.retain("late", runner.begin("late"), Result{Outcome: map[string]any{"k": "v"}})
-	<-got
-	<-got
+	first, second := <-got, <-got
+	first.Outcome["k"] = "changed"
+	if second.Outcome["k"] != "v" {
+		t.Fatalf("second waiter's Outcome = %v, want the retained value", second.Outcome)
+	}
 	if again, _ := runner.Await(ctx, "late"); again.Outcome["k"] != "v" {
 		t.Fatalf("Outcome = %v, want the retained value", again.Outcome)
 	}

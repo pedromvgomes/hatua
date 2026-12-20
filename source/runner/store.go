@@ -37,6 +37,9 @@ type Store interface {
 	//
 	// Starting a Session reads and writes no Run State: a run that has never
 	// committed has a Session and no Run State until its first Commit.
+	//
+	// The ctx handed to StartSession may be cancelled as soon as the call
+	// returns, so a Store must not tie the Session's lifetime to it.
 	StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error)
 
 	// Lookup reports whether a Run State is stored for runID, and the Schedule

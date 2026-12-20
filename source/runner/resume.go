@@ -272,13 +272,12 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 		scope.SetVar(key, value)
 	}
 
-	// Submit creates the Run State at Version 0 and every later Commit raises
-	// it — a walk's schedule commit, Runner.Resume queueing the run again — so
-	// a Run State still at Version 0 is one no walk has begun.
-	resumed := state.Version > 0
+	// Submit creates the Run State with no StartedAt and the first walk's
+	// schedule commit stamps it, so a Run State without one is one no walk has
+	// begun, however often Runner.Resume queued it meanwhile. The record's
+	// duration leaves out the time the run waited in the queue.
+	resumed := !state.StartedAt.IsZero()
 	if !resumed {
-		// A run Submit queued started when its first walk did, not when it was
-		// queued, so the record's duration leaves out the time it waited.
 		state.StartedAt = e.clock()
 	}
 	persist := resumedPersister(e, state, session, scope, cancel)

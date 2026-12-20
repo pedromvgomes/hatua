@@ -2237,7 +2237,13 @@ func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRu
 		if err != nil {
 			t.Fatalf("resume at commit %d: %v", at, err)
 		}
-		if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
+		wanted := summarised(t, got.Execution, want.Execution, restored)
+		// Commit 0 is Submit's, so no walk began before the resume, and the
+		// run starts at the resume's.
+		if at == 0 {
+			wanted.StartedAt = stamp(started.Add(time.Hour))
+		}
+		if !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 			t.Errorf("record after a resume at commit %d =\n%#v\nwant the uninterrupted run's\n%#v", at, ended(got.Execution), ended(wanted))
 		}
 	}
@@ -2526,7 +2532,13 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 							t.Fatalf("resume at commit %d returned %v, the uninterrupted run %v", at, err, wantErr)
 						}
 					}
-					if wanted := summarised(t, got.Execution, want.Execution, restored); !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
+					wanted := summarised(t, got.Execution, want.Execution, restored)
+					// Commit 0 is Submit's, so a run interrupted there began no
+					// walk before the resume, and starts at the resume's.
+					if at == 0 && !retained(first.runner, "run_1") {
+						wanted.StartedAt = stamp(resumed)
+					}
+					if !reflect.DeepEqual(ended(got.Execution), ended(wanted)) {
 						t.Errorf("record after a resume at commit %d =\n%#v\n%#v\nwant the uninterrupted run's\n%#v\n%#v", at, ended(got.Execution), got.Execution.Trigger, ended(wanted), want.Execution.Trigger)
 					}
 				})
