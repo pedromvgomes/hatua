@@ -45,6 +45,10 @@ type Store interface {
 	// on the Store's own clock, so a crashed worker's lapsed Session and a clean
 	// shutdown's closed one both leave a running run due.
 	//
+	// A run a worker cannot resume for a reason of its own — a missing Sealer
+	// key or Handler — stays due until a worker that can carries it on, so a
+	// Host's scheduler backs off from a run it keeps failing to resume.
+	//
 	// now is the Runner's clock. It decides wake times only, never whether a
 	// Session is live. limit is greater than zero; a smaller one returns none.
 	Due(ctx context.Context, now time.Time, limit int) ([]string, error)

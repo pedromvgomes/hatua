@@ -2272,3 +2272,59 @@ func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(
 		})
 	}
 }
+
+func TestResumeOfARunStateNoWorkerCanResumeEndsItsScheduleAndKeepsItsBytes(t *testing.T) {
+	store := NewMemoryStore()
+	commitRunState(t, store, RunState{RunID: "run_1", Definition: "id: wf_flow\nsteps: oops\n", Trigger: "start", Now: startInput().Now})
+	ctx := context.Background()
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
+		t.Fatalf("Due before the resume = %v, %v; want [run_1]", ids, err)
+	}
+	before := loadStored(t, store, "run_1")
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+
+	if _, err := engine.Resume(ctx, "run_1"); !errors.Is(err, ErrInvalidRunState) {
+		t.Fatalf("Resume = %v, want ErrInvalidRunState", err)
+	}
+
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || len(ids) != 0 {
+		t.Errorf("Due after the refusal = %v, %v; want none", ids, err)
+	}
+	after := loadStored(t, store, "run_1")
+	if after.Version != before.Version+1 {
+		t.Errorf("Version = %d, want %d", after.Version, before.Version+1)
+	}
+	after.Version = before.Version
+	if !reflect.DeepEqual(after, before) {
+		t.Errorf("stored Run State = %+v, want it unchanged but for its Version: %+v", after, before)
+	}
+}
+
+func TestResumeOfARunOnlyThisWorkerCannotOpenLeavesItDue(t *testing.T) {
+	store, _ := newSpyStore()
+	sealer := newSecretsSealer(t)
+	var tokens []any
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Run(context.Background(), loadDefinition(t, sealedRunDefinition), startInput()); err == nil {
+		t.Fatal("Run succeeded, want the vault's first call to fail it")
+	}
+	ctx := context.Background()
+	stored := loadStored(t, store, "run_1")
+	session, err := store.StartSession(ctx, "run_1", testTTL)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	next := stored
+	next.Version++
+	if err := session.Commit(ctx, stored.Version, next, running, nil); err != nil {
+		t.Fatalf("Commit: %v", err)
+	}
+	session.Close(ctx)
+
+	if _, err := sealedRunEngine(t, store, &tokens).Resume(ctx, "run_1"); !errors.Is(err, ErrSecretUnopenable) {
+		t.Fatalf("Resume = %v, want ErrSecretUnopenable", err)
+	}
+
+	if ids, err := store.Due(ctx, time.Time{}, 10); err != nil || !slices.Equal(ids, []string{"run_1"}) {
+		t.Errorf("Due after the refusal = %v, %v; want [run_1]", ids, err)
+	}
+}
