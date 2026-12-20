@@ -847,10 +847,7 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
 
-	// Only text is sealed, so a definition persisted holds text in every
-	// secret field.
 	def := loadDefinition(t, vaultDefinition)
-	def.Steps[0].With["extra"] = "s3cr3t-nested"
 	result, err := engine.Run(context.Background(), def, in)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
@@ -859,7 +856,7 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	if len(received) != 2 || received[0]["token"] != "s3cr3t-token" || received[1]["token"] != "s3cr3t-token" {
 		t.Fatalf("Handler received %#v, want the real token on both calls", received)
 	}
-	if want := "s3cr3t-nested"; received[0]["extra"] != want {
+	if want := map[string]any{"nested": "s3cr3t-nested"}; !reflect.DeepEqual(received[0]["extra"], want) {
 		t.Fatalf("Handler received extra = %#v, want %#v", received[0]["extra"], want)
 	}
 
@@ -932,10 +929,7 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	engine := newServed(t, reg, append(loadEngineManifests(t), vault...), store, WithRunContext(engineContextKeys), WithSealer(sealer))
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b", "https://vault.example/c"}}
-	// Only text is sealed, so a definition persisted holds text in every
-	// secret field.
 	def := loadDefinition(t, vaultDefinition)
-	def.Steps[0].With["extra"] = "s3cr3t-extra"
 	if _, err := engine.Run(context.Background(), def, in); err != nil {
 		t.Fatalf("Run: %v", err)
 	}

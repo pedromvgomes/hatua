@@ -4035,10 +4035,7 @@ func TestEngineMasksSecretsAfterTheHostMutatesItsManifestSlices(t *testing.T) {
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
 
-	// Only text is sealed, so a definition persisted holds text in every
-	// secret field.
 	def := loadDefinition(t, vaultDefinition)
-	def.Steps[0].With["extra"] = "s3cr3t-extra"
 	result, err := engine.Run(context.Background(), def, in)
 	if err != nil {
 		t.Fatalf("Run: %v", err)

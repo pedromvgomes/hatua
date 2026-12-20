@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"testing"
@@ -317,19 +318,117 @@ func TestOpenSecretsRefusesAValueSealedForAnotherRun(t *testing.T) {
 	}
 }
 
-func TestSealAndOpenSecretsRefuseAValueThatIsNotText(t *testing.T) {
+// structuredSecret is a secret field value that is not a string, holding
+// each shape the SDK loads a definition's values as.
+func structuredSecret() map[string]any {
+	return map[string]any{
+		"key":    "s3cr3t-key",
+		"scopes": []any{"s3cr3t-read", map[string]any{"deep": "s3cr3t-deep"}},
+		"pin":    482913,
+		"ratio":  1.5,
+		"live":   true,
+		"none":   nil,
+	}
+}
+
+func TestSecretsSealAndOpenAValueThatIsNotAString(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	for name, value := range map[string]any{
+		"a map":     structuredSecret(),
+		"a list":    []any{"s3cr3t-item", 7},
+		"a number":  482913,
+		"a float":   2.5,
+		"a boolean": false,
+		"empty":     map[string]any{},
+	} {
+		def := hatua.Definition{Steps: []hatua.Step{{ID: "pin", Use: secretsUse, With: hatua.With{"token": value}}}}
+		sealed := mustSeal(t, def, sealer)
+		text, ok := sealed.Steps[0].With["token"].(string)
+		if !ok || !strings.HasPrefix(text, secretJSONPrefix) {
+			t.Errorf("%s: sealed token = %#v, want text prefixed %q", name, sealed.Steps[0].With["token"], secretJSONPrefix)
+			continue
+		}
+		if strings.Contains(text, "s3cr3t") || strings.Contains(text, "482913") {
+			t.Errorf("%s: sealed token %q carries the plaintext", name, text)
+		}
+		opened, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+		if err != nil {
+			t.Fatalf("%s: openSecrets: %v", name, err)
+		}
+		if got := opened.Steps[0].With["token"]; !reflect.DeepEqual(got, value) {
+			t.Errorf("%s: open(seal(v)) = %#v, want %#v", name, got, value)
+		}
+	}
+}
+
+func TestSealSecretsHandsTheSealerTheJSONOfAValueThatIsNotAString(t *testing.T) {
+	sealer := &fakeSealer{}
+	def := hatua.Definition{Steps: []hatua.Step{{ID: "pin", Use: secretsUse, With: hatua.With{"token": structuredSecret()}}}}
+	sealed := mustSeal(t, def, sealer)
+	scope := SecretScope{RunID: secretsRunID, Position: "steps[0]", Field: "token", Use: secretsUse}
+	encoded, err := json.Marshal(structuredSecret())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := secretJSONPrefix + secretEncoding.EncodeToString([]byte(fakeScope(scope)+string(encoded)))
+	if got := sealed.Steps[0].With["token"]; got != want {
+		t.Errorf("sealed token = %v, want %s", got, want)
+	}
+}
+
+func TestSealSecretsRefusesAValueWithNoJSONEncoding(t *testing.T) {
+	sealer := &fakeSealer{}
 	def := hatua.Definition{Steps: []hatua.Step{
 		vaultStep("first"),
-		{ID: "pin", Use: secretsUse, With: hatua.With{"token": 482913}},
+		{ID: "nan", Use: secretsUse, With: hatua.With{"token": map[string]any{"n": math.NaN()}}},
 	}}
-	sealer := newSecretsSealer(t)
 	_, err := sealSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
-	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[1]", "token", "482913")
-	_, err = openSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[1]", "token", "NaN")
+	if !errors.Is(err, errSecretNotJSON) {
+		t.Errorf("err = %v, want errSecretNotJSON", err)
+	}
+}
+
+func TestOpenSecretsRefusesAStructuredValueSealedForAnotherScope(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	def := hatua.Definition{Steps: []hatua.Step{
+		vaultStep("first"),
+		{ID: "pin", Use: secretsUse, With: hatua.With{"token": structuredSecret()}},
+	}}
+	sealed := mustSeal(t, def, sealer)
+	moved := sealed.Steps[1].With["token"].(string)
+
+	_, err := openSecrets(context.Background(), sealed, secretsManifests, "run_other", sealer)
 	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", sealerPlaintext)
-	def.Steps = def.Steps[1:]
-	_, err = openSecrets(context.Background(), def, secretsManifests, secretsRunID, sealer)
+	sealed.Steps = sealed.Steps[1:]
+	_, err = openSecrets(context.Background(), sealed, secretsManifests, "run_other", sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", moved, "s3cr3t")
+
+	sealed = mustSeal(t, def, sealer)
+	sealed.Steps[0].With["token"] = moved
+	_, err = openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", moved, "s3cr3t")
+}
+
+func TestOpenSecretsRefusesAStringSealedValueMarkedAsJSON(t *testing.T) {
+	sealer := newSecretsSealer(t)
+	sealed := mustSeal(t, hatua.Definition{Steps: []hatua.Step{vaultStep("first")}}, sealer)
+	marked := secretJSONPrefix + sealed.Steps[0].With["token"].(string)
+	sealed.Steps[0].With["token"] = marked
+	_, err := openSecrets(context.Background(), sealed, secretsManifests, secretsRunID, sealer)
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", marked, sealerPlaintext)
+	if !errors.Is(err, errSecretNotJSON) {
+		t.Errorf("err = %v, want errSecretNotJSON", err)
+	}
+}
+
+func TestOpenSecretsRefusesAValueThatIsNotAString(t *testing.T) {
+	def := hatua.Definition{Steps: []hatua.Step{{ID: "pin", Use: secretsUse, With: hatua.With{"token": 482913}}}}
+	_, err := openSecrets(context.Background(), def, secretsManifests, secretsRunID, newSecretsSealer(t))
 	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", "482913")
+	if !errors.Is(err, errSecretNotSealed) {
+		t.Errorf("err = %v, want errSecretNotSealed", err)
+	}
 }
 
 func TestSealSecretsReportsWhereTheSealerFailed(t *testing.T) {
@@ -551,6 +650,67 @@ func TestARunPersistsItsSecretFieldsSealedAndResumeHandsThemOverOpened(t *testin
 	}
 	if got := opened.Steps[0].With["token"]; got != "s3cr3t-token" {
 		t.Errorf("stored token opens to %#v, want the plaintext", got)
+	}
+}
+
+// structuredRunDefinition calls the vault once with a secret token that is
+// not a string.
+const structuredRunDefinition = `
+id: wf_sealed
+name: Sealed
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: call
+    use: component.vault.call@1
+    with:
+      url: https://vault.example
+      token:
+        key: s3cr3t-key
+        scopes: [s3cr3t-read, { deep: s3cr3t-deep }]
+        pin: 482913
+        ratio: 1.5
+        live: true
+        none: null
+`
+
+func TestARunHandsAStructuredSecretOverAsAuthoredAndPersistsItSealed(t *testing.T) {
+	store, _ := newSpyStore()
+	sealer := newSecretsSealer(t)
+	var tokens []any
+	def := loadDefinition(t, structuredRunDefinition)
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Run(context.Background(), def, startInput()); err == nil {
+		t.Fatal("Run succeeded, want the vault's first call to fail it")
+	}
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Resume(context.Background(), startInput().RunID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+
+	if want := []any{structuredSecret(), structuredSecret()}; !reflect.DeepEqual(tokens, want) {
+		t.Errorf("Handler received tokens %#v, want %#v: the authored value on the run and on its resume", tokens, want)
+	}
+	commits := store.accepted()
+	if len(commits) == 0 {
+		t.Fatal("no commits")
+	}
+	for i, c := range commits {
+		text, err := json.Marshal(c.state)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") || strings.Contains(string(text), "482913") {
+			t.Fatalf("commit %d stores the secret:\n%s", i, text)
+		}
+	}
+	stored, err := hatua.LoadDefinition([]byte(commits[0].state.Definition))
+	if err != nil {
+		t.Fatalf("LoadDefinition of the stored definition: %v", err)
+	}
+	if _, err := openSecrets(context.Background(), *stored, secretsManifests, "run_other", sealer); !errors.Is(err, ErrSecretUnopenable) {
+		t.Errorf("the stored token opened for another run: err = %v", err)
 	}
 }
 

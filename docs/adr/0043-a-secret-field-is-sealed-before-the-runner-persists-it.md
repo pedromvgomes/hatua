@@ -30,8 +30,13 @@ open. The context is there because a **Host** may seal through a key service. Th
 sealed form is a string that survives the YAML round-trip. Every resume executes the snapshot the run persisted, so a value
 is opened at the position it was sealed at for the life of the run.
 
-**What is sealed.** The UTF-8 bytes of the field's string value. A blank or absent value holds no secret and is left as it
-is.
+**What is sealed.** A string is sealed as its UTF-8 bytes. Any other value the field holds (a map, a list, a number, a
+boolean) is sealed as its JSON encoding, and its sealed form is prefixed with `json:`, which is outside the base64url
+alphabet, so a sealed string never starts with it. Opening a `json:` value decodes the JSON as the SDK decodes the
+definition's YAML, so the field holds the value it was authored with: a whole number stays an integer. A value with no JSON
+encoding, such as a NaN, is refused rather than persisted. A blank or absent value holds no secret and is left as it is.
+The prefix itself is not sealed; it says how to decode the plaintext and tells nothing of it, and the **Store** is trusted
+for integrity (below).
 
 **No Sealer, no persisted secret.** A run whose definition has a non-blank secret field and whose engine has no **Sealer**
 refuses to persist it, rather than store the value in plaintext.
