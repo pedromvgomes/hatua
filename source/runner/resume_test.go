@@ -1553,7 +1553,7 @@ func TestAFinishedRunStoresItsOutcomeAndIsNotResumed(t *testing.T) {
 }
 
 func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
-	engine := newEngine(t, standardHandlers(&recorder{}))
+	engine := newTestEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
     use: core.end@1
@@ -1562,9 +1562,9 @@ func TestAReWalkRunsACoreEndAgainWhereTheRunStateHoldsItsSuccess(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine.engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"done": nil}
-	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+	run := &boardRun{engine: engine.engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
 	next, err := run.steps(context.Background(), scope, def.Steps)
 	if err != nil || next != flowEnd {
@@ -1636,7 +1636,7 @@ func TestResumeOfARunACoreFailOrStopEndedRaisesTheSameErrorAgain(t *testing.T) {
 }
 
 func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
-	engine := newEngine(t, standardHandlers(&recorder{}))
+	engine := newTestEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: refuse
     use: core.fail@1
@@ -1646,9 +1646,9 @@ func TestAReWalkRaisesACoreFailAgainFromTheRestoredVariables(t *testing.T) {
         - { key: from, value: "{{var.root}}", type: text }`))
 	scope := newScope(engine.functions)
 	scope.SetVar("root", "restored")
-	persist, _ := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, _ := newPersister(context.Background(), engine.engine, def, startInput(), time.Now(), scope, func(error) {})
 	persist.state.Outputs = map[Path]map[string]any{"refuse": nil}
-	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
+	run := &boardRun{engine: engine.engine, def: def, board: hatua.RootBoard, handlers: map[string]Handler{}, trace: []StepResult{}, persist: persist}
 
 	_, err := run.steps(context.Background(), scope, def.Steps)
 	var failed *failError
@@ -2357,7 +2357,7 @@ func loadCorpusRun(t *testing.T, path string) *corpusRun {
 	return &corpusRun{c: c, manifests: nodeManifests(t, c.Manifests), def: nodeDefinition(t, c.Workflow), script: &hostScript{results: c.Host, next: map[string]int{}}}
 }
 
-// engine is an Engine running the case on store, whose clock always reads
+// engine is a served Runner running the case on store, whose clock always reads
 // clock.
 func (r *corpusRun) engine(t *testing.T, store Store, clock time.Time) *served {
 	t.Helper()

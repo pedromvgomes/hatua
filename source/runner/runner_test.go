@@ -572,6 +572,40 @@ func TestAFailedRunNeverComesBackFromDue(t *testing.T) {
 	}
 }
 
+// A Submit or Resume wakes Serve only once its own Session is closed: a poll
+// that lands while it is live skips the run, and on a clock that never fires
+// nothing polls again.
+func TestSubmitAndResumeWakeServeOnlyOnceTheRunIsDue(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	var failing atomic.Bool
+	handlers["component.mail.send@1"] = func(context.Context, map[string]any) (map[string]any, error) {
+		if failing.Load() {
+			return nil, errors.New("down")
+		}
+		return nil, nil
+	}
+	runner := newStoreRunner(t, NewMemoryStore(), handlers, WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, runner)
+	for i := range 20 {
+		runID := fmt.Sprintf("woken-%d", i)
+		failing.Store(true)
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+		if result := awaitRun(t, runID, runner); result.Status != StatusFailed {
+			t.Fatalf("run = %q, want failed", result.Status)
+		}
+		runner.forget(runID)
+		failing.Store(false)
+		if err := runner.Resume(context.Background(), runID); err != nil {
+			t.Fatalf("Resume: %v", err)
+		}
+		if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+			t.Fatalf("resumed run = %q, want succeeded", result.Status)
+		}
+	}
+}
+
 func TestALostSessionIsCarriedOnByAnotherRunner(t *testing.T) {
 	store, storeClock := newTestStore()
 	entered, release := make(chan struct{}), make(chan struct{})

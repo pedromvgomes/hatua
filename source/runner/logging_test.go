@@ -55,7 +55,7 @@ func (o *everyEvent) AttemptStarted(ctx context.Context, i AttemptInfo) context.
 func (o *everyEvent) AttemptFinished(_ context.Context, e AttemptEnd)  { o.add(e) }
 func (o *everyEvent) Checkpointed(_ context.Context, i CheckpointInfo) { o.add(i) }
 
-// loggedEngine is an Engine whose log records are captured and whose events
+// loggedEngine is a Runner whose log records are captured and whose events
 // are kept.
 func loggedEngine(t *testing.T, handlers map[string]Handler, store Store) (*served, *logtest.Recorder, *everyEvent, *tickerClock) {
 	t.Helper()

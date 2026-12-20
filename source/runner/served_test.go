@@ -20,7 +20,7 @@ const awaitTimeout = 5 * time.Second
 const servedPollInterval = 10 * time.Millisecond
 
 // served is a Runner whose Serve runs for the test's lifetime. It embeds the
-// Runner's Engine, so a test reads the configuration the Runner holds, and
+// Runner's engine, so a test reads the configuration the Runner holds, and
 // runs through Submit and Await: Run submits a definition and waits for the
 // run to end, Resume queues a run again and waits for it to end once more.
 //
@@ -28,7 +28,7 @@ const servedPollInterval = 10 * time.Millisecond
 // that already holds a run, which a test queues itself, does not walk it
 // before the test says to.
 type served struct {
-	*Engine
+	*engine
 	runner *Runner
 
 	t *testing.T
@@ -59,7 +59,7 @@ func newServed(t *testing.T, reg *Registry, manifests []hatua.Manifest, store St
 	if err != nil {
 		t.Fatalf("NewRunner: %v", err)
 	}
-	s := &served{Engine: runner.engine, runner: runner, t: t, refusals: refusals}
+	s := &served{engine: runner.engine, runner: runner, t: t, refusals: refusals}
 	t.Cleanup(s.stop)
 	return s
 }
@@ -213,15 +213,15 @@ func (r *Runner) forget(runID string) {
 	}
 }
 
-// walkRun runs def on the Runner's Engine in the calling goroutine, without
+// walkRun runs def on the Runner's engine in the calling goroutine, without
 // queueing it, and returns what the walk returns. It reaches what a Runner
 // does not report: the Result of a run that was cancelled or lost its Session,
 // the panic of a Handler, and the refusals of a run's own resume.
 func (s *served) walkRun(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
-	return s.Engine.Run(ctx, def, in)
+	return s.engine.run(ctx, def, in)
 }
 
 // walkResume is walkRun for the run runID, carried on from its stored Run State.
 func (s *served) walkResume(ctx context.Context, runID string) (Result, error) {
-	return s.Engine.Resume(ctx, runID)
+	return s.engine.resume(ctx, runID, false)
 }

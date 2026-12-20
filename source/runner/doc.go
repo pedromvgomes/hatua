@@ -47,7 +47,7 @@
 // Every run produces its record, a Workflow Execution (hatua.Execution), built
 // while the run proceeds rather than reconstructed after it: each Step's
 // status, resolved inputs, output, duration and failure, and each pass of a
-// loop on its own. Engine.Run returns it as Result.Execution, and WithRecorder
+// loop on its own. Await returns it as Result.Execution, and WithRecorder
 // hands the Host a copy at every change, so a run can be watched as it goes.
 //
 // # Persistence and resume
@@ -63,7 +63,7 @@
 // one, and a lost session or a failed Commit ends the run failed with code
 // session_lost, which no `core.try` catches.
 //
-// Engine.Resume (resume.go) carries on a run that did not finish. It walks
+// A Runner (runner.go) carries on a run that did not finish. It walks
 // the definition again from the root by Path, replaying the recorded output
 // of every Step that succeeded and running the rest, so each Step runs at
 // least once. A Handler passes an external system IdempotencyKey, stable
@@ -77,9 +77,8 @@
 //
 // # Queueing runs
 //
-// A Runner (runner.go) holds an Engine and queues runs on a Store instead of
-// executing them in the caller. Submit validates a definition as Engine.Run
-// does, commits the run's Run State with the Schedule ScheduleQueued and
+// A Runner (runner.go) queues runs on a Store instead of executing them in
+// the caller. Submit validates a definition, commits the run's Run State with the Schedule ScheduleQueued and
 // returns its id; a RunInput.RunID is an idempotency key, and an id that
 // exists returns that run. Resume puts a failed run back on the queue and
 // refuses a succeeded one with ErrRunFinished, and Await returns the Result of
@@ -123,7 +122,7 @@
 //
 //	resources := runner.NewResources()
 //	err := runner.Register(resources, Claude, runner.SemaphoreGuard(4, time.Minute, client))
-//	engine, err := runner.NewEngine(reg, manifests,
+//	rn, err := runner.NewRunner(reg, manifests,
 //		runner.WithStore(store), runner.WithResources(resources))
 //
 //	// inside a Handler:

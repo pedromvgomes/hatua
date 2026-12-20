@@ -489,7 +489,7 @@ steps:
       token: s3cr3t-token
 `
 
-// sealedRunEngine is an Engine persisting through store, with the vault's
+// sealedRunEngine is a Runner persisting through store, with the vault's
 // manifest, running a vault Handler that appends each token it receives to
 // tokens and fails its first call, and given opts.
 func sealedRunEngine(t *testing.T, store Store, tokens *[]any, opts ...Option) *served {

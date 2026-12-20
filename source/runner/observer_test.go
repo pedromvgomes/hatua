@@ -957,7 +957,7 @@ func (o nestingObserver) AttemptStarted(ctx context.Context, _ AttemptInfo) cont
 	return context.WithValue(ctx, o.key, "v")
 }
 
-func nestedObservedContext(e *Engine, base context.Context) context.Context {
+func nestedObservedContext(e *engine, base context.Context) context.Context {
 	ctx, _ := e.runStarted(base, RunInfo{})
 	ctx, _ = e.stepStarted(ctx, StepInfo{})
 	ctx, _ = e.stepStarted(ctx, StepInfo{})
@@ -970,7 +970,7 @@ func TestAMissingKeyReachesTheBaseContextOnceThroughNestedObservedContexts(t *te
 		WithObserver(nestingObserver{key: "a"}),
 		WithObserver(nestingObserver{key: "b"}))
 	base := &countingContext{Context: context.Background()}
-	ctx := nestedObservedContext(e.Engine, base)
+	ctx := nestedObservedContext(e.engine, base)
 	if got := ctx.Value(ctxKey("absent")); got != nil {
 		t.Fatalf("absent key = %v, want nil", got)
 	}

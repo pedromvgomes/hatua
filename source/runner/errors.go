@@ -111,7 +111,7 @@ const sessionLostMessage = "the execution session was lost"
 // Checkpoint call the Session refused, marked with the run it belongs to.
 //
 // A run tells its own loss from any other by owner, never by ErrSessionLost:
-// a Handler that starts a run of its own, on another Engine, may return that
+// a Handler that starts a run of its own, on another Runner, may return that
 // run's loss, marked or not, and that is a failure of the Step, not a loss of
 // this run's Session. Only the run's own runLoss fails it uncaught, leaves
 // the Step out of the journal, skips its final commit and is recorded as
@@ -479,7 +479,7 @@ func inChain(err error, match func(error) bool) bool {
 
 // cancelError is a run stopped because its context was cancelled or its
 // deadline passed. It is uncatchable, and the run that returns it is
-// StatusCancelled. Engine.Run returns the error it carries, not the wrapper.
+// StatusCancelled. Runner.Submit returns the error it carries, not the wrapper.
 //
 // err carries the context's cause, which is whatever the Host cancelled the
 // context with — context.WithCancelCause and context.WithTimeoutCause take any

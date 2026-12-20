@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// Store is where a Host keeps the runs an Engine executes: one Run State and
+// Store is where a Host keeps the runs a Runner executes: one Run State and
 // one journal per run, and the Checkpoints its nodes save. It is the whole of
 // what the engine asks of a backend, so a Host implements it over whatever it
 // already runs — a database, a key-value store, memory.

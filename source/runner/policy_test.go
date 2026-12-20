@@ -87,7 +87,7 @@ func (h *policyHandler) seen() ([]int, []string) {
 	return append([]int(nil), h.attempts...), append([]string(nil), h.keys...)
 }
 
-// policyEngine is an Engine whose crm.lookup is h and whose mail.send is the
+// policyEngine is a Runner whose crm.lookup is h and whose mail.send is the
 // standard one, persisting through a fresh spyStore.
 func policyEngine(t *testing.T, h *policyHandler) (*served, *recorder, *spyStore) {
 	t.Helper()

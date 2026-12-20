@@ -99,7 +99,7 @@ func (r *recorder) verbs() []string {
 	return out
 }
 
-func newEngine(t *testing.T, handlers map[string]Handler) *served {
+func newTestEngine(t *testing.T, handlers map[string]Handler) *served {
 	t.Helper()
 	reg := NewRegistry()
 	for verb, h := range handlers {
@@ -156,7 +156,7 @@ steps:
 
 func TestEngineRunsHostStepsToCoreEnd(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	if err != nil {
@@ -179,7 +179,7 @@ func TestEngineRunsHostStepsToCoreEnd(t *testing.T) {
 
 func TestEngineResolvesTriggerRunContextAndStepOutputs(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
 		t.Fatalf("Run: %v", err)
@@ -197,7 +197,7 @@ func TestEngineResolvesTriggerRunContextAndStepOutputs(t *testing.T) {
 
 func TestEngineSucceedsWhenStepsRunOut(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, flowDefinition)
 	def.Steps = def.Steps[:2]
 
@@ -212,7 +212,7 @@ func TestEngineSucceedsWhenStepsRunOut(t *testing.T) {
 
 func TestEngineCoreEndStopsLaterSteps(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, `
 id: wf_end
 name: End early
@@ -258,7 +258,7 @@ steps:
 
 func TestEngineCoreEndCarriesItsOutcomeIntoTheResult(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: lookup
     use: component.crm.lookup@1
@@ -298,7 +298,7 @@ func TestEngineCoreEndWithoutAnOutcomeEndsWithNone(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			rec := &recorder{}
-			engine := newEngine(t, standardHandlers(rec))
+			engine := newTestEngine(t, standardHandlers(rec))
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
     use: core.end@1`+with))
@@ -319,7 +319,7 @@ func TestEngineCoreEndWithoutAnOutcomeEndsWithNone(t *testing.T) {
 
 func TestEngineRunThatRunsOutOfStepsHasNoOutcome(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, flowDefinition)
 	def.Steps = def.Steps[:2]
 
@@ -334,7 +334,7 @@ func TestEngineRunThatRunsOutOfStepsHasNoOutcome(t *testing.T) {
 
 func TestEngineCoreEndInABlockCarriesItsOutcomeOutOfTheRun(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: finish
     name: Finish
@@ -366,7 +366,7 @@ func TestEngineCoreEndInABlockCarriesItsOutcomeOutOfTheRun(t *testing.T) {
 
 func TestEngineCoreEndWhoseOutcomeDoesNotResolveFailsTheRun(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: done
     use: core.end@1
@@ -391,7 +391,7 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, boom
 	})
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, boom) {
@@ -414,7 +414,7 @@ func TestEngineHandlerErrorFailsTheRun(t *testing.T) {
 
 func TestSubmitWithACancelledContextRunsNothing(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -436,7 +436,7 @@ func TestEngineCancelledBetweenSteps(t *testing.T) {
 		cancel()
 		return lookup(ctx, f)
 	}
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 
 	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, context.Canceled) {
@@ -463,7 +463,7 @@ func TestEngineCancelledDuringAStep(t *testing.T) {
 		<-ctx.Done()
 		return nil, errors.New("lookup abandoned")
 	})
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 
 	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, context.Canceled) {
@@ -483,7 +483,7 @@ func TestEngineCancelledDuringAStep(t *testing.T) {
 
 func TestEngineRefusesAnInvalidDefinition(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, flowDefinition)
 	// `to` is a required field; leaving it out is a publish-blocking
 	// diagnostic.
@@ -526,7 +526,7 @@ func TestEngineRefusesAReferenceWithoutRunContextKeys(t *testing.T) {
 
 func TestEngineRefusesUnregisteredVerbsUpFront(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, map[string]Handler{})
+	engine := newTestEngine(t, map[string]Handler{})
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	var missing *MissingHandlersError
@@ -546,7 +546,7 @@ func TestEngineRefusesUnregisteredVerbsUpFront(t *testing.T) {
 
 func TestEngineRefusesUnsupportedStepsUpFront(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, `
 id: wf_fork
 name: Fork
@@ -606,7 +606,7 @@ func holdRegion(step *hatua.Step) {
 
 func TestEngineRefusesAnUndeclaredTrigger(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	in := startInput()
 	in.Trigger = "webhook"
 
@@ -621,7 +621,7 @@ func TestEngineRefusesAnUndeclaredTrigger(t *testing.T) {
 
 func TestEngineSeedsAVariableWithoutAHoleAsItsText(t *testing.T) {
 	var got map[string]any
-	engine := newEngine(t, map[string]Handler{
+	engine := newTestEngine(t, map[string]Handler{
 		"component.mail.send@1": func(_ context.Context, f map[string]any) (map[string]any, error) {
 			got = f
 			return map[string]any{"sent": "yes"}, nil
@@ -654,7 +654,7 @@ steps:
 	}
 }
 
-// shapeEngine returns an Engine whose data.shape Handler is a typed Node with
+// shapeEngine returns a Runner whose data.shape Handler is a typed Node with
 // a string Label, recording the fields it is called with into got.
 func shapeEngine(t *testing.T, got *map[string]any, called *bool) *served {
 	t.Helper()
@@ -671,7 +671,7 @@ func shapeEngine(t *testing.T, got *map[string]any, called *bool) *served {
 	if err != nil {
 		t.Fatalf("Handler: %v", err)
 	}
-	return newEngine(t, map[string]Handler{"component.data.shape@1": shape})
+	return newTestEngine(t, map[string]Handler{"component.data.shape@1": shape})
 }
 
 func countInput() RunInput {
@@ -885,7 +885,7 @@ steps:
 	}
 }
 
-// greetEngine returns an Engine given greetFunctions through WithFunctions,
+// greetEngine returns a Runner given greetFunctions through WithFunctions,
 // whose data.shape Handler records the fields it is called with into got.
 func greetEngine(t *testing.T, got *map[string]any) *served {
 	t.Helper()
@@ -1063,7 +1063,7 @@ func TestNewRunnerDefaultsToADiscardingLogger(t *testing.T) {
 	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, errors.New("crm is down")
 	})
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	result, _ := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	if result.Status != StatusFailed {
 		t.Fatalf("status = %s, want failed", result.Status)
@@ -1150,7 +1150,7 @@ func TestEngineReadsTheSystemClockOnceWhenNowIsZero(t *testing.T) {
 }
 
 func TestMissingHandlersErrorListsVerbsSorted(t *testing.T) {
-	engine := newEngine(t, map[string]Handler{})
+	engine := newTestEngine(t, map[string]Handler{})
 	def := loadDefinition(t, `
 id: wf_missing
 name: Missing
@@ -1239,7 +1239,7 @@ func controlInput(vip any) RunInput {
 
 func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if err != nil {
@@ -1264,7 +1264,7 @@ func TestEngineRunsTheChosenBranchAndTracesTheForkAfterIt(t *testing.T) {
 
 func TestEngineSkipsABranchWhoseConditionDoesNotHold(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(false))
 	if err != nil {
@@ -1284,7 +1284,7 @@ func TestEngineSkipsABranchWhoseConditionDoesNotHold(t *testing.T) {
 
 func TestEngineFailsAForkWhoseConditionIsNotABoolean(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, `
 id: wf_null_when
 name: Null when
@@ -1347,7 +1347,7 @@ func TestEngineCancelledDuringANestedStep(t *testing.T) {
 		cancel()
 		return nil, ctx.Err()
 	})
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 
 	result, err := engine.walkRun(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if !errors.Is(err, context.Canceled) {
@@ -1386,7 +1386,7 @@ func TestEngineRefusesAnUnsupportedStepNestedInABranch(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
-			engine := newEngine(t, standardHandlers(rec))
+			engine := newTestEngine(t, standardHandlers(rec))
 			def, err := hatua.LoadDefinition([]byte(`
 id: wf_nested
 name: Nested
@@ -1435,7 +1435,7 @@ func TestEngineRefusesAMissingHandlerNestedInABranch(t *testing.T) {
 	rec := &recorder{}
 	handlers := standardHandlers(rec)
 	delete(handlers, "component.mail.send@1")
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 
 	_, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), controlInput(false))
 	var missing *MissingHandlersError
@@ -1449,7 +1449,7 @@ func TestEngineRefusesAMissingHandlerNestedInABranch(t *testing.T) {
 
 func TestEngineRecordsACoreMapsEntriesAsItsOutput(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, `
 id: wf_map
 name: Map
@@ -1537,7 +1537,7 @@ steps:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
-			engine := newEngine(t, standardHandlers(rec))
+			engine := newTestEngine(t, standardHandlers(rec))
 			in := startInput()
 			in.Payload = tc.payload
 
@@ -1558,7 +1558,7 @@ steps:
 
 func TestEngineAcceptsAManualPayloadThatFitsItsInputs(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, controlFlowDefinition), RunInput{
 		RunID:   "run_1",
@@ -2072,7 +2072,7 @@ func TestEngineLoopBodyOutputsAreNotReadableAfterTheLoop(t *testing.T) {
 			for _, v := range def.Vars {
 				scope.SetVar(v.Key, v.Value)
 			}
-			run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers}
+			run := &boardRun{engine: engine.engine, def: def, board: hatua.RootBoard, handlers: handlers}
 			if _, err := run.steps(context.Background(), scope, def.Steps); err != nil {
 				t.Fatalf("steps: %v", err)
 			}
@@ -2533,7 +2533,7 @@ func TestEngineTryOutputsAreNotReadableAfterTheTry(t *testing.T) {
 	scope := newScope(engine.functions)
 	scope.SetTrigger("start", map[string]any{"name": "Ada"})
 	scope.SetVar("tries", 0)
-	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers}
+	run := &boardRun{engine: engine.engine, def: def, board: hatua.RootBoard, handlers: handlers}
 	if _, err := run.steps(context.Background(), scope, def.Steps); err != nil {
 		t.Fatalf("steps: %v", err)
 	}
@@ -2561,7 +2561,7 @@ steps:` + steps + `
 `
 }
 
-// runUnchecked runs def's root Board without the checks Engine.Run makes
+// runUnchecked runs def's root Board without the checks Runner.Submit makes
 // first, so a test can reach what a validated definition cannot.
 func runUnchecked(t *testing.T, engine *served, def hatua.Definition) (*boardRun, *Scope, flow, error) {
 	t.Helper()
@@ -2579,14 +2579,14 @@ func runUnchecked(t *testing.T, engine *served, def hatua.Definition) (*boardRun
 	for _, v := range def.Vars {
 		scope.SetVar(v.Key, v.Value)
 	}
-	run := &boardRun{engine: engine.Engine, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}}
+	run := &boardRun{engine: engine.engine, def: def, board: hatua.RootBoard, handlers: handlers, trace: []StepResult{}}
 	next, err := run.steps(context.Background(), scope, def.Steps)
 	return run, scope, next, err
 }
 
 func TestEngineBlockCallBindsParamsAndRecordsWhatItsReturnBound(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: greet
     name: Greet
@@ -2633,7 +2633,7 @@ func TestEngineBlockCallBindsParamsAndRecordsWhatItsReturnBound(t *testing.T) {
 
 func TestEngineBlockWithoutAReturnOutputsAnEmptyObject(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: notify
     name: Notify
@@ -2669,7 +2669,7 @@ func TestEngineBlockScopeHoldsNoTriggerNoWorkflowVarsAndNoCallerSteps(t *testing
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
-			engine := newEngine(t, standardHandlers(rec))
+			engine := newTestEngine(t, standardHandlers(rec))
 			def := loadDefinition(t, blockDefinition(`
   - id: peek
     name: Peek
@@ -2698,7 +2698,7 @@ func TestEngineBlockScopeHoldsNoTriggerNoWorkflowVarsAndNoCallerSteps(t *testing
 
 func TestEngineBlockCallParamThatDoesNotResolveFailsTheCall(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: greet
     name: Greet
@@ -2726,7 +2726,7 @@ func TestEngineBlockCallParamThatDoesNotResolveFailsTheCall(t *testing.T) {
 
 func TestEngineBlockVariablesAreSeededAfreshOnEveryCall(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: tally
     name: Tally
@@ -2767,7 +2767,7 @@ func TestEngineBlockVariablesAreSeededAfreshOnEveryCall(t *testing.T) {
 
 func TestEngineBlockCallsABlock(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: outer
     name: Outer
@@ -2919,7 +2919,7 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
 		rec := &recorder{}
 		handlers := standardHandlers(rec)
 		delete(handlers, "component.crm.lookup@1")
-		engine := newEngine(t, handlers)
+		engine := newTestEngine(t, handlers)
 
 		result, err := engine.Run(context.Background(), loadDefinition(t, blockDefinition(blocks, `
   - { id: call, use: block.used }`)), startInput())
@@ -2936,7 +2936,7 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
 		rec := &recorder{}
 		handlers := standardHandlers(rec)
 		delete(handlers, "component.mail.send@1")
-		engine := newEngine(t, handlers)
+		engine := newTestEngine(t, handlers)
 
 		result, err := engine.Run(context.Background(), loadDefinition(t, blockDefinition(blocks, `
   - { id: call, use: block.used }`)), startInput())
@@ -2950,7 +2950,7 @@ func TestEngineChecksTheBlocksItsCallsReach(t *testing.T) {
 
 	t.Run("an unsupported step in a reached block", func(t *testing.T) {
 		rec := &recorder{}
-		engine := newEngine(t, standardHandlers(rec))
+		engine := newTestEngine(t, standardHandlers(rec))
 		def := loadDefinition(t, blockDefinition(`
   - id: fan
     name: Fan
@@ -3014,7 +3014,7 @@ func TestExecutableAcceptsAForkWhicheverItsTiming(t *testing.T) {
 
 func TestEngineReturnOnTheRootBoardIsRefused(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - { id: ret, use: core.return@1 }
   - { id: after, use: component.mail.send@1, with: { to: never } }`))
@@ -3225,7 +3225,7 @@ steps:
 
 func TestEngineRunsAScheduleWithAUTCDatetimeAndTakesExtraKeysAsGiven(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, scheduledDefinition)
 
 	result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: map[string]any{"at": "2030-01-31T07:00:00Z", "extra": 1}})
@@ -3239,7 +3239,7 @@ func TestEngineRunsAScheduleWithAUTCDatetimeAndTakesExtraKeysAsGiven(t *testing.
 
 func TestEngineRunsAScheduleWhoseAtIsATime(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, scheduledDefinition)
 
 	at := time.Date(2030, time.January, 31, 7, 0, 0, 0, time.UTC)
@@ -3265,7 +3265,7 @@ func TestEngineRefusesAScheduleWhoseAtIsNotADatetime(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
-			engine := newEngine(t, standardHandlers(rec))
+			engine := newTestEngine(t, standardHandlers(rec))
 			def := loadDefinition(t, scheduledDefinition)
 
 			result, err := engine.Run(context.Background(), def, RunInput{RunID: "run_1", Trigger: "nightly", Payload: tc.payload})
@@ -3285,7 +3285,7 @@ func TestEngineRefusesAScheduleWhoseAtIsNotADatetime(t *testing.T) {
 
 func TestEngineBindsANonTemplateParamAsWritten(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: count
     name: Count
@@ -3312,7 +3312,7 @@ func TestEngineBindsANonTemplateParamAsWritten(t *testing.T) {
 
 func TestEngineBlockCallReportsEveryParamThatDoesNotResolveInKeyOrder(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: greet
     name: Greet
@@ -3353,7 +3353,7 @@ func TestEngineBlockCallReportsEveryParamThatDoesNotResolveInKeyOrder(t *testing
 
 func TestEngineBlockFailsACallWhoseVariableDoesNotResolve(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: tally
     name: Tally
@@ -3379,7 +3379,7 @@ func TestEngineBlockFailsACallWhoseVariableDoesNotResolve(t *testing.T) {
 
 func TestEngineReturnFailsWhenAnOutputDoesNotResolve(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: fetch
     name: Fetch
@@ -3408,7 +3408,7 @@ func TestEngineReturnFailsWhenAnOutputDoesNotResolve(t *testing.T) {
 
 func TestEngineFailsACallToAnUndeclaredBlock(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - { id: call, use: block.nowhere }`))
 
@@ -3424,7 +3424,7 @@ func TestEngineFailsACallToAnUndeclaredBlock(t *testing.T) {
 
 func TestEngineSetVarFailsWhenItsKeyNamesNoVariableOnTheBoard(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - { id: write, use: core.set_var@1, with: { key: missing, value: x } }`))
 
@@ -3443,7 +3443,7 @@ func TestEngineSetVarFailsWhenItsKeyNamesNoVariableOnTheBoard(t *testing.T) {
 
 func TestEngineCoreMapWithoutEntriesOutputsAnEmptyObject(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - { id: shape, use: core.map@1 }`))
 
@@ -3461,7 +3461,7 @@ func TestEngineCoreMapWithoutEntriesOutputsAnEmptyObject(t *testing.T) {
 
 func TestEngineForEachFailsAListThatDoesNotResolve(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: each
     use: core.for_each@1
@@ -3543,7 +3543,7 @@ var failPayload = map[string]any{"customer": "cust-Ada", "retries": 3.0, "from":
 
 func TestEngineCoreFailFailsTheRunWithItsMessageAndPayload(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, failDefinition(hatua.FailVerb)), startInput())
 	var stepErr *StepError
@@ -3567,7 +3567,7 @@ func TestEngineCoreFailFailsTheRunWithItsMessageAndPayload(t *testing.T) {
 
 func TestEngineCoreTryCatchesACoreFailAndItsHandlerReadsThePayload(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3606,7 +3606,7 @@ func TestEngineCoreTryCatchesACoreFailAndItsHandlerReadsThePayload(t *testing.T)
 
 func TestEngineCoreStopIsNeitherCaughtNorRetried(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3642,7 +3642,7 @@ func TestEngineCoreStopIsNeitherCaughtNorRetried(t *testing.T) {
 
 func TestEngineCoreStopInABlockCalledFromATryBodyIsNotCaught(t *testing.T) {
 	rec := &recorder{}
-	engine := newEngine(t, standardHandlers(rec))
+	engine := newTestEngine(t, standardHandlers(rec))
 	def := loadDefinition(t, blockDefinition(`
   - id: halting
     name: Halting
@@ -3685,7 +3685,7 @@ func TestEngineCoreTryCatchesAHostErrorThatNamesItsTypeStop(t *testing.T) {
 	handlers["component.crm.lookup@1"] = rec.handler("component.crm.lookup@1", func(context.Context, map[string]any) (map[string]any, error) {
 		return nil, &typedTestError{kind: ErrorCodeStop}
 	})
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3712,10 +3712,10 @@ func TestEngineCoreTryCatchesAHostErrorThatNamesItsTypeStop(t *testing.T) {
 }
 
 // nestedRunLookup is a crm.lookup Handler that runs failDefinition(verb) on
-// an Engine of its own and returns that run's error, as a Host Step that
+// a Runner of its own and returns that run's error, as a Host Step that
 // starts a run of its own does. runs counts the nested runs.
 func nestedRunLookup(t *testing.T, verb string, runs *int) Handler {
-	inner := newEngine(t, standardHandlers(&recorder{}))
+	inner := newTestEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, failDefinition(verb))
 	return func(ctx context.Context, _ map[string]any) (map[string]any, error) {
 		*runs++
@@ -3742,7 +3742,7 @@ func TestEngineCoreTryRetriesAndHandlesAnotherRunsFailOrStopAsAnOrdinaryFailure(
 				caught = f
 				return map[string]any{}, nil
 			}
-			engine := newEngine(t, handlers)
+			engine := newTestEngine(t, handlers)
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3790,7 +3790,7 @@ func TestEngineRecordsAnotherRunsUncaughtFailOrStopAsAnOrdinaryFailure(t *testin
 			runs := 0
 			handlers := standardHandlers(&recorder{})
 			handlers["component.crm.lookup@1"] = nestedRunLookup(t, verb, &runs)
-			engine := newEngine(t, handlers)
+			engine := newTestEngine(t, handlers)
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: lookup
     use: component.crm.lookup@1
@@ -3813,7 +3813,7 @@ func TestEngineCoreTryNamesItsOwnStepWhenAHandlerReturnsAStopRelayedThroughAnoth
 	// The innermost run stops; the middle run's Handler returns that stop, an
 	// ordinary failure of the middle run's relay Step; and the outer run's
 	// Handler returns the middle run's error.
-	innermost := newEngine(t, standardHandlers(&recorder{}))
+	innermost := newTestEngine(t, standardHandlers(&recorder{}))
 	stopDef := loadDefinition(t, blockDefinition(` []`, `
   - { id: halt, use: core.stop@1, with: { message: halted inside } }`))
 	middleHandlers := standardHandlers(&recorder{})
@@ -3821,7 +3821,7 @@ func TestEngineCoreTryNamesItsOwnStepWhenAHandlerReturnsAStopRelayedThroughAnoth
 		_, err := innermost.Run(ctx, stopDef, startInput())
 		return nil, err
 	}
-	middle := newEngine(t, middleHandlers)
+	middle := newTestEngine(t, middleHandlers)
 	relayDef := loadDefinition(t, blockDefinition(` []`, `
   - { id: relay, use: component.crm.lookup@1, with: { name: "{{triggers.start.name}}" } }`))
 
@@ -3832,7 +3832,7 @@ func TestEngineCoreTryNamesItsOwnStepWhenAHandlerReturnsAStopRelayedThroughAnoth
 		_, nested = middle.Run(ctx, relayDef, startInput())
 		return nil, nested
 	}
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3871,7 +3871,7 @@ func TestEngineCoreTryReadsAHostTypeJoinedPastAnotherRunsFail(t *testing.T) {
 		_, err := nestedLookup(ctx, f)
 		return nil, errors.Join(err, &typedTestError{kind: "timeout"})
 	}
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: guard
     use: core.try@1
@@ -3901,7 +3901,7 @@ func TestEngineCoreTryReadsAHostTypeJoinedPastAnotherRunsFail(t *testing.T) {
 func TestEngineOutcomeErrorWhoseMessageDoesNotResolveFailsTheRun(t *testing.T) {
 	for _, verb := range []string{hatua.FailVerb, hatua.StopVerb} {
 		t.Run(verb, func(t *testing.T) {
-			engine := newEngine(t, standardHandlers(&recorder{}))
+			engine := newTestEngine(t, standardHandlers(&recorder{}))
 			def := loadDefinition(t, blockDefinition(` []`, `
   - id: halt
     use: `+verb+`
@@ -3958,7 +3958,7 @@ func TestFailureOfCarriesThePayloadOfACoreFailAndAnEmptyOneOtherwise(t *testing.
 	}
 }
 
-// unsupportedTriggerEngine is an Engine whose Host declares core.manual@2, a
+// unsupportedTriggerEngine is a Runner whose Host declares core.manual@2, a
 // Trigger version the runner does not implement, and the definition using it.
 func unsupportedTriggerEngine(t *testing.T, rec *recorder, store Store, opts ...Option) (*served, hatua.Definition) {
 	t.Helper()
@@ -4056,7 +4056,7 @@ components:
   - { kind: component, use: component.x@2, name: X two, fields: [], outputs: [] }
 `
 
-// versionRefusal is a Definition naming a version the Engine cannot run, and
+// versionRefusal is a Definition naming a version the Runner cannot run, and
 // what refusing it must look like.
 type versionRefusal struct {
 	name string
@@ -4120,7 +4120,7 @@ var versionRefusals = []versionRefusal{
 	},
 }
 
-// versionEngine is an Engine for the Host r describes, and the Definition r
+// versionEngine is a Runner for the Host r describes, and the Definition r
 // names.
 func (r versionRefusal) versionEngine(t *testing.T, rec *recorder, store Store, opts ...Option) (*served, hatua.Definition) {
 	t.Helper()

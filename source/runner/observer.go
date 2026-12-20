@@ -182,14 +182,14 @@ func (NopObserver) Checkpointed(context.Context, CheckpointInfo) {}
 
 // WithObserver registers an Observer to be told of every run of the engine.
 // It is additive: each call registers one more, and Observers are called in
-// registration order. NewEngine refuses a nil Observer with ErrNilObserver.
+// registration order. NewRunner refuses a nil Observer with ErrNilObserver.
 //
 // Observers are called off the runner's locks, so a slow one delays only the
 // goroutine that emitted the event. When WithMaxRunBranches is spent a Branch
 // runs on the walking goroutine, so a blocked Observer there delays that
 // fork's next Branch.
 func WithObserver(o Observer) Option {
-	return func(e *Engine) {
+	return func(e *engine) {
 		if o == nil {
 			e.nilObserver = true
 			return
@@ -198,7 +198,7 @@ func WithObserver(o Observer) Option {
 	}
 }
 
-// The methods below dispatch one event to every Observer of an Engine, in
+// The methods below dispatch one event to every Observer of a Runner, in
 // registration order, recovering a panic in one so that a faulty Observer
 // neither stops the run nor hides the event from the Observers after it.
 //
@@ -207,13 +207,13 @@ func WithObserver(o Observer) Option {
 // Started left behind: a Finished method is handed that one, so an Observer
 // finds what it opened and not what an Observer after it opened under the same
 // key.
-func (e *Engine) runStarted(ctx context.Context, info RunInfo) (context.Context, []context.Context) {
+func (e *engine) runStarted(ctx context.Context, info RunInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "RunStarted", func(o Observer, c context.Context) context.Context {
 		return o.RunStarted(c, info)
 	})
 }
 
-func (e *Engine) runFinished(own []context.Context, end RunEnd) {
+func (e *engine) runFinished(own []context.Context, end RunEnd) {
 	e.notify(own, "RunFinished", func(o Observer, c context.Context) {
 		own := end
 		own.Failure = end.Failure.clone()
@@ -221,13 +221,13 @@ func (e *Engine) runFinished(own []context.Context, end RunEnd) {
 	})
 }
 
-func (e *Engine) stepStarted(ctx context.Context, info StepInfo) (context.Context, []context.Context) {
+func (e *engine) stepStarted(ctx context.Context, info StepInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "StepStarted", func(o Observer, c context.Context) context.Context {
 		return o.StepStarted(c, info)
 	})
 }
 
-func (e *Engine) stepFinished(own []context.Context, end StepEnd) {
+func (e *engine) stepFinished(own []context.Context, end StepEnd) {
 	e.notify(own, "StepFinished", func(o Observer, c context.Context) {
 		own := end
 		own.Failure = end.Failure.clone()
@@ -235,7 +235,7 @@ func (e *Engine) stepFinished(own []context.Context, end StepEnd) {
 	})
 }
 
-func (e *Engine) attemptStarted(ctx context.Context, info AttemptInfo) (context.Context, []context.Context) {
+func (e *engine) attemptStarted(ctx context.Context, info AttemptInfo) (context.Context, []context.Context) {
 	return e.started(ctx, "AttemptStarted", func(o Observer, c context.Context) context.Context {
 		own := info
 		own.PreviousFailure = info.PreviousFailure.clone()
@@ -243,7 +243,7 @@ func (e *Engine) attemptStarted(ctx context.Context, info AttemptInfo) (context.
 	})
 }
 
-func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
+func (e *engine) attemptFinished(own []context.Context, end AttemptEnd) {
 	e.notify(own, "AttemptFinished", func(o Observer, c context.Context) {
 		own := end
 		own.PreviousFailure = end.PreviousFailure.clone()
@@ -252,7 +252,7 @@ func (e *Engine) attemptFinished(own []context.Context, end AttemptEnd) {
 	})
 }
 
-func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
+func (e *engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 	own := make([]context.Context, len(e.observers))
 	for i := range own {
 		own[i] = observerContext{parent: ctx}
@@ -266,7 +266,7 @@ func (e *Engine) checkpointed(ctx context.Context, info CheckpointInfo) {
 // Observer that panics or returns nil leaves the context as it was. own[i] is
 // the context as it stood once Observer i's call was folded in, as an
 // observerContext; every own[i] shares ctx's cancellation.
-func (e *Engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) (context.Context, []context.Context) {
+func (e *engine) started(ctx context.Context, event string, call func(Observer, context.Context) context.Context) (context.Context, []context.Context) {
 	base := ctx
 	own := make([]context.Context, len(e.observers))
 	for i, o := range e.observers {
@@ -419,7 +419,7 @@ func (p *keyProbe) Value(key any) any {
 }
 
 // notify calls call on each Observer with its own context, own[i].
-func (e *Engine) notify(own []context.Context, event string, call func(Observer, context.Context)) {
+func (e *engine) notify(own []context.Context, event string, call func(Observer, context.Context)) {
 	for i, o := range e.observers {
 		e.guard(own[i], event, o, func() { call(o, own[i]) })
 	}
@@ -429,7 +429,7 @@ func (e *Engine) notify(own []context.Context, event string, call func(Observer,
 // Observer and event it came from and the type of what it panicked with. The
 // panic value itself is never logged: its text can carry the data the event
 // withholds.
-func (e *Engine) guard(ctx context.Context, event string, o Observer, fn func()) {
+func (e *engine) guard(ctx context.Context, event string, o Observer, fn func()) {
 	defer func() {
 		if r := recover(); r != nil {
 			e.warnObserverPanic(ctx, event, o, r)
@@ -441,7 +441,7 @@ func (e *Engine) guard(ctx context.Context, event string, o Observer, fn func())
 // warnObserverPanic logs a recovered Observer panic. The Host's log handler can
 // panic too; its panic is recovered here, because one escaping guard turns a
 // contained Observer panic into one that unwinds the run.
-func (e *Engine) warnObserverPanic(ctx context.Context, event string, o Observer, r any) {
+func (e *engine) warnObserverPanic(ctx context.Context, event string, o Observer, r any) {
 	defer func() { _ = recover() }()
 	e.logger.WarnContext(ctx, "observer panicked",
 		"event", event,

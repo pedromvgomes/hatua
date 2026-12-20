@@ -184,10 +184,6 @@ type expectedError struct {
 	Step    string `yaml:"step"`
 }
 
-// notSealable lists the cases a Runner cannot run: each holds a secret field
-// whose value is not text, which Submit refuses because only text is sealed.
-var notSealable = map[string]bool{"secret-field-is-masked-in-the-record": true}
-
 func TestBehaviourCorpus(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join(corpusDir, "*.yaml"))
 	if err != nil {
@@ -199,9 +195,6 @@ func TestBehaviourCorpus(t *testing.T) {
 	for _, path := range paths {
 		name := strings.TrimSuffix(filepath.Base(path), ".yaml")
 		t.Run(name, func(t *testing.T) {
-			if notSealable[name] {
-				t.Skip("a secret field holding a value that is not text cannot be sealed")
-			}
 			runConformanceCase(t, path)
 		})
 	}

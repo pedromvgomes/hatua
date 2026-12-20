@@ -15,7 +15,7 @@ var (
 	// names the key.
 	ErrResourceNotRegistered = errors.New("runner: resource is not registered")
 	// ErrNoResources reports a Use on a context that carries no Resources: the
-	// run was started by an Engine given none.
+	// run was started by a Runner given none.
 	ErrNoResources = errors.New("runner: no resources are available to the run")
 	// ErrResourceRegistered reports a Register of a key, or of a key's name,
 	// that already has a guard.
@@ -67,7 +67,7 @@ func (k ResourceKey[T]) Name() string {
 // without the guard's consent. Limiting how many holders a resource has at
 // once is one policy a guard may apply; a guard may equally apply none.
 //
-// A guard is safe for concurrent use: every run of an Engine acquires through
+// A guard is safe for concurrent use: every run of a Runner acquires through
 // the same guard.
 type ResourceGuard[T any] interface {
 	// Acquire blocks until the guard admits the caller or ctx ends, and

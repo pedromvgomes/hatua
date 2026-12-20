@@ -17,13 +17,13 @@ import (
 // Observer and is not logged.
 
 // logRunStarted records that a run starts, or resumes when resumed.
-func (e *Engine) logRunStarted(ctx context.Context, resumed bool) {
+func (e *engine) logRunStarted(ctx context.Context, resumed bool) {
 	e.logger.InfoContext(ctx, "run started", "resumed", resumed)
 }
 
 // logRunFinished records that a run ended or parked with status, at error
 // level when it failed.
-func (e *Engine) logRunFinished(ctx context.Context, status hatua.RunStatus, took time.Duration, failure *Failure) {
+func (e *engine) logRunFinished(ctx context.Context, status hatua.RunStatus, took time.Duration, failure *Failure) {
 	args := append([]any{"status", string(status), "duration", took}, failureArgs(failure)...)
 	if failure != nil {
 		e.logger.ErrorContext(ctx, "run failed", args...)
@@ -33,14 +33,14 @@ func (e *Engine) logRunFinished(ctx context.Context, status hatua.RunStatus, too
 }
 
 // logStepFinished records that the Step at path ended with status.
-func (e *Engine) logStepFinished(ctx context.Context, path Path, use string, status hatua.StepStatus, took time.Duration, failure *Failure) {
+func (e *engine) logStepFinished(ctx context.Context, path Path, use string, status hatua.StepStatus, took time.Duration, failure *Failure) {
 	args := append([]any{"path", string(path), "use", use, "status", string(status), "duration", took}, failureArgs(failure)...)
 	e.logger.InfoContext(ctx, "step finished", args...)
 }
 
 // logRetry records that an attempt failed and its Policy retries the Step
 // after delay.
-func (e *Engine) logRetry(ctx context.Context, path Path, failure *Failure, delay time.Duration) {
+func (e *engine) logRetry(ctx context.Context, path Path, failure *Failure, delay time.Duration) {
 	args := append([]any{"path", string(path), "delay", delay}, failureArgs(failure)...)
 	e.logger.InfoContext(ctx, "step attempt failed, retrying", args...)
 }

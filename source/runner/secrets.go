@@ -15,10 +15,10 @@ import (
 var secretEncoding = base64.RawURLEncoding
 
 // errNoSealer is the Err of a *SecretFieldError for a non-blank secret field
-// of a run on an Engine given no Sealer through WithSealer.
+// of a run on a Runner given no Sealer through WithSealer.
 var errNoSealer = errors.New("the engine has no sealer to seal or open it with")
 
-// noSealer is the Sealer of an Engine given none. It refuses every value, so
+// noSealer is the Sealer of a Runner given none. It refuses every value, so
 // a definition holding a non-blank secret field is refused rather than
 // persisted with the value in plaintext, and one holding none is persisted as
 // it is, since sealSecrets and openSecrets never call a Sealer for a blank or
@@ -29,9 +29,9 @@ func (noSealer) Seal(context.Context, SecretScope, []byte) ([]byte, error) { ret
 
 func (noSealer) Open(context.Context, SecretScope, []byte) ([]byte, error) { return nil, errNoSealer }
 
-// secretSealer is the Sealer the Engine seals and opens secret fields with:
+// secretSealer is the Sealer the Runner seals and opens secret fields with:
 // the one WithSealer gave, or noSealer.
-func (e *Engine) secretSealer() Sealer {
+func (e *engine) secretSealer() Sealer {
 	if e.sealer == nil {
 		return noSealer{}
 	}

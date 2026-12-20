@@ -54,7 +54,7 @@ type Result struct {
 	// the context was cancelled. It is empty
 	// when the run succeeded or was cancelled between Steps.
 	FailedStep string
-	// Err is why the run did not succeed, and the same error Engine.Run
+	// Err is why the run did not succeed, and the same error Runner.Submit
 	// returns. It is nil when Status is StatusSucceeded.
 	Err error
 	// Ended reports that the run stopped at a `core.end` rather than by

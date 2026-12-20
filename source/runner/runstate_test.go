@@ -140,7 +140,7 @@ func TestPruneKeepsAttemptNumbersInsideARunningTryBody(t *testing.T) {
 }
 
 func TestAResumedPersisterIndexesTheRunStateItLoaded(t *testing.T) {
-	p := resumedPersister(&Engine{}, stateAt(prunePaths), nil, newScope(nil), func(error) {})
+	p := resumedPersister(&engine{}, stateAt(prunePaths), nil, newScope(nil), func(error) {})
 	p.prune(nil, "loop#1", true)
 	kept := slices.DeleteFunc(slices.Clone(prunePaths), func(path Path) bool { return path.within("loop#1") })
 	checkHeld(t, p.state, kept, kept)
@@ -940,7 +940,7 @@ func TestNewPersisterRefusesADefinitionItCannotWriteAsYAML(t *testing.T) {
 	def.Steps[0].With["name"] = unwritableYAML("Ada")
 	scope := newScope(engine.functions)
 
-	persist, err := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, err := newPersister(context.Background(), engine.engine, def, startInput(), time.Now(), scope, func(error) {})
 	if !errors.Is(err, errUnwritable) || persist != nil {
 		t.Fatalf("newPersister = %v, %v; want no persister and the error writing the definition", persist, err)
 	}
@@ -956,7 +956,7 @@ func TestNewPersisterRefusesADefinitionWhoseSourceDoesNotReload(t *testing.T) {
 	def.ID = ""
 	scope := newScope(engine.functions)
 
-	persist, err := newPersister(context.Background(), engine.Engine, def, startInput(), time.Now(), scope, func(error) {})
+	persist, err := newPersister(context.Background(), engine.engine, def, startInput(), time.Now(), scope, func(error) {})
 	if err == nil || persist != nil {
 		t.Fatalf("newPersister = %v, %v; want no persister and an error", persist, err)
 	}

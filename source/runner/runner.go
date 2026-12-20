@@ -63,14 +63,14 @@ func wallClock() Clock {
 	}
 }
 
-// RunnerOption configures a Runner. Every Option configures the Engine inside
+// RunnerOption configures a Runner. Every Option configures the engine inside
 // the Runner, and the With options below configure the Runner itself.
 type RunnerOption interface {
 	applyRunner(*runnerConfig)
 }
 
 // runnerConfig is what NewRunner collects from its options before it builds
-// anything, so an Engine option is validated by NewEngine as it always is.
+// anything, so an engine option is validated by newEngine.
 type runnerConfig struct {
 	engine         []Option
 	pollInterval   time.Duration
@@ -127,13 +127,13 @@ func WithSchedulerClock(clock Clock) RunnerOption {
 }
 
 // Runner queues Workflow Definitions as runs on a Store, executes them and
-// reports how they end. It holds an Engine, which validates a definition and
+// reports how they end. It holds an engine, which validates a definition and
 // executes a run, and the queue the Store keeps: Submit puts a run on it,
 // Resume puts a failed one back, and Serve takes due runs off it.
 //
 // A Runner is safe for concurrent use.
 type Runner struct {
-	engine         *Engine
+	engine         *engine
 	store          Store
 	pollInterval   time.Duration
 	maxRuns        int
@@ -162,12 +162,12 @@ type awaited struct {
 
 // NewRunner returns a Runner that validates definitions against manifests,
 // executes Steps with reg's Handlers and queues runs on store. It takes the
-// options NewEngine takes, and the Runner's own; WithStore is overridden by
+// options the engine takes, and the Runner's own; WithStore is overridden by
 // store.
 //
 // It returns ErrNilStore when store is nil, ErrNilClock, ErrNilErrorHook,
 // ErrPollInterval, ErrMaxConcurrentRuns or ErrAwaitRetention for an option
-// naming one of them, and what NewEngine returns for the rest.
+// naming one of them, and what newEngine returns for the rest.
 func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...RunnerOption) (*Runner, error) {
 	if holdsNil(store) {
 		return nil, ErrNilStore
@@ -193,7 +193,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 	case cfg.awaitRetention < 1:
 		return nil, fmt.Errorf("%w: %d", ErrAwaitRetention, cfg.awaitRetention)
 	}
-	engine, err := NewEngine(reg, manifests, append(cfg.engine, WithStore(store))...)
+	engine, err := newEngine(reg, manifests, append(cfg.engine, WithStore(store))...)
 	if err != nil {
 		return nil, err
 	}
@@ -220,12 +220,23 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 // of def or in against it, and validates neither, so a Host retrying a Submit
 // that may have landed gets the run it made.
 //
-// Submit refuses what Engine.Run refuses before it runs a Step (see
-// Engine.Run) and returns the error, queueing nothing: an invalid definition, a
+// Submit refuses, before it runs a Step, and returns the error, queueing nothing: an invalid definition, a
 // Trigger the definition does not declare, a payload that does not fit it, a
 // root variable that does not resolve, a secret field that cannot be sealed. A
 // Store that refuses the Commit fails Submit alike.
 func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) (string, error) {
+	runID, err := r.submit(ctx, def, in)
+	if err != nil {
+		return "", err
+	}
+	signal(r.wake)
+	return runID, nil
+}
+
+// submit is Submit without the wake. Its Session is closed when it returns, so
+// the Serve that the wake starts a poll on finds the run due: a poll that
+// lands while the Session is live skips the run until the next interval.
+func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) (string, error) {
 	if in.RunID == "" {
 		in.RunID = rand.Text()
 	}
@@ -265,7 +276,6 @@ func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		}
 		return "", fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
 	}
-	signal(r.wake)
 	return runID, nil
 }
 
@@ -282,6 +292,15 @@ func (r *Runner) Submit(ctx context.Context, def hatua.Definition, in RunInput) 
 // Resume queues a run that is queued, running or parked as it does a failed
 // one.
 func (r *Runner) Resume(ctx context.Context, runID string) error {
+	if err := r.queue(ctx, runID); err != nil {
+		return err
+	}
+	signal(r.wake)
+	return nil
+}
+
+// queue is Resume without the wake, for the reason submit is Submit without it.
+func (r *Runner) queue(ctx context.Context, runID string) error {
 	if runID == "" {
 		return ErrNoRunID
 	}
@@ -310,7 +329,6 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if err := session.Commit(commitCtx, expected, state, Change{Schedule: ScheduleQueued}, nil); err != nil {
 		return fmt.Errorf("runner: resume run %q: queue run: %w", runID, err)
 	}
-	signal(r.wake)
 	return nil
 }
 

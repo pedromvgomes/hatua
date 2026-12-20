@@ -1671,7 +1671,7 @@ func TestTheRunsSessionIsReleasedBeforeItsFinalRecordIsEmitted(t *testing.T) {
 
 func TestARunWithoutAStoreIteratesTheListItResolvedAndCallsABlockWithItsParams(t *testing.T) {
 	rec := &recorder{}
-	result, err := newEngine(t, standardHandlers(rec)).Run(context.Background(), loadDefinition(t, resumeDefinition), startInput())
+	result, err := newTestEngine(t, standardHandlers(rec)).Run(context.Background(), loadDefinition(t, resumeDefinition), startInput())
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Run = %s, %v; want succeeded", result.Status, err)
 	}

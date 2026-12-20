@@ -26,19 +26,19 @@ import (
 // queue.
 //
 // A run calls emit one call at a time, each copy after the one before it, but
-// not always from the goroutine running Engine.Run: the record changes on
-// whichever goroutine walks the Step that changed it. An Engine running
+// not always from the goroutine running the run: the record changes on
+// whichever goroutine walks the Step that changed it. A Runner running
 // several runs at once calls emit from each of them concurrently, so an emit
 // that shares state across runs guards it itself.
 func WithRecorder(emit func(hatua.Execution)) Option {
-	return func(e *Engine) { e.emit = emit }
+	return func(e *engine) { e.emit = emit }
 }
 
 // WithClock sets the wall clock a run's record reads for `started_at`,
 // `finished_at` and every `duration_ms`; time.Now when not given. It is not
 // the instant dt.now() reads, which RunInput.Now sets.
 func WithClock(now func() time.Time) Option {
-	return func(e *Engine) { e.clock = now }
+	return func(e *engine) { e.clock = now }
 }
 
 // SecretPlaceholder is what a run's record holds in place of the value of
@@ -150,7 +150,7 @@ type iterationEntry struct {
 // started, with every Step of the root list pending, and emits it. lost
 // reports whether an error is the run's own lost Session, and owner marks the
 // run's own `core.fail`s and `core.stop`s.
-func newRecord(e *Engine, def hatua.Definition, in RunInput, started time.Time, lost func(error) bool, owner *runOwner) *record {
+func newRecord(e *engine, def hatua.Definition, in RunInput, started time.Time, lost func(error) bool, owner *runOwner) *record {
 	r := &record{
 		clock:    e.clock,
 		emit:     e.emit,

@@ -1753,7 +1753,7 @@ func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 		{ID: "split", Use: hatua.ForkVerb, Branches: branches},
 		{ID: "after", Use: "component.crm.lookup@1"},
 	}}
-	engine := &Engine{clock: tickingClock(), emit: emit}
+	engine := &engine{clock: tickingClock(), emit: emit}
 	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, engine.clock(), func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 

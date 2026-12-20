@@ -96,7 +96,7 @@ func (o *observer) requireClosed(t *testing.T) {
 func TestEachConcurrentBranchSeesItsOwnStepAndTheRunsIdentity(t *testing.T) {
 	gate := newBarrier(3)
 	obs := &observer{}
-	engine := newEngine(t, obs.handlers(sendHandlers(func(_ context.Context, to string) error {
+	engine := newTestEngine(t, obs.handlers(sendHandlers(func(_ context.Context, to string) error {
 		return gate.arrive()
 	})))
 	def := loadDefinition(t, twoVarDefinition(`
@@ -140,7 +140,7 @@ func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) 
 		}
 		return out, err
 	}
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(`
   - id: greet
     name: Greet
@@ -186,7 +186,7 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 			_, _ = inner(ctx, f)
 			return nil, errors.New("refused")
 		}
-		engine := newEngine(t, handlers)
+		engine := newTestEngine(t, handlers)
 		result, _ := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 		if result.Status != StatusFailed {
 			t.Fatalf("status = %s, want failed", result.Status)
@@ -204,7 +204,7 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 			cancel()
 			return nil, c.Err()
 		}
-		engine := newEngine(t, handlers)
+		engine := newTestEngine(t, handlers)
 		result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 		if result.Status != StatusCancelled {
 			t.Fatalf("status = %s, want cancelled", result.Status)
