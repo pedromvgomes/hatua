@@ -1,0 +1,152 @@
+package runner
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/rand"
+	"errors"
+	"fmt"
+)
+
+// The layout of a value an AESGCMSealer seals:
+//
+//	version (1 byte) | key id length (1 byte) | key id | nonce (12 bytes) | ciphertext and tag
+//
+// The run id is the GCM associated data, so it is bound to the value without
+// being stored in it.
+const (
+	// aesgcmVersion is the version byte of every value an AESGCMSealer seals.
+	aesgcmVersion = 1
+	// aesgcmKeySize is the size of an AES-256 key.
+	aesgcmKeySize = 32
+	// aesgcmNonceSize and aesgcmTagSize are GCM's standard nonce and tag sizes.
+	aesgcmNonceSize = 12
+	aesgcmTagSize   = 16
+	// aesgcmMaxKeyID is the longest key id the one-byte length field holds.
+	aesgcmMaxKeyID = 255
+)
+
+// Errors an AESGCMSealer reports.
+var (
+	// ErrInvalidKeyring reports a keyring NewAESGCMSealer refuses. The error
+	// wrapping it says why and never carries a key.
+	ErrInvalidKeyring = errors.New("runner: invalid sealer keyring")
+	// ErrUnsealable reports a value AESGCMSealer.Open cannot open: one it
+	// never sealed, sealed for another run, under a key its keyring does not
+	// hold, truncated or tampered with. The error wrapping it says which
+	// check failed and never carries the value, its plaintext or a key.
+	ErrUnsealable = errors.New("runner: sealed value cannot be opened")
+)
+
+// AESGCMSealer is the default Sealer: AES-256-GCM with a random 96-bit nonce
+// per value and the run id as associated data, using the standard library
+// only. It holds a keyring of 32-byte keys under ids and seals under the
+// active one; each value names the key it was sealed under, so a value sealed
+// before the active key changes still opens while the keyring holds its key.
+//
+// An AESGCMSealer is safe for concurrent use.
+type AESGCMSealer struct {
+	keys   map[string][]byte
+	active string
+}
+
+// NewAESGCMSealer returns an AESGCMSealer that seals under the key keyring
+// holds for active and opens under whichever key of keyring a value names.
+// It keeps its own copy of keyring, so changing keyring or its keys
+// afterwards changes nothing.
+//
+// It returns an error wrapping ErrInvalidKeyring when keyring is empty, a
+// key id is empty or longer than 255 bytes, a key is not 32 bytes, or keyring
+// holds no key for active.
+func NewAESGCMSealer(keyring map[string][]byte, active string) (*AESGCMSealer, error) {
+	if len(keyring) == 0 {
+		return nil, fmt.Errorf("%w: it holds no key", ErrInvalidKeyring)
+	}
+	keys := make(map[string][]byte, len(keyring))
+	for id, key := range keyring {
+		if id == "" {
+			return nil, fmt.Errorf("%w: a key id is empty", ErrInvalidKeyring)
+		}
+		if len(id) > aesgcmMaxKeyID {
+			return nil, fmt.Errorf("%w: a key id is %d bytes, more than %d", ErrInvalidKeyring, len(id), aesgcmMaxKeyID)
+		}
+		if len(key) != aesgcmKeySize {
+			return nil, fmt.Errorf("%w: key %q is %d bytes, not %d", ErrInvalidKeyring, id, len(key), aesgcmKeySize)
+		}
+		keys[id] = append([]byte(nil), key...)
+	}
+	if _, ok := keys[active]; !ok {
+		return nil, fmt.Errorf("%w: it holds no key for the active key id %q", ErrInvalidKeyring, active)
+	}
+	return &AESGCMSealer{keys: keys, active: active}, nil
+}
+
+// Seal encrypts plaintext under the active key for runID, with a fresh random
+// nonce, so two seals of one value differ.
+func (s *AESGCMSealer) Seal(_ context.Context, runID string, plaintext []byte) ([]byte, error) {
+	aead, err := newGCM(s.keys[s.active])
+	if err != nil {
+		return nil, err
+	}
+	header := 2 + len(s.active)
+	out := make([]byte, header+aesgcmNonceSize, header+aesgcmNonceSize+len(plaintext)+aesgcmTagSize)
+	out[0] = aesgcmVersion
+	out[1] = byte(len(s.active))
+	copy(out[2:], s.active)
+	nonce := out[header:]
+	if _, err := rand.Read(nonce); err != nil {
+		return nil, fmt.Errorf("runner: seal: read a nonce: %w", err)
+	}
+	return aead.Seal(out, nonce, plaintext, []byte(runID)), nil
+}
+
+// Open decrypts a value Seal sealed for runID, under the key the value names.
+// It fails with an error wrapping ErrUnsealable for anything else.
+func (s *AESGCMSealer) Open(_ context.Context, runID string, sealed []byte) ([]byte, error) {
+	if len(sealed) == 0 {
+		return nil, fmt.Errorf("%w: it is truncated", ErrUnsealable)
+	}
+	if sealed[0] != aesgcmVersion {
+		return nil, fmt.Errorf("%w: its version is not one this sealer reads", ErrUnsealable)
+	}
+	if len(sealed) < 2 {
+		return nil, fmt.Errorf("%w: it is truncated", ErrUnsealable)
+	}
+	header := 2 + int(sealed[1])
+	if len(sealed) < header+aesgcmNonceSize+aesgcmTagSize {
+		return nil, fmt.Errorf("%w: it is truncated", ErrUnsealable)
+	}
+	// The key id comes from the value, which may be anything, so it is not
+	// quoted in the error.
+	key, ok := s.keys[string(sealed[2:header])]
+	if !ok {
+		return nil, fmt.Errorf("%w: its key is not in the keyring", ErrUnsealable)
+	}
+	aead, err := newGCM(key)
+	if err != nil {
+		return nil, err
+	}
+	nonce := sealed[header : header+aesgcmNonceSize]
+	plaintext, err := aead.Open(nil, nonce, sealed[header+aesgcmNonceSize:], []byte(runID))
+	if err != nil {
+		return nil, fmt.Errorf("%w: it was sealed for another run or altered", ErrUnsealable)
+	}
+	return plaintext, nil
+}
+
+// newGCM is the AES-256-GCM AEAD of key, a key NewAESGCMSealer checked. A
+// fresh one per call keeps an AESGCMSealer free of shared cipher state.
+func newGCM(key []byte) (cipher.AEAD, error) {
+	block, err := aes.NewCipher(key)
+	if err != nil {
+		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
+	}
+	aead, err := cipher.NewGCM(block)
+	if err != nil {
+		return nil, fmt.Errorf("runner: sealer cipher: %w", err)
+	}
+	return aead, nil
+}
+
+var _ Sealer = (*AESGCMSealer)(nil)

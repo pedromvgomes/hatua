@@ -17,6 +17,8 @@ import (
 //
 // A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
 // what it is given, and a caller handles the sensitivity of what it saves.
+// The port that encrypts the values of `kind: secret` fields is the Sealer,
+// which a Host supplies through WithSealer.
 //
 // The text of an error a Store or a Session returns reaches the Go error chain
 // a run returns, and so whatever logs it: a run that fails a Commit, a Renew

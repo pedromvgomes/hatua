@@ -70,7 +70,10 @@
 // across retries and resumes, and Attempt (attempt.go), and a long Step
 // continues from its own Checkpoint (checkpoint.go) with LoadCheckpoint and
 // SaveCheckpoint. A Checkpoint is the Handler's; the engine never reads it.
-// Nothing in a Store encrypts what it is given.
+// Nothing in a Store encrypts what it is given. A Sealer (seal.go) is the
+// port a Host supplies, through WithSealer, for the values of `kind: secret`
+// fields; NewAESGCMSealer (aesgcm.go) is the default, AES-256-GCM over a
+// keyring the Host holds.
 //
 // # Observing a run
 //

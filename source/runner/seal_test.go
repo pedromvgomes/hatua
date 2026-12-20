@@ -1,0 +1,19 @@
+package runner
+
+import "testing"
+
+func TestWithSealerRefusesNil(t *testing.T) {
+	if _, err := NewEngine(NewRegistry(), nil, WithSealer(nil)); err != ErrNilSealer {
+		t.Fatalf("err = %v, want ErrNilSealer", err)
+	}
+}
+
+func TestWithSealerGivesTheEngineItsSealer(t *testing.T) {
+	s := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
+	if e := engineWith(t, WithSealer(s)); e.sealer != Sealer(s) {
+		t.Fatalf("engine sealer = %v, want the one WithSealer gave", e.sealer)
+	}
+	if e := engineWith(t); e.sealer != nil {
+		t.Fatalf("engine sealer = %v without WithSealer, want nil", e.sealer)
+	}
+}
