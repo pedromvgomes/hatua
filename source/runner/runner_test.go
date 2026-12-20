@@ -802,6 +802,69 @@ func TestServeReportsAResumeRefusalOncePerRun(t *testing.T) {
 	}
 }
 
+// limitStore is a Store that records the limit of each Due call.
+type limitStore struct {
+	Store
+	mu     sync.Mutex
+	limits []int
+}
+
+func (s *limitStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	s.mu.Lock()
+	s.limits = append(s.limits, limit)
+	s.mu.Unlock()
+	return s.Store.Due(ctx, now, limit)
+}
+
+func (s *limitStore) last() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.limits[len(s.limits)-1]
+}
+
+// Every run in flight or refused widens the limit asked of Due by one beyond
+// WithMaxConcurrentRuns, so the limit says how many refusals Serve still holds.
+func TestARefusedRunAnotherRunnerFinishesIsForgottenOnceDueNoLongerListsIt(t *testing.T) {
+	store := &limitStore{Store: NewMemoryStore()}
+	submitter := newStoreRunner(t, store, standardHandlers(&recorder{}))
+	runID, err := submitter.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+
+	reported := make(chan struct{}, 1)
+	handlers := standardHandlers(&recorder{})
+	delete(handlers, "component.mail.send@1")
+	clock := &manualClock{}
+	refusing := newStoreRunner(t, store, handlers, WithSchedulerClock(clock.clock()), WithErrorHook(func(string, error) {
+		signal(reported)
+	}))
+	serve(t, refusing)
+	<-reported
+	eventually(t, "the refusal counted in the Due limit", func() bool {
+		if store.last() == DefaultMaxConcurrentRuns+1 {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+
+	finishing := newStoreRunner(t, store.Store, standardHandlers(&recorder{}), WithSchedulerClock((&manualClock{}).clock()))
+	stopFinishing := serve(t, finishing)
+	if result := awaitRun(t, runID, finishing); result.Status != StatusSucceeded {
+		t.Fatalf("run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	stopFinishing()
+
+	eventually(t, "the Due limit back to WithMaxConcurrentRuns", func() bool {
+		if store.last() == DefaultMaxConcurrentRuns {
+			return true
+		}
+		clock.fire(t)
+		return false
+	})
+}
+
 // staleDueStore is a Store whose Due lists the runs due as it was built,
 // whatever their Schedule is now: the answer a Runner that called Due before
 // another Runner stopped those runs still holds.

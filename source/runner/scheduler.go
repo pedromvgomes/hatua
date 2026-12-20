@@ -25,7 +25,7 @@ var ErrServing = errors.New("runner: already serving")
 // only once Runner.Resume queues it. Any other refusal to carry a run on — a
 // Run State it cannot resume, a definition this Runner's Handlers do not
 // satisfy, a secret its Sealer cannot open — is given to the WithErrorHook hook
-// once per run for as long as Serve runs, and the run is retried at each poll
+// once for as long as the run stays due, and the run is retried at each poll
 // interval rather than at each wake, so a run that stays due without being
 // resumable neither spins the scheduler nor crowds due runs out of a poll.
 //
@@ -128,6 +128,9 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		}
 		return false
 	}
+	if len(due) < limit {
+		s.forgetRefused(due)
+	}
 	for _, runID := range due {
 		if free == 0 {
 			break
@@ -140,6 +143,28 @@ func (s *scheduler) poll(ctx context.Context, retry bool) bool {
 		go s.work(ctx, runID)
 	}
 	return free == 0 || len(due) == limit
+}
+
+// forgetRefused drops from refused every run not in due and not in flight. It
+// is called only with a batch Due returned short of its limit, which lists
+// every run due, so a run it leaves out has been stopped or finished — by
+// stopUnresumable, or by another Runner — and no worker of this Serve will
+// resume it again to clear its entry. Without this, refused keeps such a run
+// for as long as Serve runs, and each one widens the limit asked of Due. A run
+// in flight keeps its entry: its worker is the one that clears or sets it. A
+// forgotten run that becomes due and is refused again is reported again.
+func (s *scheduler) forgetRefused(due []string) {
+	listed := make(map[string]bool, len(due))
+	for _, runID := range due {
+		listed[runID] = true
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for runID := range s.refused {
+		if !listed[runID] && !s.inFlight[runID] {
+			delete(s.refused, runID)
+		}
+	}
 }
 
 // wasRefused reports whether this Serve has reported the resume of runID.
