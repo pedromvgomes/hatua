@@ -215,9 +215,9 @@ var errRunStopped = errors.New("runner: run has stopped")
 // Schedules Store.Due lists. Without that, a worker holding a stale Due result
 // walks a failed or parked run, since such a run's Run State is unfinished.
 //
-// running, when set, is called once the run is committed running, while the
-// Session is held and before any Step runs.
-func (e *engine) resume(ctx context.Context, runID string, due bool, running func()) (Result, error) {
+// running, when set, is called with the run's persister once the run is
+// committed running, while the Session is held and before any Step runs.
+func (e *engine) resume(ctx context.Context, runID string, due bool, running func(*persister)) (Result, error) {
 	if runID == "" {
 		return Result{}, ErrNoRunID
 	}
@@ -280,7 +280,7 @@ func (e *engine) resume(ctx context.Context, runID string, due bool, running fun
 		return Result{}, fmt.Errorf("runner: resume run %q: schedule run: %w", runID, err)
 	}
 	if running != nil {
-		running()
+		running(persist)
 	}
 	handed = true
 	return e.walk(ctx, def, in, handlers, scope, persist, resumed, stop)

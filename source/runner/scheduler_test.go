@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	hatua "hatua.dev/go"
 )
 
 // panickingLookup returns standardHandlers whose CRM lookup panics while
@@ -256,4 +258,150 @@ func TestRetryPollsTakeTurnsAmongRefusedRunsSoNoneHoldsTheOnlySlot(t *testing.T)
 	if result := awaitRun(t, "newer", runner); result.Status != StatusSucceeded {
 		t.Fatalf("newer run = %q, %v; want succeeded", result.Status, result.Err)
 	}
+}
+
+// A Store that rejects the commit failing a panicked run leaves it running, so
+// the run keeps no Result and is retried only at a poll interval: a wake that
+// starts another run passes it over, and the next retry poll carries it on.
+func TestAPanickedRunWhoseFailedCommitIsRejectedKeepsNoResultAndWaitsForTheRetryPoll(t *testing.T) {
+	var panics atomic.Bool
+	panics.Store(true)
+	store := &stopRefusingStore{MemoryStore: NewMemoryStore(), err: errStoreBackend}
+	clock := &manualClock{}
+	reported := make(chan error, 4)
+	runner := newStoreRunner(t, store, panickingLookup(&panics), WithMaxConcurrentRuns(1),
+		WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(_ string, err error) { reported <- err }))
+	serve(t, runner)
+
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("panicked"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	select {
+	case err := <-reported:
+		if !errors.Is(err, errPanicked) {
+			t.Fatalf("error hook = %v, want errPanicked", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the error hook was not told of the panic")
+	}
+	if got := scheduleOf(t, store, runID); got != ScheduleRunning {
+		t.Fatalf("Schedule = %q, want %q", got, ScheduleRunning)
+	}
+
+	panics.Store(false)
+	second, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("second"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, second, runner); result.Status != StatusSucceeded {
+		t.Fatalf("second run = %s, %v; want succeeded", result.Status, result.Err)
+	}
+	if retained(runner, runID) {
+		t.Fatal("the panicked run keeps a Result its Store does not hold, or was retaken at a wake")
+	}
+
+	clock.fire(t)
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded {
+		t.Fatalf("retried run = %s, %v; want succeeded at the retry poll", result.Status, result.Err)
+	}
+	select {
+	case err := <-reported:
+		t.Fatalf("error hook told again: %v", err)
+	default:
+	}
+}
+
+// A recorder panicking on the succeeded record runs after the final commit
+// stored the run succeeded, so Await reports the run succeeded and the panic
+// goes to the error hook alone.
+func TestARecorderPanicAfterTheSucceededCommitLeavesAwaitReportingSuccess(t *testing.T) {
+	store := NewMemoryStore()
+	reported := make(chan error, 4)
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}),
+		WithSchedulerClock((&manualClock{}).clock()),
+		WithRecorder(func(x hatua.Execution) {
+			if x.Status == hatua.RunSucceeded {
+				panic("the recorder broke")
+			}
+		}),
+		WithErrorHook(func(_ string, err error) { reported <- err }))
+	serve(t, runner)
+
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("recorded"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, runID, runner); result.Status != StatusSucceeded || result.Err != nil {
+		t.Fatalf("run = %s, %v; want succeeded", result.Status, result.Err)
+	}
+	select {
+	case err := <-reported:
+		if !errors.Is(err, errPanicked) {
+			t.Fatalf("error hook = %v, want errPanicked", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the error hook was not told of the panic")
+	}
+	if got := scheduleOf(t, store, runID); got != ScheduleSucceeded {
+		t.Fatalf("Schedule = %q, want %q", got, ScheduleSucceeded)
+	}
+}
+
+// panickingOpenSealer is a Sealer whose Open panics for the run panicRun.
+type panickingOpenSealer struct {
+	Sealer
+	panicRun string
+	opens    atomic.Int64
+}
+
+func (s *panickingOpenSealer) Open(ctx context.Context, scope SecretScope, sealed []byte) ([]byte, error) {
+	if scope.RunID == s.panicRun {
+		s.opens.Add(1)
+		panic("the sealer broke")
+	}
+	return s.Sealer.Open(ctx, scope, sealed)
+}
+
+// A panic before the running commit leaves the run queued as the oldest due
+// run, so with one slot it would be started again at every freed slot. It is
+// refused instead, and the healthy run queued after it runs on that slot.
+func TestARunPanickingBeforeItsRunningCommitDoesNotHoldTheOnlySlot(t *testing.T) {
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	if err := reg.Register("component.vault.call@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	sealer := &panickingOpenSealer{Sealer: newSecretsSealer(t), panicRun: "a_broken"}
+	var reports atomic.Int64
+	runner, err := NewRunner(reg, append(loadEngineManifests(t), vault...), NewMemoryStore(),
+		WithRunContext(engineContextKeys), WithSessionTTL(testTTL), WithSealer(sealer),
+		WithMaxConcurrentRuns(1), WithSchedulerClock((&manualClock{}).clock()),
+		WithErrorHook(func(string, error) { reports.Add(1) }))
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	for _, runID := range []string{"a_broken", "b_healthy"} {
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, sealedRunDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+	}
+	serve(t, runner)
+
+	if result := awaitRun(t, "b_healthy", runner); result.Status != StatusSucceeded {
+		t.Fatalf("healthy run = %s, %v; want succeeded", result.Status, result.Err)
+	}
+	if got := sealer.opens.Load(); got != 1 {
+		t.Errorf("the broken run was started %d times without a retry poll, want 1", got)
+	}
+	if retained(runner, "a_broken") {
+		t.Error("the broken run keeps a Result, want none: its Store still holds it queued")
+	}
+	eventually(t, "the panic reported", func() bool { return reports.Load() == 1 })
 }

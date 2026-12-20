@@ -922,9 +922,6 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 				}
 			}
 		}
-		// The Session is let go before the record ends, so a Host acting on
-		// the finished record WithRecorder hands it finds the run free.
-		release()
 	}
 	stopped := ownedStop(err, persist.runOwner())
 	switch {
@@ -940,6 +937,14 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	if result.Status == StatusSucceeded && result.Ended {
 		result.Outcome = persist.endedWith()
 	}
+	// The Result is kept before the Session's Close, the recorder, the
+	// Observers or the log handler runs, so a panic out of one still leaves the
+	// worker the Result of the run its final commit stored, rather than a
+	// failure the Store contradicts.
+	persist.keep(result)
+	// The Session is let go before the record ends, so a Host acting on the
+	// finished record WithRecorder hands it finds the run free.
+	release()
 	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
 	end.Status, end.FinishedAt = result.Execution.Status, rec.finished

@@ -479,6 +479,12 @@ type persister struct {
 	// schedule is the Schedule every commit records: running until finish sets
 	// how the run ended.
 	schedule Schedule
+	// committed is the Schedule the last Commit the Store accepted recorded,
+	// "" before the first.
+	committed Schedule
+	// result is the Result walk built as its final commit returned, kept
+	// before any Host code runs after that commit; its Execution is empty.
+	result Result
 	// pending is the journal entries the next commit appends, in order.
 	pending []JournalEntry
 	// started is when the Step running at each Path started.
@@ -755,7 +761,24 @@ func (p *persister) writeLocked(ctx context.Context) error {
 	}
 	p.state = next
 	p.pending = nil
+	p.committed = p.schedule
 	return nil
+}
+
+// keep holds result as the Result walk built for the run.
+func (p *persister) keep(result Result) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.result = result
+}
+
+// stored is the Schedule the run's last accepted Commit recorded and the
+// Result walk kept, so a worker recovering a panic out of the walk can tell a
+// run the Store holds as succeeded or failed from one it still holds running.
+func (p *persister) stored() (Schedule, Result) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.committed, p.result
 }
 
 // commit is write at a commit point of a running run. Any failure of the

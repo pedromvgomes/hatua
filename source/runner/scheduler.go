@@ -45,11 +45,18 @@ var ErrServing = errors.New("runner: already serving")
 // a poll interval, as it does a refused run, so a Store that keeps rejecting a
 // walk's commits is not handed the run again at the pace of its own failures.
 //
-// A panic out of a walk does not end the Host's process: the run is committed
-// failed, as a run whose Step failed is, Await returns a failed Result whose
-// error says the run panicked, the error hook is told, and its slot is freed.
-// The hook is called on its own goroutine, off the slot, and a Serve that
-// returns does not wait for it.
+// A panic out of a walk does not end the Host's process, and its slot is
+// freed. A run not yet ended is committed failed, as a run whose Step failed
+// is, Await returns a failed Result whose error says the run panicked, and the
+// error hook is told. A panic out of Host code after the run's final commit —
+// the recorder, an Observer — leaves Await the Result that commit stored, a
+// succeeded one included, and is given to the error hook alone. A run whose
+// Store holds it neither succeeded nor failed after the panic — the panic came
+// before the run was committed running, or the failed commit was rejected —
+// keeps no Result and is retried only at a poll interval, as a refused run is,
+// with the panic reported once for as long as it stays due. The hook is called
+// on its own goroutine, off the slot, and a Serve that returns does not wait
+// for it.
 //
 // Serve returns ErrServing at once while another Serve of the same Runner is
 // running. A Store whose Due fails is asked again at the next poll.
@@ -284,29 +291,56 @@ func (s *scheduler) wasRefused(runID string) bool {
 //
 // A panic out of the walk — a Handler's, or any other Host code the run
 // calls — is recovered here, so it neither ends the Host's process nor keeps
-// the slot: the walk has committed the run failed, and the run keeps a failed
-// Result whose error matches errPanicked, which the error hook is given too,
-// once for each panic. The run leaves refused, as a run that failed of its own
-// accord does, so a Resume of it is taken at the next wake. The log names the
-// panic's type, never its value, whose text can carry the data the run
-// withholds.
+// the slot, and what the run keeps follows the Schedule the run's last
+// accepted Commit stored, which the persister reports. A run stored succeeded
+// or failed keeps the Result the walk built as its final commit returned,
+// when the panic came after it, and otherwise a failed Result whose error
+// matches errPanicked; it leaves refused, as a run that ended of its own
+// accord does, so a Resume of it is taken at the next wake, and the error hook
+// is given the panic, once for each one. A run stored as neither — the panic
+// came before the running commit, or the walk's failed commit was rejected or
+// its Session lost — is still due: it keeps no Result, since the Store may yet
+// carry it on to another end, and enters refused as a lost Session's run does,
+// so this Serve takes it again only at a retry poll rather than ahead of
+// healthy runs as soon as its slot frees; the error hook is given its panic
+// once for as long as it stays refused. The log names the panic's type, never
+// its value, whose text can carry the data the run withholds.
 //
-// The walk takes a mark from the Runner as it commits the run running, holding
-// its Session so no Resume or Submit of the run interleaves, and its Result is
-// kept only while that mark is the run's latest.
+// The walk takes a mark from the Runner, and hands over its persister, as it
+// commits the run running, holding its Session so no Resume or Submit of the
+// run interleaves, and its Result is kept only while that mark is the run's
+// latest.
 func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 	r := s.runner
 	var mark uint64
+	var persist *persister
 	var report error
 	defer func() {
 		if p := recover(); p != nil {
 			r.engine.warnPanic(ctx, "run panicked", p)
-			report = fmt.Errorf("runner: run %q: %w", runID, errPanicked)
+			panicked := fmt.Errorf("runner: run %q: %w", runID, errPanicked)
+			var schedule Schedule
+			var kept Result
+			if persist != nil {
+				schedule, kept = persist.stored()
+			}
 			s.mu.Lock()
-			delete(s.refused, runID)
-			s.mu.Unlock()
-			if mark != 0 {
-				r.retain(runID, mark, Result{Status: StatusFailed, Err: report})
+			switch schedule {
+			case ScheduleSucceeded, ScheduleFailed:
+				delete(s.refused, runID)
+				s.mu.Unlock()
+				if kept.Status == "" {
+					kept = Result{Status: StatusFailed, Err: panicked}
+				}
+				r.retain(runID, mark, kept)
+				report = panicked
+			default:
+				first := !s.refused[runID].reported
+				s.refused[runID] = refusal{reported: true, attempted: attempt}
+				s.mu.Unlock()
+				if first {
+					report = panicked
+				}
 			}
 		}
 		if mark != 0 {
@@ -317,7 +351,10 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 			go s.tell(ctx, runID, report)
 		}
 	}()
-	result, err := r.engine.resume(ctx, runID, true, func() { mark = r.begin(runID) })
+	result, err := r.engine.resume(ctx, runID, true, func(p *persister) {
+		persist = p
+		mark = r.begin(runID)
+	})
 	if result.Status != "" {
 		lost := lostSession(result.Err, runID)
 		s.mu.Lock()
