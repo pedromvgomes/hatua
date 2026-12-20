@@ -73,7 +73,8 @@
 // Nothing in a Store encrypts what it is given. A Sealer (seal.go) is the
 // port a Host supplies, through WithSealer, for the values of `kind: secret`
 // fields; NewAESGCMSealer (aesgcm.go) is the default, AES-256-GCM over a
-// keyring the Host holds.
+// keyring the Host holds. Only those fields are sealed: the Payload and the
+// Run Context are persisted as given, in plaintext.
 //
 // # Queueing runs
 //

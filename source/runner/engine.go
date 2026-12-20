@@ -529,8 +529,17 @@ type RunInput struct {
 	Trigger string
 	// Payload is what the Trigger delivered, addressed as
 	// `triggers.<Trigger>.…`.
+	//
+	// A Runner persists the Payload in the Run State as given, in plaintext, in
+	// the Host's Store. It seals only the fields a Component Manifest declares
+	// `kind: secret`; a credential a Handler needs belongs in such a field, or
+	// the Host encrypts it in its Store.
 	Payload map[string]any
 	// Run is the Host's Run Context, addressed as `run.<k>`.
+	//
+	// A Runner persists the Run Context in the Run State as given, in
+	// plaintext, in the Host's Store, and never seals it. A credential belongs
+	// in a `kind: secret` field, or the Host encrypts it in its Store.
 	Run map[string]any
 	// Now is the instant dt.now() reads throughout the run. The zero value
 	// means the system clock, read once when the run starts.

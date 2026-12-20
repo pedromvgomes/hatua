@@ -259,6 +259,11 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 // returns the run's id with ErrSubmitContended: a retry once that Submit ends
 // returns the run, or creates it if that Submit failed.
 //
+// The Run State persists in.Payload and in.Run as given, in plaintext, in the
+// Host's Store: Submit seals only the fields a Component Manifest declares
+// `kind: secret`. A credential a Handler needs belongs in a secret field, or
+// the Host encrypts it in its Store.
+//
 // Submit refuses, before it runs a Step, and returns the error, queueing nothing: an invalid definition, a
 // Trigger the definition does not declare, a payload that does not fit it, a
 // root variable that does not resolve, a secret field that cannot be sealed. A
