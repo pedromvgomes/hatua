@@ -885,6 +885,37 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	}
 }
 
+func TestMaskedReplacesTheWholeValueOfASecretFieldOfAnyShape(t *testing.T) {
+	manifest := hatua.Manifest{Fields: []hatua.Field{
+		{Kind: "text", K: "url"},
+		{Kind: "secret", K: "token"},
+		{Kind: "secret", K: "object"},
+		{Kind: "secret", K: "list"},
+		{Kind: "secret", K: "unset"},
+	}}
+	resolved := map[string]any{
+		"url":    "https://vault.example/Ada",
+		"token":  "s3cr3t-token",
+		"object": map[string]any{"nested": "s3cr3t-nested"},
+		"list":   []any{"s3cr3t-item", map[string]any{"deep": "s3cr3t-deep"}},
+	}
+
+	got := masked(resolved, manifest)
+
+	want := map[string]any{
+		"url":    "https://vault.example/Ada",
+		"token":  SecretPlaceholder,
+		"object": SecretPlaceholder,
+		"list":   SecretPlaceholder,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("masked = %#v, want %#v", got, want)
+	}
+	if resolved["token"] != "s3cr3t-token" {
+		t.Errorf("masked changed its input: token = %#v", resolved["token"])
+	}
+}
+
 func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	vault, err := hatua.LoadManifests([]byte(vaultManifest))
 	if err != nil {
