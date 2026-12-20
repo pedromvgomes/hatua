@@ -523,6 +523,9 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 			if invalid.Field != "definition" || invalid.Path != "" || !strings.HasPrefix(invalid.Reason, c.reason) {
 				t.Errorf("refused with %+v, want the definition refused as %q", *invalid, c.reason)
 			}
+			if invalid.WorkerDependent != c.workerDependent {
+				t.Errorf("WorkerDependent = %v, want %v", invalid.WorkerDependent, c.workerDependent)
+			}
 			if got := rec.verbs(); len(got) != 0 {
 				t.Errorf("handlers called = %v, want none", got)
 			}
