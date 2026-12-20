@@ -782,7 +782,9 @@ func copyMap(m map[string]any) map[string]any {
 
 // copyValue is a deep copy of v: every map and slice in it, at any depth, is
 // a new one of the same type. Anything else — a pointer, a struct — is copied
-// as Go copies it.
+// as Go copies it, so a value behind a pointer, and a struct's pointer fields,
+// are shared with the copy: a Handler that puts a pointer in its output treats
+// it as immutable once returned.
 func copyValue(v any) any {
 	switch value := v.(type) {
 	case nil:

@@ -67,9 +67,12 @@ type Result struct {
 	Outcome map[string]any
 }
 
-// clone is a copy of the Result that shares no map, slice or pointer with it,
-// so one Await caller changing its Result cannot change another's. Err is the
-// one value shared: an error is not meant to be mutated.
+// clone is a copy of the Result whose maps and slices, including those nested
+// in Step outputs, Vars, Outcome and Execution, are new, so one Await caller
+// changing them cannot change another's. Err is shared: an error is not meant to be
+// mutated. A Handler output holding a pointer is shared between the copies, so
+// a Handler that puts a pointer in its output treats it as immutable once
+// returned.
 func (r Result) clone() Result {
 	r.Execution = cloneExecution(r.Execution)
 	r.Steps = cloneEach(r.Steps, func(s StepResult) StepResult {
