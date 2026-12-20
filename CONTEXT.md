@@ -77,9 +77,21 @@ _Avoid_: lock, lease, run lock, ownership
 The port a **Host** implements so a **Runner** can keep **Run States**, the journal,
 **Checkpoints** and the **Signals** sent to a run in whatever backend the **Host** already runs, and
 can find the runs that are ready to continue. A run is reached only through an
-**Execution Session**, and nothing in it encrypts. Hatua ships an in-memory one and no other: the
+**Execution Session**, and the **Store** itself encrypts nothing. Hatua ships an in-memory one and no other: the
 **Host** owns storage.
 _Avoid_: database, repository, persistence layer, backend
+
+**Sealer**:
+The port a **Host** supplies so a **Runner** can persist a **Secret** field's value without its plaintext: the
+**Runner** seals the value before it saves and opens it after it loads, under the id of the run. Hatua ships a default
+that needs keys; a run with a **Secret** and no **Sealer** is not persisted. It is not the **Store**, which keeps what it is given and encrypts nothing.
+_Avoid_: encrypter, vault, key store
+
+**Secret**:
+A field a component declares as `secret`: a literal the author types and no run may persist in plaintext, such as a
+token or a password. It is a kind of field, not a kind of value, so the **Runner** seals it where a manifest
+declares it and nowhere else.
+_Avoid_: credential, password field
 
 **Observer**:
 What a **Host** registers with a **Runner** to be told, as a run proceeds, that the run, a **Step**, an
