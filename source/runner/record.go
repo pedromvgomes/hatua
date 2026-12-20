@@ -305,7 +305,7 @@ func (r *record) input(w *walk, step hatua.Step, resolved map[string]any) {
 // commit after the Handler's side effect has run. It returns nil on a run
 // without a Store.
 func (p *persister) recordable(resolved map[string]any, manifest hatua.Manifest) error {
-	if p == nil {
+	if p == nil || p.session == nil {
 		return nil
 	}
 	if _, err := json.Marshal(expressions.Normalize(masked(resolved, manifest))); err != nil {

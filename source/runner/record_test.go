@@ -1887,3 +1887,28 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 		}
 	}
 }
+
+func TestAnEngineWithoutAStoreRunsAStepWhoseInputCannotBeEncoded(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_inf
+name: Inf
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: send
+    use: component.mail.send@1
+    with: { to: a, extra: .inf }
+`)
+	harness := newResumeHarness("")
+	engine, _ := storeEngine(t, harness.handlers(), nil)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want it to succeed without a Store", result.Status, err)
+	}
+	if n := len(harness.calls); n != 1 {
+		t.Errorf("Handler calls = %v, want one", harness.calls)
+	}
+}
