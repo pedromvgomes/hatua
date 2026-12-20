@@ -186,7 +186,9 @@ func (e *UnresumableBranchError) Unwrap() error { return ErrUnresumableBranch }
 // keep only their count. A resumed run's record is the one an uninterrupted
 // run gives, except that a loop the run stopped inside lists the passes it
 // completed before the resume with no duration and none of their body's
-// accounts. Result.Steps lists replayed Steps as
+// accounts, and that a container in progress at the resume (a fork, a try or a
+// loop) reports its duration from the resume, not from its original start.
+// Result.Steps lists replayed Steps as
 // completed, where the walk reached them.
 func (e *Engine) Resume(ctx context.Context, runID string) (Result, error) {
 	if runID == "" {

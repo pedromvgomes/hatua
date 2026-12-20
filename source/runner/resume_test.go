@@ -1045,6 +1045,36 @@ func TestAForkCommitsBetweenItsSelectedBranchesAndNeverAfterTheLast(t *testing.T
 	}
 }
 
+func TestResumeTimesAForkInProgressFromTheResumeAndKeepsTheDurationsStored(t *testing.T) {
+	def := loadDefinition(t, branchesDefinition)
+	ticks, read := tickingClock(), 0
+	clock := func() time.Time {
+		read++
+		return ticks()
+	}
+	var emitted emissions
+	engine, _ := interrupt(t, newResumeHarness("split.two"), def, WithClock(clock), WithRecorder(emitted.emit))
+	stored := stepRun(t, emitted.got[len(emitted.got)-1].Steps, "one")
+	if stored.Status != hatua.StepSucceeded || stored.DurationMS <= 0 {
+		t.Fatalf("the Step finished before the stop = %s after %vms, want succeeded after a duration", stored.Status, stored.DurationMS)
+	}
+
+	readBeforeResume := read
+	got, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || got.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded", got.Status, err)
+	}
+	if one := stepRun(t, got.Execution.Steps, "one"); one.DurationMS != stored.DurationMS {
+		t.Errorf("the Step finished before the resume took %vms, want the %vms stored", one.DurationMS, stored.DurationMS)
+	}
+	// Every read of the clock is one millisecond, so a fork timed from before
+	// the resume would count the reads of the interrupted run as well.
+	fork := stepRun(t, got.Execution.Steps, "split")
+	if resumed := float64(read - readBeforeResume); fork.DurationMS <= 0 || fork.DurationMS > resumed {
+		t.Errorf("the fork in progress at the resume took %vms, want within the %vms the resumed run read the clock for", fork.DurationMS, resumed)
+	}
+}
+
 func TestResumeBetweenBranchesRunsOnlyTheBranchesNotFinished(t *testing.T) {
 	def := loadDefinition(t, branchesDefinition)
 	store := NewMemoryStore()
@@ -2033,6 +2063,8 @@ func TestResumeRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 func TestAResumeAtEveryCommitOfEveryStepKindEndsWithTheRecordOfAnUninterruptedRun(t *testing.T) {
 	def := loadDefinition(t, resumeDefinition)
 	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	// Both clocks never move, so no duration is compared here: a container in
+	// progress at the resume is timed from the resume, not from its start.
 	engine := func(store Store, clock time.Time) *Engine {
 		engine, _ := storeEngine(t, newResumeHarness("").handlers(), store, WithClock(func() time.Time { return clock }))
 		return engine
@@ -2233,6 +2265,8 @@ func ended(x hatua.Execution) hatua.Execution {
 func TestAResumeAtEveryCommitOfACorpusCaseEndsWithTheRecordOfAnUninterruptedRun(t *testing.T) {
 	started := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	resumed := started.Add(time.Hour)
+	// Both clocks never move, so no duration is compared here: a container in
+	// progress at the resume is timed from the resume, not from its start.
 	paths, err := filepath.Glob(filepath.Join(corpusDir, "*.yaml"))
 	if err != nil {
 		t.Fatal(err)

@@ -165,7 +165,8 @@ The decisions above left these open.
   not its passes' accounts, so each `core.repeat` or `core.for_each` pass completed before the
   resume is listed as succeeded with no Steps, inputs, outputs or duration. A completed loop keeps
   each pass's index, status, duration and error, and none of its body's Steps. Passes run after the
-  resume are recorded in full. Keeping
+  resume are recorded in full. A container in progress at the resume (a fork, a try or a loop)
+  reports its duration from the resume, not from its original start. Keeping
   each completed pass's accounts in the Run State was rejected: every commit would grow with the
   passes run.
 - **`core.end`, `core.fail`, `core.stop` and `core.return` always re-run.** None reaches outside the
