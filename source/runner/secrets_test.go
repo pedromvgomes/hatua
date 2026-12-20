@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -468,5 +469,125 @@ func TestSecretsTurnARepeatedFieldKeyOnce(t *testing.T) {
 		if got := opened.Steps[0].With["token"]; got != sealerPlaintext {
 			t.Errorf("open under the %s declaration = %v, want the plaintext", name, got)
 		}
+	}
+}
+
+// sealedRunDefinition calls the vault once with a secret token.
+const sealedRunDefinition = `
+id: wf_sealed
+name: Sealed
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: call
+    use: component.vault.call@1
+    with:
+      url: https://vault.example
+      token: s3cr3t-token
+`
+
+// sealedRunEngine is an Engine persisting through store, with the vault's
+// manifest, running a vault Handler that appends each token it receives to
+// tokens and fails its first call, and given opts.
+func sealedRunEngine(t *testing.T, store Store, tokens *[]any, opts ...Option) *Engine {
+	t.Helper()
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	if err := reg.Register("component.vault.call@1", func(_ context.Context, f map[string]any) (map[string]any, error) {
+		*tokens = append(*tokens, f["token"])
+		if len(*tokens) == 1 {
+			return nil, errors.New("vault unavailable")
+		}
+		return map[string]any{"ok": true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	base := []Option{WithRunContext(engineContextKeys), WithStore(store)}
+	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), append(base, opts...)...)
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	return engine
+}
+
+func TestARunPersistsItsSecretFieldsSealedAndResumeHandsThemOverOpened(t *testing.T) {
+	store, _ := newSpyStore()
+	sealer := newSecretsSealer(t)
+	var tokens []any
+	def := loadDefinition(t, sealedRunDefinition)
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Run(context.Background(), def, startInput()); err == nil {
+		t.Fatal("Run succeeded, want the vault's first call to fail it")
+	}
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Resume(context.Background(), startInput().RunID); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+
+	if want := []any{"s3cr3t-token", "s3cr3t-token"}; !reflect.DeepEqual(tokens, want) {
+		t.Errorf("Handler received tokens %#v, want %#v: the plaintext on the run and on its resume", tokens, want)
+	}
+	commits := store.accepted()
+	if len(commits) == 0 {
+		t.Fatal("no commits")
+	}
+	for i, c := range commits {
+		text, err := json.Marshal(c.state)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") {
+			t.Fatalf("commit %d stores the secret:\n%s", i, text)
+		}
+	}
+	stored, err := hatua.LoadDefinition([]byte(commits[0].state.Definition))
+	if err != nil {
+		t.Fatalf("LoadDefinition of the stored definition: %v", err)
+	}
+	opened, err := openSecrets(context.Background(), *stored, secretsManifests, startInput().RunID, sealer)
+	if err != nil {
+		t.Fatalf("openSecrets of the stored definition: %v", err)
+	}
+	if got := opened.Steps[0].With["token"]; got != "s3cr3t-token" {
+		t.Errorf("stored token opens to %#v, want the plaintext", got)
+	}
+}
+
+func TestARunWithASecretFieldAndNoSealerIsRefusedBeforeAnythingIsPersisted(t *testing.T) {
+	store, _ := newSpyStore()
+	var tokens []any
+	_, err := sealedRunEngine(t, store, &tokens).Run(context.Background(), loadDefinition(t, sealedRunDefinition), startInput())
+
+	assertSecretFieldError(t, err, ErrSecretUnsealable, "steps[0]", "token", "s3cr3t-token")
+	if !errors.Is(err, errNoSealer) {
+		t.Errorf("err = %v, want errNoSealer", err)
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(tokens) != 0 {
+		t.Errorf("Handler ran with %#v, want no call", tokens)
+	}
+}
+
+func TestResumeWithoutASealerRefusesARunHoldingASealedSecret(t *testing.T) {
+	store, _ := newSpyStore()
+	sealer := newSecretsSealer(t)
+	var tokens []any
+	if _, err := sealedRunEngine(t, store, &tokens, WithSealer(sealer)).Run(context.Background(), loadDefinition(t, sealedRunDefinition), startInput()); err == nil {
+		t.Fatal("Run succeeded, want the vault's first call to fail it")
+	}
+	_, err := sealedRunEngine(t, store, &tokens).Resume(context.Background(), startInput().RunID)
+
+	assertSecretFieldError(t, err, ErrSecretUnopenable, "steps[0]", "token", "s3cr3t-token")
+	if !errors.Is(err, errNoSealer) {
+		t.Errorf("err = %v, want errNoSealer", err)
+	}
+	if len(tokens) != 1 {
+		t.Errorf("Handler calls = %d, want only the run's own", len(tokens))
 	}
 }

@@ -38,6 +38,7 @@ type spyStore struct {
 type spyCommit struct {
 	expected int64
 	state    RunState
+	schedule Schedule
 	entries  []JournalEntry
 }
 
@@ -47,6 +48,10 @@ func (s *spyStore) StartSession(ctx context.Context, runID string, ttl time.Dura
 		return nil, err
 	}
 	return &spySession{Session: session, store: s}, nil
+}
+
+func (s *spyStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	return s.inner.Due(ctx, now, limit)
 }
 
 // accepted returns a copy of the Commits accepted so far.
@@ -61,7 +66,7 @@ type spySession struct {
 	store *spyStore
 }
 
-func (s *spySession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *spySession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	s.store.mu.Lock()
 	s.store.calls++
 	n, refuse := s.store.calls, s.store.refuse
@@ -71,7 +76,7 @@ func (s *spySession) Commit(ctx context.Context, expected int64, state RunState,
 			return err
 		}
 	}
-	if err := s.Session.Commit(ctx, expected, state, entries); err != nil {
+	if err := s.Session.Commit(ctx, expected, state, change, entries); err != nil {
 		return err
 	}
 	cloned := make([]JournalEntry, len(entries))
@@ -79,7 +84,7 @@ func (s *spySession) Commit(ctx context.Context, expected int64, state RunState,
 		cloned[i] = entry.clone()
 	}
 	s.store.mu.Lock()
-	s.store.commits = append(s.store.commits, spyCommit{expected: expected, state: state.clone(), entries: cloned})
+	s.store.commits = append(s.store.commits, spyCommit{expected: expected, state: state.clone(), schedule: change.Schedule, entries: cloned})
 	s.store.mu.Unlock()
 	return nil
 }
@@ -295,15 +300,21 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 	commits := store.accepted()
 	created := commits[0]
 	want := RunState{
-		Version:         0,
-		RunID:           in.RunID,
-		WorkflowID:      "wf_store",
-		WorkflowVersion: 3,
-		Trigger:         "start",
-		Payload:         map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
-		Run:             map[string]any{"tenant": "acme"},
-		Now:             in.Now,
-		Vars:            map[string]any{"count": float64(0)},
+		Version:    0,
+		RunID:      in.RunID,
+		Definition: created.state.Definition,
+		StartedAt:  created.state.StartedAt,
+		Trigger:    "start",
+		Payload:    map[string]any{"name": "Ada", "vip": true, "items": []any{"a", "b"}},
+		Run:        map[string]any{"tenant": "acme"},
+		Now:        in.Now,
+		Vars:       map[string]any{"count": float64(0)},
+	}
+	if snapshot, err := hatua.LoadDefinition([]byte(created.state.Definition)); err != nil || snapshot.ID != "wf_store" || snapshot.Version != 3 {
+		t.Fatalf("created run state holds a definition that loads as %+v, %v; want wf_store version 3", snapshot, err)
+	}
+	if created.state.StartedAt.IsZero() {
+		t.Error("created run state holds no start time")
 	}
 	if created.expected != NoRunStateVersion || len(created.entries) != 0 || !reflect.DeepEqual(created.state, want) {
 		t.Fatalf("first commit = expected %d, %d entries, state\n%#v\nwant expected %d, no entries, state\n%#v",
@@ -324,8 +335,12 @@ func TestRunWithAStoreCreatesTheRunStateAndCommitsEachStepKind(t *testing.T) {
 		t.Errorf("repeat progress in its second pass = %+v, want Next 1", got)
 	}
 	second := commitWith(t, commits, "each#1.item", hatua.StepSucceeded).state
-	if got, want := second.Loops["each"], (LoopState{Next: 1, Items: []any{"a", "b"}}); !reflect.DeepEqual(got, want) {
-		t.Errorf("for_each progress in its second pass = %+v, want %+v", got, want)
+	progress := second.Loops["each"]
+	if progress.Next != 1 || !reflect.DeepEqual(progress.Items, []any{"a", "b"}) {
+		t.Errorf("for_each progress in its second pass = %+v, want Next 1 over [a b]", progress)
+	}
+	if record := progress.Record; len(record) != 1 || record[0].Status != hatua.StepRunning || len(record[0].Passes) != 0 {
+		t.Errorf("for_each record in its second pass = %+v, want its own account running, without its passes", record)
 	}
 	if _, kept := second.Outputs["each#0.item"]; kept {
 		t.Errorf("the first pass's output is kept into the second pass")
@@ -480,6 +495,45 @@ func TestRunWithAStoreKeepsTheCheckpointAndJournalOfAFailedStep(t *testing.T) {
 	}
 	if state := loadStored(t, store, "run_1"); state.Status != "" || state.Attempts["lookup"] != 1 {
 		t.Errorf("stored status %q, attempts %v; want unfinished with lookup at 1", state.Status, state.Attempts)
+	}
+}
+
+func TestARunCommitsRunningBeforeItsWalkAndItsEndAfter(t *testing.T) {
+	fails := func(context.Context, map[string]any) (map[string]any, error) { return nil, errors.New("crm is down") }
+	cancel := func() {}
+	cancelled := func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		cancel()
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	for name, tc := range map[string]struct {
+		lookup Handler
+		want   Schedule
+	}{
+		"succeeded": {nil, ScheduleSucceeded},
+		"failed":    {fails, ScheduleFailed},
+		"cancelled": {cancelled, ScheduleRunning},
+	} {
+		t.Run(name, func(t *testing.T) {
+			store, _ := newSpyStore()
+			handlers := standardHandlers(&recorder{})
+			if tc.lookup != nil {
+				handlers["component.crm.lookup@1"] = tc.lookup
+			}
+			engine, _ := storeEngine(t, handlers, store)
+			ctx, stop := context.WithCancel(context.Background())
+			defer stop()
+			cancel = stop
+			engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+
+			commits := store.accepted()
+			if len(commits) < 2 || commits[0].expected != NoRunStateVersion || commits[0].schedule != ScheduleRunning {
+				t.Fatalf("first commit = %+v, want the new Run State scheduled running", commits)
+			}
+			if got := commits[len(commits)-1].schedule; got != tc.want {
+				t.Errorf("final schedule = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 
@@ -1334,7 +1388,7 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 				t.Fatal("Run with a failing lookup succeeded")
 			}
 			fail.Store(false)
-			return func() { _, _ = engine.Resume(context.Background(), def, "run_1") }
+			return func() { _, _ = engine.Resume(context.Background(), "run_1") }
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1365,7 +1419,7 @@ func TestAHandlerPanicReleasesTheRunsSessionAsItUnwinds(t *testing.T) {
 			clock.mu.Unlock()
 			checkKeepaliveStopped(t, last)
 
-			result, err := engine.Resume(context.Background(), def, "run_1")
+			result, err := engine.Resume(context.Background(), "run_1")
 			if err != nil || result.Status != StatusSucceeded {
 				t.Fatalf("Resume after the panic = %s, %v; want succeeded", result.Status, err)
 			}
@@ -1396,7 +1450,7 @@ func TestALogHandlerPanicOnRunStartedReleasesTheRunsSession(t *testing.T) {
 	// The Resume reaches the same handler and panics again; it is refused as
 	// held only when the first run left its Session open.
 	var err error
-	got := recovered(func() { _, err = engine.Resume(context.Background(), def, "run_1") })
+	got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") })
 	if errors.Is(err, ErrSessionHeld) || got != "the log handler broke" {
 		t.Fatalf("Resume after the panic = %v, panic %v; want the Session released", err, got)
 	}
@@ -1423,7 +1477,7 @@ func TestARecorderPanicOnTheFirstSnapshotReleasesTheRunsSession(t *testing.T) {
 	checkKeepaliveStopped(t, last)
 
 	panics.Store(false)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if errors.Is(err, ErrSessionHeld) || err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume after the panic = %s, %v; want succeeded with the Session released", result.Status, err)
 	}
@@ -1482,7 +1536,7 @@ type boundSession struct {
 	store *boundStore
 }
 
-func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *boundSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	s.store.observe(ctx, "Commit")
 	s.store.mu.Lock()
 	s.store.commits++
@@ -1492,7 +1546,7 @@ func (s *boundSession) Commit(ctx context.Context, expected int64, state RunStat
 		<-ctx.Done()
 		return ctx.Err()
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func (s *boundSession) Renew(ctx context.Context) error {
@@ -1671,12 +1725,12 @@ type completionRefusingSession struct {
 	store *completionRefusingStore
 }
 
-func (s *completionRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *completionRefusingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	if _, completes := state.Outputs[s.store.path]; completes && s.store.refusing.Load() {
 		s.store.refusedAt.Add(1)
 		return errors.New("the backend is unreachable")
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 // settledFunctions declares ops.settled, which holds on its first call and
@@ -1736,7 +1790,7 @@ steps:
 	}
 
 	store.refusing.Store(false)
-	result, err := engine.Resume(context.Background(), def, "run_1")
+	result, err := engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -1769,11 +1823,11 @@ type untilRefusingSession struct {
 	store *untilRefusingStore
 }
 
-func (s *untilRefusingSession) Commit(ctx context.Context, expected int64, state RunState, entries []JournalEntry) error {
+func (s *untilRefusingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
 	if state.Loops[s.store.path].Done {
 		return errors.New("the backend is unreachable")
 	}
-	return s.Session.Commit(ctx, expected, state, entries)
+	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func TestARefusedUntilHeldCommitFailsTheRepeatAsALostSession(t *testing.T) {
@@ -1806,5 +1860,77 @@ vars:
 	}
 	if run := stepRun(t, result.Execution.Steps, "loop"); run.Error == nil || run.Error.Code != ErrorCodeSessionLost {
 		t.Errorf("record of loop = %+v, want code %s", run.Error, ErrorCodeSessionLost)
+	}
+}
+
+func TestRunWithAStoreRefusesADefinitionTheSDKCannotReload(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Name = ""
+
+	if _, err := engine.Run(context.Background(), def, startInput()); err == nil {
+		t.Fatal("Run accepted a definition Resume could not reload")
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
+	}
+}
+
+// nullYAML is a Go value the definition holds as itself but writes as null.
+type nullYAML string
+
+func (nullYAML) MarshalYAML() (any, error) { return nil, nil }
+
+var errUnwritable = errors.New("this value has no YAML form")
+
+// unwritableYAML is a Go value yaml.Marshal refuses to write.
+type unwritableYAML string
+
+func (unwritableYAML) MarshalYAML() (any, error) { return nil, errUnwritable }
+
+func TestRunWithAStoreChecksTheDefinitionItReloads(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = nullYAML("Ada")
+	if _, err := engine.check(def); err != nil {
+		t.Fatalf("check of the definition as given = %v, want it accepted", err)
+	}
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	var invalid *InvalidDefinitionError
+	if !errors.As(err, &invalid) {
+		t.Fatalf("Run = %v, want an *InvalidDefinitionError for the required field the reload holds as null", err)
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
+	}
+}
+
+func TestRunWithAStoreRefusesADefinitionThatCannotBeWrittenAsYAML(t *testing.T) {
+	store, _ := newSpyStore()
+	rec := &recorder{}
+	engine, _ := storeEngine(t, standardHandlers(rec), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = unwritableYAML("Ada")
+
+	_, err := engine.Run(context.Background(), def, startInput())
+	if !errors.Is(err, errUnwritable) {
+		t.Fatalf("Run = %v, want the error writing the definition", err)
+	}
+	if n := len(store.accepted()); n != 0 {
+		t.Errorf("%d commits, want none", n)
+	}
+	if len(rec.calls) != 0 {
+		t.Errorf("handlers ran: %v", rec.calls)
 	}
 }

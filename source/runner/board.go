@@ -156,9 +156,9 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path Path) (next flow, err error) {
 	if output, done := b.persist.committedOutput(path); done && !alwaysRuns[step.Use] {
 		if step.Use == hatua.SetVarVerb && b.walk != nil && b.walk.concurrent {
-			return flowNext, b.reapply(scope, step)
+			return flowNext, b.reapply(scope, step, path)
 		}
-		b.replay(scope, step, output)
+		b.replay(scope, step, path, output)
 		return flowNext, nil
 	}
 	ctx, end := execctx.Entry(ctx)
@@ -308,7 +308,7 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 // a commit that fails fails step with the run's own loss it ended the run
 // with.
 func (b *boardRun) complete(ctx context.Context, step hatua.Step, path Path, output map[string]any) error {
-	b.persist.succeeded(b.walk, step, path, output)
+	b.persist.succeeded(b.record, b.walk, step, path, output)
 	if err := b.persist.commit(ctx); err != nil {
 		return b.fail(step, err)
 	}
@@ -316,21 +316,31 @@ func (b *boardRun) complete(ctx context.Context, step hatua.Step, path Path, out
 	return nil
 }
 
-// replay stands in for running step, whose success the Run State holds with
-// output: the output is recorded under `steps.<id>` in scope, exactly as the
-// Step recorded it when it ran, and step is traced and marked succeeded in the
-// record. Nothing is journaled or committed: both happened when it ran.
+// replay stands in for running step, whose success the Run State holds at
+// path with output: the output is recorded under `steps.<id>` in scope,
+// exactly as the Step recorded it when it ran, and step is traced. The record
+// takes back the account the Step was given as it succeeded, and that of each
+// Step listed flat after it, so it shows what the Step resolved and recorded
+// when it ran. Nothing is journaled or committed: both happened when it ran.
 //
 // A container or Block call replayed is skipped whole. The Run State keeps
 // nothing beneath a completed one, so its children are neither traced nor
-// replayed, and the record marks the ones it lists skipped.
-func (b *boardRun) replay(scope *Scope, step hatua.Step, output map[string]any) {
-	b.record.start(b.walk, step)
+// replayed. A Step the Run State holds no account of is marked succeeded, and
+// the Steps the record lists after it skipped.
+func (b *boardRun) replay(scope *Scope, step hatua.Step, path Path, output map[string]any) {
+	account := b.persist.recordAt(path)
+	if account == nil {
+		b.record.start(b.walk, step)
+	}
 	if recordsOutput(step) {
 		scope.RecordOutput(step.ID, output)
 	}
 	b.traced(step, output)
-	b.record.finish(b.walk, step, nil)
+	if account == nil {
+		b.record.finish(b.walk, step, nil)
+		return
+	}
+	b.record.restore(b.walk, account)
 }
 
 // reapply stands in for running the `core.set_var` step, whose success the Run
@@ -344,14 +354,31 @@ func (b *boardRun) replay(scope *Scope, step hatua.Step, output map[string]any) 
 // and the commit of that write's success. A re-walk of such a Branch therefore
 // starts from the fork's Base and writes each variable again, in order, from
 // the outputs replayed before it.
-func (b *boardRun) reapply(scope *Scope, step hatua.Step) error {
-	b.record.start(b.walk, step)
-	err := b.assign(scope, step)
-	if err == nil {
-		b.traced(step, nil)
+//
+// The record takes back the account the Run State holds at path, as a replayed
+// Step's does, so the Step keeps the duration and input it was given when it
+// ran; a Step the Run State holds no account of is timed and marked succeeded.
+// A write that fails is marked failed either way.
+func (b *boardRun) reapply(scope *Scope, step hatua.Step, path Path) error {
+	account := b.persist.recordAt(path)
+	if account == nil {
+		b.record.start(b.walk, step)
 	}
-	b.record.finish(b.walk, step, err)
-	return err
+	err := b.assign(scope, step)
+	if err != nil {
+		if account != nil {
+			b.record.start(b.walk, step)
+		}
+		b.record.finish(b.walk, step, err)
+		return err
+	}
+	b.traced(step, nil)
+	if account == nil {
+		b.record.finish(b.walk, step, nil)
+		return nil
+	}
+	b.record.restore(b.walk, account)
+	return nil
 }
 
 // recordsOutput reports whether step records its output under `steps.<id>` in
@@ -462,7 +489,7 @@ func (b *boardRun) end(scope *Scope, step hatua.Step, path Path) (flow, error) {
 	b.record.input(b.walk, step, fields)
 	outcome, _ := fields[outcomeField].(map[string]any)
 	b.persist.outcome(outcome)
-	b.persist.succeeded(b.walk, step, path, nil)
+	b.persist.succeeded(b.record, b.walk, step, path, nil)
 	b.traced(step, nil)
 	return flowEnd, nil
 }
@@ -516,7 +543,7 @@ func (b *boardRun) ret(scope *Scope, step hatua.Step, path Path) (flow, error) {
 		return flowNext, b.fail(step, err)
 	}
 	b.returned = output
-	b.persist.succeeded(b.walk, step, path, nil)
+	b.persist.succeeded(b.record, b.walk, step, path, nil)
 	b.traced(step, nil)
 	return flowReturn, nil
 }
@@ -600,6 +627,9 @@ func milliseconds(ms int64) time.Duration {
 func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step, path Path) error {
 	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 	if err != nil {
+		return b.fail(step, err)
+	}
+	if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
 		return b.fail(step, err)
 	}
 	b.record.input(b.walk, step, fields)
@@ -768,9 +798,10 @@ func (b *boardRun) invoke(ctx context.Context, step hatua.Step, path Path, attem
 // Branch other than the last commits that it finished, with the Board's
 // variables it merged into, so a resumed one runs its Branches from the first
 // that had not finished, and that Branch starts from the variables its last
-// commit stored, or from the fork's starting ones when it committed none. A
-// resumed concurrent fork runs every Branch it stored, each from the fork's
-// starting variables (see forkConcurrently).
+// commit stored, or from the fork's starting ones when it committed none, the
+// record holding the accounts of the Branches it finished as that commit left
+// them. A resumed concurrent fork runs every Branch it stored, each from the
+// fork's starting variables (see forkConcurrently).
 func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	progress, resumed := b.persist.forkAt(path)
 	base := progress.Base
@@ -783,6 +814,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 		progress = ForkState{Branches: selected, Concurrent: step.RunsConcurrently()}
 		b.persist.forked(path, selected, base, progress.Concurrent)
 	}
+	b.record.restore(b.walk, progress.Record)
 	if step.RunsConcurrently() {
 		return b.forkConcurrently(ctx, scope, step, path, progress, base)
 	}
@@ -812,7 +844,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			}
 		}
 		if k+1 < len(progress.Branches) {
-			if err := b.persist.branched(ctx, b.walk, path, k+1); err != nil {
+			if err := b.persist.branched(ctx, b.record, b.walk, step, path, k+1); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 		}
@@ -1085,14 +1117,20 @@ func (b *boardRun) selectBranches(scope *Scope, step hatua.Step) ([]int, error) 
 // which it holds commits that it held, before the repeat completes.
 //
 // A repeat the Run State holds progress for at path continues at the pass it
-// stored, still counting the passes before it against the ceiling; one that
-// has already run the ceiling's passes fails at once. One whose `until` the
-// Run State holds as having held completes at once, running no pass and
-// evaluating nothing: `until` may call an impure function, which need not
-// hold a second time.
+// stored, after the passes before it in the record, still counting them
+// against the ceiling; one that has already run the ceiling's passes fails at
+// once. One whose `until` the Run State holds as having held completes at
+// once, running no pass and evaluating nothing: `until` may call an impure
+// function, which need not hold a second time. A completed repeat restores
+// every pass it ran, whatever the ceiling is now; one still running restores
+// at most the ceiling, because it cannot run past it.
 func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	ceiling := b.engine.repeatCeiling
-	progress, _ := b.persist.loopAt(path)
+	progress, _ := b.persist.loopAt(path, ceiling)
+	if progress.Done {
+		progress, _ = b.persist.loopAt(path, math.MaxInt)
+	}
+	b.record.restore(b.walk, progress.Record)
 	// Resume refuses a Next below 0 before the walk; the floor keeps any that
 	// reaches here from numbering a pass below 0.
 	ran := max(progress.Next, 0)
@@ -1112,12 +1150,12 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 			return flowNext, b.fail(step, err)
 		}
 		if done {
-			if err := b.persist.untilHeld(ctx, b.walk, path, pass); err != nil {
+			if err := b.persist.untilHeld(ctx, b.record, b.walk, step, path, pass); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 			break
 		}
-		if err := b.persist.passed(ctx, b.walk, path, pass); err != nil {
+		if err := b.persist.passed(ctx, b.record, b.walk, step, path, pass); err != nil {
 			return flowNext, b.fail(step, err)
 		}
 		if pass >= ceiling {
@@ -1143,13 +1181,15 @@ func (b *boardRun) repeat(ctx context.Context, scope *Scope, step hatua.Step, pa
 // loop starts, and each pass but the last commits the number of passes run.
 //
 // A loop the Run State holds progress for at path iterates the list it stored,
-// resolving nothing, from the pass it stored: a list calling an impure function
-// may resolve to another the second time.
+// resolving nothing, from the pass it stored, after the passes before it in the
+// record: a list calling an impure function may resolve to another the second
+// time.
 func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	progress, resumed := b.persist.loopAt(path)
+	progress, resumed := b.persist.loopAt(path, math.MaxInt)
 	list := progress.Items
 	if resumed {
 		b.record.input(b.walk, step, map[string]any{hatua.ForEachListField: list})
+		b.record.restore(b.walk, progress.Record)
 	} else {
 		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
 		if err != nil {
@@ -1175,7 +1215,7 @@ func (b *boardRun) forEach(ctx context.Context, scope *Scope, step hatua.Step, p
 			return next, err
 		}
 		if i+1 < len(list) {
-			if err := b.persist.passed(ctx, b.walk, path, i+1); err != nil {
+			if err := b.persist.passed(ctx, b.record, b.walk, step, path, i+1); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 		}
@@ -1241,11 +1281,13 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 // enters the caught failure as the handler starts.
 //
 // A try the Run State holds as handling at path runs its handler again with
-// the failure it stored, resolving nothing and never running its body. Any
+// the failure it stored, resolving nothing and never running its body, the
+// record holding the try and its body as the handler started. Any
 // other try runs from its first attempt, with a fresh budget of `attempts`;
 // what its body already committed is replayed rather than run.
 func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	if state, ok := b.persist.tryAt(path); ok && state.Handling {
+		b.record.restore(b.walk, state.Record)
 		return b.handle(ctx, scope, step, path, state.Error)
 	}
 	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
@@ -1292,7 +1334,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	}
 	b.persist.leaveBody(b.walk, path)
 	caught := failureOf(failure, b.persist.runOwner())
-	b.persist.handling(b.walk, path, caught)
+	b.persist.handling(b.record, b.walk, step, path, caught)
 	return b.handle(ctx, scope, step, path, caught)
 }
 

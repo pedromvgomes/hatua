@@ -1,7 +1,9 @@
 package runner
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"reflect"
 	"sync"
@@ -121,9 +123,12 @@ type frame struct {
 
 // stepEntry is one Step's account in a frame.
 type stepEntry struct {
-	id         string
-	status     hatua.StepStatus
-	started    time.Time
+	id      string
+	status  hatua.StepStatus
+	started time.Time
+	// succeeded is the instant the Step's success was committed at, which
+	// its account in the Run State was measured to; zero until then.
+	succeeded  time.Time
 	durationMS float64
 	input      any
 	output     any
@@ -141,11 +146,11 @@ type iterationEntry struct {
 	steps      *frame
 }
 
-// newRecord starts the record of a run of def fired as in, with every Step of
-// the root list pending, and emits it. lost reports whether an error is the
-// run's own lost Session, and owner marks the run's own `core.fail`s and
-// `core.stop`s.
-func newRecord(e *Engine, def hatua.Definition, in RunInput, lost func(error) bool, owner *runOwner) *record {
+// newRecord starts the record of a run of def fired as in, which started at
+// started, with every Step of the root list pending, and emits it. lost
+// reports whether an error is the run's own lost Session, and owner marks the
+// run's own `core.fail`s and `core.stop`s.
+func newRecord(e *Engine, def hatua.Definition, in RunInput, started time.Time, lost func(error) bool, owner *runOwner) *record {
 	r := &record{
 		clock:    e.clock,
 		emit:     e.emit,
@@ -153,13 +158,13 @@ func newRecord(e *Engine, def hatua.Definition, in RunInput, lost func(error) bo
 		runID:    in.RunID,
 		workflow: hatua.WorkflowRef{ID: def.ID, Version: def.Version},
 		trigger:  in.Trigger,
-		payload:  copyMap(in.Payload),
+		payload:  copyMap(normalizeMap(in.Payload)),
 		status:   hatua.RunRunning,
+		started:  started,
 		root:     newFrame(def.Steps),
 		lost:     lost,
 		owner:    owner,
 	}
-	r.started = r.clock()
 	r.changed()
 	return r
 }
@@ -251,7 +256,11 @@ func (r *record) finish(w *walk, step hatua.Step, err error) {
 	if entry == nil {
 		return
 	}
-	entry.durationMS = since(entry.started, r.clock())
+	end := entry.succeeded
+	if err != nil || end.IsZero() {
+		end = r.clock()
+	}
+	entry.durationMS = since(entry.started, end)
 	entry.status, entry.err = outcome(err, r.lost(err), r.owner)
 	r.skip(w, flatChildren(step))
 	r.changed()
@@ -287,6 +296,22 @@ func (r *record) input(w *walk, step hatua.Step, resolved map[string]any) {
 	if entry := r.entry(w, step); entry != nil {
 		entry.input = copyValue(expressions.Normalize(masked(resolved, r.byUse[step.Use])))
 	}
+}
+
+// recordable reports whether the input a Step's record will hold, resolved
+// masked and normalised, encodes as JSON. A run with a Store commits that
+// record through the Store, which may serialise it with encoding/json; an
+// input it cannot encode, such as an infinite or NaN number, would fail the
+// commit after the Handler's side effect has run. It returns nil on a run
+// without a Store.
+func (p *persister) recordable(resolved map[string]any, manifest hatua.Manifest) error {
+	if p == nil || p.session == nil {
+		return nil
+	}
+	if _, err := json.Marshal(expressions.Normalize(masked(resolved, manifest))); err != nil {
+		return fmt.Errorf("runner: the step's input cannot be recorded in the Run State: %w", err)
+	}
+	return nil
 }
 
 // masked is resolved with the value of every field manifest declares
@@ -346,6 +371,169 @@ func (r *record) skip(w *walk, steps []hatua.Step) {
 			entry.status = hatua.StepSkipped
 		}
 	}
+}
+
+// progress is step's account in the list w stands in, followed by the account
+// of each Step listed flat after it, as they stand: what a resume restores of
+// a container in progress. It is nil for a nil *record, and for a step the
+// list does not hold.
+func (r *record) progress(w *walk, step hatua.Step) []StepRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.accountLocked(w, step, true)
+}
+
+// loopProgress is the loop step's own account in the list w stands in, without
+// its passes: what a Run State keeps of a loop in progress, whose own account
+// does not change from one pass to the next. Leaving the passes out keeps a
+// pass boundary's work from growing with the passes already run. It is nil for
+// a nil *record, and for a step the list does not hold.
+func (r *record) loopProgress(w *walk, step hatua.Step) []StepRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
+	if entry == nil {
+		return nil
+	}
+	own := *entry
+	own.iterations = nil
+	return []StepRecord{own.stored(true)}
+}
+
+// completed is progress for step succeeding at the instant at with output:
+// step marked succeeded, and each Step listed flat after it still pending
+// skipped, as finish marks them. finish measures step's success to at too, so
+// the account a resume restores is the one an uninterrupted run's record
+// holds. A loop's passes are kept by index, status, duration and error, without
+// their body's accounts: a completed loop's entry stays in every later commit,
+// so keeping the accounts would grow each commit with the passes run.
+func (r *record) completed(w *walk, step hatua.Step, output map[string]any, at time.Time) []StepRecord {
+	if r == nil {
+		return nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	account := r.accountLocked(w, step, false)
+	if account == nil {
+		return nil
+	}
+	entry := r.entry(w, step)
+	entry.succeeded = at
+	own := &account[0]
+	own.Status, own.Error = hatua.StepSucceeded, nil
+	own.DurationMS = since(entry.started, at)
+	if output != nil {
+		own.Output = copyValue(expressions.Normalize(output))
+	}
+	for i := range account[1:] {
+		if child := &account[i+1]; child.Status == hatua.StepPending {
+			child.Status = hatua.StepSkipped
+		}
+	}
+	return account
+}
+
+// accountLocked is progress for a caller holding mu. withBodies says whether a
+// loop's passes keep their body's accounts.
+func (r *record) accountLocked(w *walk, step hatua.Step, withBodies bool) []StepRecord {
+	entry := r.entry(w, step)
+	if entry == nil {
+		return nil
+	}
+	account := []StepRecord{entry.stored(withBodies)}
+	for _, child := range flatChildren(step) {
+		if entry := r.entry(w, child); entry != nil {
+			account = append(account, entry.stored(withBodies))
+		}
+	}
+	return account
+}
+
+// restore enters each of account, as progress or completed made it, in place
+// of the entry of the same id in the list w stands in. An entry keeps when it
+// started, so one still running ends with the time it ran since.
+func (r *record) restore(w *walk, account []StepRecord) {
+	if r == nil || len(account) == 0 {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	list := r.list(w)
+	for _, stored := range account {
+		if entry := list.byID[stored.ID]; entry != nil {
+			restored := restoredEntry(stored)
+			restored.started = entry.started
+			*entry = *restored
+		}
+	}
+	r.changed()
+}
+
+// stored is the entry as a Run State keeps it. Without bodies a loop's passes
+// carry no Steps, and the pass bodies are never visited.
+func (e *stepEntry) stored(withBodies bool) StepRecord {
+	out := StepRecord{
+		ID:         e.id,
+		Status:     e.status,
+		DurationMS: e.durationMS,
+		Input:      copyValue(e.input),
+		Output:     copyValue(e.output),
+		Error:      storedError(e.err),
+	}
+	for _, pass := range e.iterations {
+		stored := PassRecord{Index: pass.index, Status: pass.status, DurationMS: pass.durationMS, Error: storedError(pass.err)}
+		if withBodies {
+			for _, step := range pass.steps.steps {
+				stored.Steps = append(stored.Steps, step.stored(true))
+			}
+		}
+		out.Passes = append(out.Passes, stored)
+	}
+	return out
+}
+
+// restoredEntry is the entry stored keeps.
+func restoredEntry(stored StepRecord) *stepEntry {
+	entry := &stepEntry{
+		id:         stored.ID,
+		status:     stored.Status,
+		durationMS: stored.DurationMS,
+		input:      copyValue(stored.Input),
+		output:     copyValue(stored.Output),
+		err:        restoredError(stored.Error),
+	}
+	for _, pass := range stored.Passes {
+		steps := &frame{byID: map[string]*stepEntry{}}
+		for _, step := range pass.Steps {
+			restored := restoredEntry(step)
+			steps.steps = append(steps.steps, restored)
+			steps.byID[restored.id] = restored
+		}
+		entry.iterations = append(entry.iterations, &iterationEntry{
+			index: pass.Index, status: pass.Status, durationMS: pass.DurationMS, err: restoredError(pass.Error), steps: steps,
+		})
+	}
+	return entry
+}
+
+func storedError(err *hatua.RunError) *RecordedError {
+	if err == nil {
+		return nil
+	}
+	return &RecordedError{Message: err.Message, Code: err.Code, Payload: copyMap(err.Payload)}
+}
+
+func restoredError(err *RecordedError) *hatua.RunError {
+	if err == nil {
+		return nil
+	}
+	return &hatua.RunError{Message: err.Message, Code: err.Code, Payload: copyMap(err.Payload)}
 }
 
 // beginPass starts pass index of loop, walked by w, with every Step of its

@@ -1827,12 +1827,19 @@ func TestEngineRepeatCeilingDefaultsToAThousandPasses(t *testing.T) {
 	}
 }
 
-func TestNewEngineRefusesARepeatCeilingBelowOne(t *testing.T) {
-	for _, n := range []int{0, -1} {
+func TestNewEngineRefusesARepeatCeilingOutsideTheRestorableRange(t *testing.T) {
+	for _, n := range []int{0, -1, maxRestoredPasses + 1} {
 		_, err := NewEngine(NewRegistry(), nil, WithRepeatCeiling(n))
 		if !errors.Is(err, ErrRepeatCeiling) {
 			t.Fatalf("NewEngine(WithRepeatCeiling(%d)) err = %v, want ErrRepeatCeiling", n, err)
 		}
+	}
+}
+
+func TestNewEngineAcceptsARepeatCeilingOfTheMostPassesRestored(t *testing.T) {
+	engine, err := NewEngine(NewRegistry(), nil, WithRepeatCeiling(maxRestoredPasses))
+	if err != nil || engine.repeatCeiling != maxRestoredPasses {
+		t.Fatalf("NewEngine(WithRepeatCeiling(%d)) = %v; want it accepted", maxRestoredPasses, err)
 	}
 }
 

@@ -141,23 +141,6 @@ func (e *runLoss) Is(target error) bool {
 	return ok && other.owner == e.owner
 }
 
-// VersionMismatchError reports a resume given a Workflow Definition other than
-// the one the run started with: its id or version differs from the Run
-// State's. Nothing of the run is executed against it.
-type VersionMismatchError struct {
-	RunID string
-	// Stored is the Workflow Definition the Run State names, and Given the
-	// one the resume was handed.
-	Stored hatua.WorkflowRef
-	Given  hatua.WorkflowRef
-}
-
-// Error names the run and both definitions.
-func (e *VersionMismatchError) Error() string {
-	return fmt.Sprintf("runner: run %q executes workflow %q version %d, not %q version %d",
-		e.RunID, e.Stored.ID, e.Stored.Version, e.Given.ID, e.Given.Version)
-}
-
 // RunIDMismatchError reports a resume whose Session loaded a Run State naming
 // another run: the Store returned the record of Stored for a Session started on
 // RunID. Nothing of the run is executed against it, because every idempotency
@@ -178,24 +161,38 @@ func (e *RunIDMismatchError) Error() string {
 func (e *RunIDMismatchError) Unwrap() error { return ErrRunIDMismatch }
 
 // InvalidRunStateError reports a resume whose Session loaded a Run State the
-// engine never writes: one holding a value no walk can continue from, such as
-// a loop's Next pass below 0 or past the end of the list a `core.for_each`
-// stored. Nothing of the run is executed against it, and every resume of the
-// same Run State is refused alike until the Store's record is repaired. It
-// matches ErrInvalidRunState with errors.Is.
+// engine never writes: one holding no definition, or a definition the SDK
+// refuses, or a value no walk can continue from, such as a loop's Next pass
+// below 0 or past the end of the list a `core.for_each` stored. Nothing of the
+// run is executed against it. A Run State holding no definition or invalid
+// loop progress is refused alike by every worker until the Store's record is
+// repaired; a definition the SDK refuses is refused by the workers whose SDK
+// does not load it (see WorkerDependent). It matches ErrInvalidRunState with
+// errors.Is.
 type InvalidRunStateError struct {
 	RunID string
-	// Path is the position the invalid entry is stored under, and Field the
-	// entry's field, as its JSON names it: "loops.next".
+	// Path is the position the invalid entry is stored under, empty for a
+	// field of the whole run, and Field the entry's field, as its JSON names
+	// it: "definition", "loops.next".
 	Path  Path
 	Field string
-	// Value is what Field holds, and Reason why no walk continues from it.
+	// Value is what a numeric Field at a Path holds, and Reason why no walk
+	// continues from it.
 	Value  int
 	Reason string
+	// WorkerDependent is true when the refusal depends on the resuming worker's
+	// SDK: the definition does not load there, and another worker may load it.
+	// Resume then commits nothing and the run stays due for a worker that can
+	// load it. When false every worker refuses the Run State alike, and Resume
+	// commits the Schedule failed.
+	WorkerDependent bool
 }
 
 // Error names the run, the entry and why it is refused.
 func (e *InvalidRunStateError) Error() string {
+	if e.Path == "" {
+		return fmt.Sprintf("runner: resume run %q: run state %s %s", e.RunID, e.Field, e.Reason)
+	}
 	return fmt.Sprintf("runner: resume run %q: run state %s at %q is %d, which %s", e.RunID, e.Field, e.Path, e.Value, e.Reason)
 }
 

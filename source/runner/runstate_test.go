@@ -1,6 +1,7 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -49,6 +50,7 @@ func indexedPersister(paths []Path) *persister {
 func stateAt(paths []Path) RunState {
 	state := RunState{
 		Outputs:  map[Path]map[string]any{},
+		Records:  map[Path][]StepRecord{},
 		Forks:    map[Path]ForkState{},
 		Loops:    map[Path]LoopState{},
 		Tries:    map[Path]TryState{},
@@ -57,6 +59,7 @@ func stateAt(paths []Path) RunState {
 	}
 	for _, path := range paths {
 		state.Outputs[path] = nil
+		state.Records[path] = nil
 		state.Forks[path] = ForkState{}
 		state.Loops[path] = LoopState{}
 		state.Tries[path] = TryState{}
@@ -85,6 +88,7 @@ func checkHeld(t *testing.T, state RunState, want, wantAttempts []Path) {
 	slices.Sort(wantAttempts)
 	held := map[string][]Path{
 		"outputs": slices.Sorted(maps.Keys(state.Outputs)),
+		"records": slices.Sorted(maps.Keys(state.Records)),
 		"forks":   slices.Sorted(maps.Keys(state.Forks)),
 		"loops":   slices.Sorted(maps.Keys(state.Loops)),
 		"tries":   slices.Sorted(maps.Keys(state.Tries)),
@@ -274,6 +278,22 @@ func TestRunStateCloneSharesNoOutcome(t *testing.T) {
 	}
 }
 
+func TestRunStateCloneSharesNoPassAndInventsNone(t *testing.T) {
+	state := RunState{Records: map[Path][]StepRecord{"each": {
+		{ID: "each", Passes: []PassRecord{{Index: 0, Steps: []StepRecord{{ID: "ping"}}}}},
+		{ID: "after"},
+	}}}
+	cloned := state.clone()
+	if !reflect.DeepEqual(cloned.Records, state.Records) {
+		t.Fatalf("cloned records = %#v, want %#v", cloned.Records, state.Records)
+	}
+	cloned.Records["each"][0].Passes[0].Index = 7
+	cloned.Records["each"][0].Passes[0].Steps[0].ID = "changed"
+	if pass := state.Records["each"][0].Passes[0]; pass.Index != 0 || pass.Steps[0].ID != "ping" {
+		t.Errorf("original pass = %+v after editing the clone, want index 0 listing ping", pass)
+	}
+}
+
 func TestAPersisterEntersAnOutcomeOnlyWhenItHasEntries(t *testing.T) {
 	p := indexedPersister(nil)
 	p.outcome(map[string]any{"total": 3})
@@ -344,10 +364,13 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	if _, ok := p.committedOutput("s"); ok {
 		t.Error("committedOutput found an output")
 	}
+	if account := p.recordAt("s"); account != nil {
+		t.Errorf("recordAt found an account: %v", account)
+	}
 	if _, ok := p.forkAt("s"); ok {
 		t.Error("forkAt found progress")
 	}
-	if _, ok := p.loopAt("s"); ok {
+	if _, ok := p.loopAt("s", 1); ok {
 		t.Error("loopAt found progress")
 	}
 	if _, ok := p.tryAt("s"); ok {
@@ -365,7 +388,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 		t.Error("handlerContext changed the context")
 	}
 	p.start("s")
-	p.succeeded(nil, step, "s", nil)
+	p.succeeded(nil, nil, step, "s", nil)
 	p.ended(step, "s", nil)
 	p.forked("s", []int{0}, nil, false)
 	p.enterBranch(&walk{fork: "s"}, &variables{})
@@ -373,11 +396,11 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.enterBody(nil, "s")
 	p.leaveBody(nil, "s")
 	p.retry(nil, "s")
-	p.handling(nil, "s", map[string]any{"message": "x"})
+	p.handling(nil, nil, hatua.Step{}, "s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
 	for name, err := range map[string]error{
-		"passed":   p.passed(ctx, nil, "s", 1),
-		"branched": p.branched(ctx, nil, "s", 1),
+		"passed":   p.passed(ctx, nil, nil, hatua.Step{}, "s", 1),
+		"branched": p.branched(ctx, nil, nil, hatua.Step{}, "s", 1),
 		"commit":   p.commit(ctx),
 		"finish":   p.finish(ctx, StatusSucceeded),
 	} {
@@ -429,7 +452,7 @@ func TestACommitCopiesOnlyTheVariablesWrittenSinceTheirLastSnapshot(t *testing.T
 		t.Errorf("a re-entered Block call's variables = %v, want o = 1", got)
 	}
 
-	p.succeeded(nil, hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
+	p.succeeded(nil, nil, hatua.Step{ID: "outer", Use: "block.greet"}, "outer", nil)
 	if len(p.frameVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the call succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.frameVars, p.snapped)
 	}
@@ -461,7 +484,7 @@ func TestAFinishedBranchLeavesNoLiveVariablesBehind(t *testing.T) {
 		t.Fatalf("the running Branch's variables = %v, want b = 1", got)
 	}
 
-	if err := p.branched(context.Background(), nil, "split", 1); err != nil {
+	if err := p.branched(context.Background(), nil, nil, hatua.Step{}, "split", 1); err != nil {
 		t.Fatalf("branched: %v", err)
 	}
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
@@ -479,7 +502,7 @@ func TestAFinishedForkLeavesNoLiveVariablesBehind(t *testing.T) {
 	branch.set("b", 1)
 	p := branchPersister(branch)
 
-	p.succeeded(nil, hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
+	p.succeeded(nil, nil, hatua.Step{ID: "split", Use: hatua.ForkVerb, Branches: []hatua.Branch{{Label: "A"}}}, "split", nil)
 	if len(p.forkVars) != 0 || len(p.snapped) != 1 {
 		t.Errorf("after the fork succeeded: live variables %v, snapshot marks %v; want only the root Board's mark", p.forkVars, p.snapped)
 	}
@@ -543,13 +566,15 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		},
 		"a fork's finished Branch": func(p *persister, path Path) {
 			p.forked(path, []int{0, 1}, nil, false)
-			_ = p.branched(ctx, nil, path, 1)
+			_ = p.branched(ctx, nil, nil, hatua.Step{}, path, 1)
 		},
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
-		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, path, 1) },
-		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, path, 1) },
-		"a try's handling":       func(p *persister, path Path) { p.handling(nil, path, map[string]any{"message": "x"}) },
-		"a Block call":           func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
+		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, nil, hatua.Step{}, path, 1) },
+		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, nil, hatua.Step{}, path, 1) },
+		"a try's handling": func(p *persister, path Path) {
+			p.handling(nil, nil, hatua.Step{}, path, map[string]any{"message": "x"})
+		},
+		"a Block call": func(p *persister, path Path) { p.enterFrame(path, "greet", nil, &variables{}) },
 	} {
 		t.Run(name, func(t *testing.T) {
 			p := &persister{frameVars: map[Path]*variables{}, children: map[Path]map[Path]struct{}{}}
@@ -574,7 +599,7 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 func TestUntilHeldDropsExactlyWhatTheLastPassEnteredAndMarksTheRepeatDone(t *testing.T) {
 	paths := []Path{"rep", "rep#1.a", "rep#1.inner#0.x", "rep#1.call.block/y", "next"}
 	p := indexedPersister(paths)
-	if err := p.untilHeld(context.Background(), nil, "rep", 2); err != nil {
+	if err := p.untilHeld(context.Background(), nil, nil, hatua.Step{}, "rep", 2); err != nil {
 		t.Fatalf("untilHeld: %v", err)
 	}
 	kept := []Path{"next", "rep"}
@@ -724,12 +749,12 @@ func driveWalk(ctx context.Context, p *persister, i int) error {
 		}
 		p.start(path)
 		vars.set("v", pass)
-		p.succeeded(w, step, path, map[string]any{"pass": pass})
+		p.succeeded(nil, w, step, path, map[string]any{"pass": pass})
 		p.ended(step, path, nil)
 		if err := p.commit(ctx); err != nil {
 			return err
 		}
-		if err := p.passed(ctx, w, loop, pass+1); err != nil {
+		if err := p.passed(ctx, nil, w, hatua.Step{}, loop, pass+1); err != nil {
 			return err
 		}
 	}
@@ -751,6 +776,7 @@ func TestConcurrentWalksCommitThroughOneSessionInVersionOrder(t *testing.T) {
 		ttl:      testTTL,
 		cancel:   func(error) {},
 		owner:    &runOwner{runID: "run_1"},
+		schedule: ScheduleRunning,
 		state:    RunState{Version: NoRunStateVersion, RunID: "run_1"},
 		started:  map[Path]time.Time{},
 		rootVars: &variables{},
@@ -810,5 +836,131 @@ func TestNilPersisterHasNoRunID(t *testing.T) {
 	var p *persister
 	if got := p.run(); got != "" {
 		t.Fatalf("run() = %q, want empty", got)
+	}
+}
+
+// countedRepeatDefinition repeats a Step with a large output as many times as
+// its trigger's `passes` says.
+const countedRepeatDefinition = `
+id: wf_counted
+name: Counted
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: count, t: number, value: 0 }
+steps:
+  - id: spin
+    use: core.repeat@1
+    until: "{{var.count >= triggers.start.passes}}"
+    steps:
+      - id: again
+        use: core.set_var@1
+        with: { key: count, value: "{{var.count + 1}}" }
+      - id: ping
+        use: component.mail.send@1
+        with: { to: spin }
+`
+
+func TestALoopsStoredProgressDoesNotGrowWithThePassesItCompleted(t *testing.T) {
+	big := strings.Repeat("x", 1<<10)
+	handlers := map[string]Handler{
+		"component.mail.send@1": func(context.Context, map[string]any) (map[string]any, error) {
+			return map[string]any{"sent": big}, nil
+		},
+	}
+	// lastBoundary is the loop's stored progress at the last pass boundary of a
+	// run of passes passes, encoded as a Store writes it, Next aside.
+	lastBoundary := func(passes int) []byte {
+		store, _ := newSpyStore()
+		engine, _ := storeEngine(t, handlers, store)
+		in := startInput()
+		in.Payload = map[string]any{"passes": passes}
+		if _, err := engine.Run(context.Background(), loadDefinition(t, countedRepeatDefinition), in); err != nil {
+			t.Fatalf("Run of %d passes: %v", passes, err)
+		}
+		var last LoopState
+		for _, c := range store.accepted() {
+			loop, ok := c.state.Loops["spin"]
+			if !ok {
+				continue
+			}
+			for _, account := range loop.Record {
+				if len(account.Passes) != 0 {
+					t.Fatalf("stored progress of %d passes holds passes %+v, want none", passes, account.Passes)
+				}
+			}
+			last = loop
+		}
+		if last.Next != passes || !last.Done {
+			t.Fatalf("last stored progress of %d passes = %+v, want Next %d and Done", passes, last, passes)
+		}
+		last.Next = 0
+		encoded, err := json.Marshal(last)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		return encoded
+	}
+	if few, many := lastBoundary(5), lastBoundary(50); !bytes.Equal(few, many) {
+		t.Errorf("stored progress after 50 passes =\n%s\nwant what it is after 5\n%s", many, few)
+	}
+}
+
+func TestARepeatWhoseUntilHoldsAfterItsFirstPassStoresItsOwnAccount(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	in := startInput()
+	in.Payload = map[string]any{"passes": 1}
+	if _, err := engine.Run(context.Background(), loadDefinition(t, countedRepeatDefinition), in); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	for _, c := range store.accepted() {
+		loop, ok := c.state.Loops["spin"]
+		if !ok {
+			continue
+		}
+		if !loop.Done || loop.Next != 1 {
+			t.Fatalf("first stored progress of spin = %+v, want its until held after 1 pass", loop)
+		}
+		if len(loop.Record) != 1 || loop.Record[0].ID != "spin" || loop.Record[0].Status != hatua.StepRunning {
+			t.Errorf("stored account of spin = %+v, want its own, running", loop.Record)
+		}
+		return
+	}
+	t.Fatal("no commit stored progress of spin")
+}
+
+func TestNewPersisterRefusesADefinitionItCannotWriteAsYAML(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, flowDefinition)
+	def.Steps[0].With["name"] = unwritableYAML("Ada")
+	scope := newScope(engine.functions)
+
+	persist, err := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	if !errors.Is(err, errUnwritable) || persist != nil {
+		t.Fatalf("newPersister = %v, %v; want no persister and the error writing the definition", persist, err)
+	}
+	if !strings.Contains(err.Error(), "write the definition") {
+		t.Errorf("error = %q, want it to say the definition could not be written", err)
+	}
+}
+
+func TestNewPersisterRefusesADefinitionWhoseSourceDoesNotReload(t *testing.T) {
+	store, _ := newSpyStore()
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, flowDefinition)
+	def.ID = ""
+	scope := newScope(engine.functions)
+
+	persist, err := newPersister(context.Background(), engine, def, startInput(), time.Now(), scope, func(error) {})
+	if err == nil || persist != nil {
+		t.Fatalf("newPersister = %v, %v; want no persister and an error", persist, err)
+	}
+	if !strings.Contains(err.Error(), "the definition does not reload") {
+		t.Errorf("error = %q, want it to say the definition does not reload", err)
 	}
 }

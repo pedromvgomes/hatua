@@ -22,13 +22,19 @@ var (
 	attemptProp        = execctx.NewKey[int]("attempt")
 )
 
-// enterRun starts the execution context of the run runID of def, a child of
-// ctx, and returns the function that closes it. The run's trigger is set once
-// it is known.
-func enterRun(ctx context.Context, def hatua.Definition, runID string) (context.Context, func()) {
+// enterRun starts the execution context of the run runID, a child of ctx, and
+// returns the function that closes it. The run's workflow and trigger are set
+// once each is known: a resumed run learns its definition from the Run State
+// it loads under this context.
+func enterRun(ctx context.Context, runID string) (context.Context, func()) {
 	ctx, end := execctx.Entry(ctx)
 	runIDKey.Set(ctx, runID)
+	return ctx, end
+}
+
+// setWorkflow names def as the workflow of the run ctx's execution context
+// belongs to.
+func setWorkflow(ctx context.Context, def hatua.Definition) {
 	workflowKey.Set(ctx, def.ID)
 	workflowVersionKey.Set(ctx, strconv.Itoa(def.Version))
-	return ctx, end
 }

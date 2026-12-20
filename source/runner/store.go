@@ -37,6 +37,61 @@ type Store interface {
 	// Starting a Session reads and writes no Run State: a run that has never
 	// committed has a Session and no Run State until its first Commit.
 	StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error)
+
+	// Due returns the ids of at most limit runs a worker may take, the run whose
+	// Schedule changed longest ago first. A run is due when it has no live
+	// Session and its Schedule is ScheduleQueued or ScheduleRunning; a stopped
+	// run is never due. A Session is live until it is closed or its ttl passes
+	// on the Store's own clock, so a crashed worker's lapsed Session and a clean
+	// shutdown's closed one both leave a running run due.
+	//
+	// A run a worker cannot resume for a reason of its own — a missing Sealer
+	// key or Handler, or a definition its SDK does not load — stays due until a
+	// worker that can carries it on, so a Host's scheduler backs off from a run
+	// it keeps failing to resume. The engine never stops such a run: one whose
+	// stored definition no worker loads, damaged bytes or every worker on a
+	// stricter SDK, stays due indefinitely and, since its Schedule never changes,
+	// comes first in every Due batch. A Host's scheduler expires (marks failed in
+	// its own Store) one it judges no worker will ever carry on, recognisable by
+	// an *InvalidRunStateError with WorkerDependent set.
+	//
+	// now is the Runner's clock. It decides wake times only, never whether a
+	// Session is live. limit is greater than zero; a smaller one returns none.
+	Due(ctx context.Context, now time.Time, limit int) ([]string, error)
+}
+
+// Schedule is where a run stands in the queue a Store keeps beside its Run
+// State. A Store indexes it and never parses the Run State.
+type Schedule string
+
+const (
+	// ScheduleQueued is a run waiting for a worker to take it.
+	ScheduleQueued Schedule = "queued"
+	// ScheduleRunning is a run a worker has taken and is walking, or was walking
+	// when it stopped; it is due again once no live Session holds it.
+	ScheduleRunning Schedule = "running"
+	// ScheduleParked is a run waiting for a wake time or a Signal.
+	ScheduleParked Schedule = "parked"
+	// ScheduleSucceeded is a run that finished successfully. It is stopped.
+	ScheduleSucceeded Schedule = "succeeded"
+	// ScheduleFailed is a run that failed. It is stopped.
+	ScheduleFailed Schedule = "failed"
+)
+
+// valid reports whether s is one of the Schedules above.
+func (s Schedule) valid() bool {
+	switch s {
+	case ScheduleQueued, ScheduleRunning, ScheduleParked, ScheduleSucceeded, ScheduleFailed:
+		return true
+	}
+	return false
+}
+
+// Change is what a Commit records beside the Run State: the run's Schedule
+// after it, and the ids of the Signals it consumed from the run's inbox.
+type Change struct {
+	Schedule Schedule
+	Consumed []string
 }
 
 // Session is one worker's exclusive hold on one run's execution, given by
@@ -72,8 +127,9 @@ type Session interface {
 	Load(ctx context.Context) (RunState, error)
 
 	// Commit is the atomic unit of a run's persistence. In one indivisible
-	// write it replaces the Run State with state, appends entries to the
-	// journal in the order given, and deletes the Checkpoint saved under the
+	// write it replaces the Run State with state, sets the run's Schedule to
+	// change.Schedule, appends entries to the journal in the order given, and
+	// deletes the Checkpoint saved under the
 	// Path of every entry whose Status is succeeded. Either all of it is
 	// stored or none of it is.
 	//
@@ -85,13 +141,14 @@ type Session interface {
 	// is the guarantee no stale worker overwrites a newer one. It fails with
 	// ErrSessionLost when this Session no longer holds the run. A state whose
 	// Version is not expectedVersion+1, or whose RunID is not the run this
-	// Session was started on, is refused with an error.
+	// Session was started on, or a change whose Schedule is not one of the
+	// constants above, is refused with an error.
 	//
 	// The Store keeps a copy of state and entries: a caller may change either
 	// once Commit returns without changing what was stored. A transactional
 	// Store makes each Commit one transaction and holds none open between
 	// calls.
-	Commit(ctx context.Context, expectedVersion int64, state RunState, entries []JournalEntry) error
+	Commit(ctx context.Context, expectedVersion int64, state RunState, change Change, entries []JournalEntry) error
 
 	// SaveCheckpoint stores data as the Checkpoint of the step at path,
 	// replacing any saved there before. It is durable when it returns nil. It

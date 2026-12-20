@@ -346,7 +346,7 @@ func TestCancellingTheRunWhileAnAttemptIsBeingCommittedRunsNoHandler(t *testing.
 	}
 
 	store.refuse = nil
-	result, err = engine.Resume(context.Background(), def, "run_1")
+	result, err = engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}
@@ -394,7 +394,7 @@ func TestCancellingTheRunWhileALaterAttemptIsBeingCommittedKeepsTheEarlierCount(
 	}
 
 	store.refuse = nil
-	result, err = engine.Resume(context.Background(), def, "run_1")
+	result, err = engine.Resume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
 	}

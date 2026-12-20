@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -901,6 +902,55 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	}
 }
 
+func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
+	vault, err := hatua.LoadManifests([]byte(vaultManifest))
+	if err != nil {
+		t.Fatalf("LoadManifests: %v", err)
+	}
+	reg := NewRegistry()
+	if err := reg.Register("component.vault.call@1", func(context.Context, map[string]any) (map[string]any, error) {
+		return map[string]any{"ok": true}, nil
+	}); err != nil {
+		t.Fatalf("Register: %v", err)
+	}
+	store, _ := newSpyStore()
+	sealer := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
+	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), WithRunContext(engineContextKeys), WithStore(store), WithSealer(sealer))
+	if err != nil {
+		t.Fatalf("NewEngine: %v", err)
+	}
+	in := startInput()
+	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b", "https://vault.example/c"}}
+	// Only text is sealed, so a definition persisted holds text in every
+	// secret field.
+	def := loadDefinition(t, vaultDefinition)
+	def.Steps[0].With["extra"] = "s3cr3t-extra"
+	if _, err := engine.Run(context.Background(), def, in); err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+
+	commits := store.accepted()
+	masked := map[string]any{"url": "https://vault.example/Ada", "token": SecretPlaceholder, "extra": SecretPlaceholder}
+	if got := commits[len(commits)-1].state.Records["call"][0].Input; !reflect.DeepEqual(got, masked) {
+		t.Errorf("stored account of call resolved %#v, want %#v", got, masked)
+	}
+	each := commits[len(commits)-1].state.Records["each"]
+	if len(each) != 1 || len(each[0].Passes) != 2 || len(each[0].Passes[0].Steps) != 0 || len(each[0].Passes[1].Steps) != 0 {
+		t.Fatalf("stored account of each = %+v, want both its passes without body accounts", each)
+	}
+	// The definition holds the token sealed, and nothing the run resolved
+	// from it keeps it.
+	for i, c := range commits {
+		text, err := json.Marshal(c.state)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") {
+			t.Fatalf("commit %d stores a secret:\n%s", i, text)
+		}
+	}
+}
+
 // greetBlock is a Block that mails its param and returns what was sent.
 const greetBlock = `
   - id: greet
@@ -1738,7 +1788,7 @@ func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 		{ID: "after", Use: "component.crm.lookup@1"},
 	}}
 	engine := &Engine{clock: tickingClock(), emit: emit}
-	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, func(error) bool { return false }, &runOwner{runID: "run_1"})
+	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, engine.clock(), func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 
 func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
@@ -1835,5 +1885,50 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 		if plain := stepRun(t, steps, fmt.Sprintf("plain%d", i)); plain.Status != hatua.StepSucceeded {
 			t.Errorf("plain%d = %s, want succeeded in the fork's list", i, plain.Status)
 		}
+	}
+}
+
+func TestAnEngineWithoutAStoreRunsAStepWhoseInputCannotBeEncoded(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_inf
+name: Inf
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: send
+    use: component.mail.send@1
+    with: { to: a, extra: .inf }
+`)
+	harness := newResumeHarness("")
+	engine, _ := storeEngine(t, harness.handlers(), nil)
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Run = %s, %v; want it to succeed without a Store", result.Status, err)
+	}
+	if n := len(harness.calls); n != 1 {
+		t.Errorf("Handler calls = %v, want one", harness.calls)
+	}
+}
+
+func TestARecordHasNoAccountForAStepItsListDoesNotHold(t *testing.T) {
+	r := &record{root: newFrame(nil)}
+	absent := hatua.Step{ID: "absent", Use: "component.mail.send@1"}
+	w := (*walk)(nil).branch("decide")
+	if account := r.loopProgress(w, absent); account != nil {
+		t.Errorf("loopProgress = %v, want nil", account)
+	}
+	if account := r.completed(w, absent, map[string]any{"ok": true}, time.Now()); account != nil {
+		t.Errorf("completed = %v, want nil", account)
+	}
+	if account := r.progress(w, absent); account != nil {
+		t.Errorf("progress = %v, want nil", account)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if account := r.accountLocked(w, absent, true); account != nil {
+		t.Errorf("accountLocked = %v, want nil", account)
 	}
 }
