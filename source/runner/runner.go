@@ -154,10 +154,13 @@ type Runner struct {
 }
 
 // awaited is what the Await calls on one run wait for: result is set before
-// done is closed.
+// done is closed. waiters, guarded by the Runner's mu, counts the Await calls
+// holding it, so the last one whose ctx ends removes it from waiting: without
+// that, every Await on a run this Runner never ends leaves an entry behind.
 type awaited struct {
-	done   chan struct{}
-	result Result
+	done    chan struct{}
+	result  Result
+	waiters int
 }
 
 // NewRunner returns a Runner that validates definitions against manifests,
@@ -348,11 +351,18 @@ func (r *Runner) Await(ctx context.Context, runID string) (Result, error) {
 		wait = &awaited{done: make(chan struct{})}
 		r.waiting[runID] = wait
 	}
+	wait.waiters++
 	r.mu.Unlock()
 	select {
 	case <-wait.done:
 		return wait.result, nil
 	case <-ctx.Done():
+		r.mu.Lock()
+		wait.waiters--
+		if wait.waiters == 0 && r.waiting[runID] == wait {
+			delete(r.waiting, runID)
+		}
+		r.mu.Unlock()
 		return Result{}, context.Cause(ctx)
 	}
 }

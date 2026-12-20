@@ -244,6 +244,67 @@ func TestAwaitEndsWithItsContext(t *testing.T) {
 	}
 }
 
+func TestAwaitWhoseContextEndsLeavesNoWaiterBehind(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := runner.Await(ctx, "unknown"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Await = %v, want context.Canceled", err)
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.waiting) != 0 {
+		t.Fatalf("waiting = %v, want empty", runner.waiting)
+	}
+}
+
+func TestAwaitWhoseContextEndsLeavesTheOtherWaitersOnTheRun(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	cancelled, cancel := context.WithCancel(context.Background())
+
+	type outcome struct {
+		result Result
+		err    error
+	}
+	gone := make(chan error)
+	stays := make(chan outcome)
+	go func() {
+		_, err := runner.Await(cancelled, "run")
+		gone <- err
+	}()
+	go func() {
+		result, err := runner.Await(context.Background(), "run")
+		stays <- outcome{result, err}
+	}()
+	for deadline := time.Now().Add(time.Second); ; {
+		runner.mu.Lock()
+		wait := runner.waiting["run"]
+		held := wait != nil && wait.waiters == 2
+		runner.mu.Unlock()
+		if held {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("both Await calls never waited on the run")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	cancel()
+	if err := <-gone; !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled Await = %v, want context.Canceled", err)
+	}
+	runner.retain("run", Result{Status: StatusSucceeded})
+	if o := <-stays; o.err != nil || o.result.Status != StatusSucceeded {
+		t.Fatalf("Await = %q, %v; want succeeded", o.result.Status, o.err)
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.waiting) != 0 {
+		t.Fatalf("waiting = %v, want empty", runner.waiting)
+	}
+}
+
 func TestAwaitKeepsOnlyTheMostRecentResults(t *testing.T) {
 	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithAwaitRetention(2))
 	for _, id := range []string{"a", "b", "c"} {
