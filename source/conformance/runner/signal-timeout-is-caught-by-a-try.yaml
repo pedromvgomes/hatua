@@ -1,0 +1,48 @@
+# `signal_timeout` is an error a `core.try` catches: its handler runs with the
+# error's type and the Step that raised it.
+description: a try catches a signal timeout
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_timeout_try
+  name: Timeout try
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - id: guard
+      use: core.try@1
+      steps:
+        - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+      handler:
+        - { id: warn, use: component.mail.send@1, with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: warned }
+
+script:
+  - { status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [warn, guard]
+  execution:
+    status: succeeded
+    steps:
+      guard: succeeded
+      approve: { status: failed, error: { code: signal_timeout, message: approval } }
+      warn: { status: succeeded, resolved_input: { to: "signal_timeout|approve" } }

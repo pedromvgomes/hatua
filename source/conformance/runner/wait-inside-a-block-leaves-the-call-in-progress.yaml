@@ -1,0 +1,58 @@
+# A wait inside a Block parks the run with the call in progress; the Block's own
+# variables and Steps carry on after the wake, and its `core.return` ends the
+# call.
+description: a wait in a block call carries on inside the call
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_block_wait
+  name: Block wait
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  blocks:
+    - id: slow
+      name: Slow
+      params:
+        - { k: who, label: Who, t: text }
+      outputs:
+        - { k: line, label: Line, t: text }
+      vars:
+        - { key: seen, t: text, value: "{{params.who}}" }
+      steps:
+        - { id: ask, use: component.mail.send@1, with: { to: "ask {{var.seen}}" } }
+        - { id: pause, use: core.wait@1, with: { for: 1000 } }
+        - { id: ret, use: core.return@1, with: { line: "{{var.seen}} waited" } }
+  steps:
+    - { id: call, use: block.slow, with: { who: Ada } }
+    - { id: after, use: component.mail.send@1, with: { to: "{{steps.call.line}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to ask Ada }
+    - output: { sent: to Ada waited }
+
+script:
+  - { status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [ask, pause, ret, call, after]
+  execution:
+    status: succeeded
+    steps:
+      call: succeeded
+      after: succeeded

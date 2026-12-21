@@ -1,0 +1,49 @@
+# Each `core.signal` consumes the oldest Signal of its name in the inbox, one
+# each, whatever order other names arrived in.
+description: two signals of one name are consumed oldest first
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_order
+  name: Order
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: pause, use: core.wait@1, with: { for: 1000 } }
+    - { id: first, use: core.signal@1, with: { name: go } }
+    - { id: second, use: core.signal@1, with: { name: go } }
+    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.first.payload.n}} then {{steps.second.payload.n}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to one then two }
+
+script:
+  - { signal: { name: go, payload: { n: one } }, status: waiting }
+  - { signal: { name: other }, status: waiting }
+  - { signal: { name: go, payload: { n: two } }, status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [pause, first, second, notify]
+  execution:
+    status: succeeded
+    steps:
+      pause: succeeded
+      first: succeeded
+      second: succeeded
+      notify: { status: succeeded, resolved_input: { to: one then two } }
