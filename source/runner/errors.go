@@ -65,6 +65,9 @@ var (
 	// ErrNoRunState reports a run that has never committed a Run State, so
 	// there is nothing to load or resume.
 	ErrNoRunState = errors.New("runner: no run state is stored for the run")
+	// ErrRunNotFound reports a Store.Deliver to a run with no Run State
+	// stored: there is no run to keep the Signal for.
+	ErrRunNotFound = errors.New("runner: run not found")
 )
 
 // SessionLostError reports a run stopped because its Execution Session was

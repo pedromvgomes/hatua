@@ -23,10 +23,12 @@ import (
 // run the store does not know, for one — leaves nothing behind once it ends.
 //
 // A single mutex guards every run, so each Commit is atomic and a Session's
-// validity is judged at the instant of the call it guards. Due walks only the
-// runs whose Schedule is queued or running, oldest change first, and stops at
-// limit: a poll costs O(limit + h) for h due runs a live Session holds,
-// however many finished or parked runs the store keeps.
+// validity is judged at the instant of the call it guards, and a Deliver lands
+// wholly before or wholly after any Commit. Due walks only the runs whose
+// Schedule is queued, running or parked, oldest change first, and stops at
+// limit: a poll costs O(limit + h + p) for h due runs a live Session holds and
+// p parked runs not yet ready ahead of the limit, however many finished runs
+// the store keeps.
 type MemoryStore struct {
 	now func() time.Time
 
@@ -36,12 +38,13 @@ type MemoryStore struct {
 	// holder that has expired still sits here until a new Session replaces it
 	// or Forget removes it; a closed one is removed as it closes.
 	holders map[string]*memorySession
-	// due holds the id of every stored run whose Schedule is ScheduleQueued or
-	// ScheduleRunning, and of no other, in the order of their latest Schedule
-	// change, oldest at the front. A Commit that changes a run's Schedule
-	// removes its element and appends a new one when the Schedule it moves to
-	// is due, so the list stays in order without a sort; Forget removes it.
-	// Each such run's memoryRun.due is its element.
+	// due holds the id of every stored run whose Schedule is ScheduleQueued,
+	// ScheduleRunning or ScheduleParked, and of no other, in the order of
+	// their latest Schedule change, oldest at the front. A Commit that changes
+	// a run's Schedule removes its element and appends a new one when the
+	// Schedule it moves to may be due, so the list stays in order without a
+	// sort; Forget removes it. Each such run's memoryRun.due is its element.
+	// Due decides on each call whether a parked run in it is ready.
 	due *list.List
 	// dueVisits counts the elements of due that Due has examined.
 	dueVisits int
@@ -75,8 +78,15 @@ func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
 type memoryRun struct {
 	state    *RunState
 	schedule Schedule
+	park     Park
+	// inbox is the Signals delivered and not consumed, oldest first.
+	inbox []SignalEntry
+	// delivered is the id of every Signal Deliver has kept for the run,
+	// consumed or not, so a repeated delivery is ignored after its first was
+	// consumed too.
+	delivered map[string]bool
 	// due is the run's element in MemoryStore.due, nil while its Schedule is
-	// not due.
+	// stopped.
 	due         *list.Element
 	journal     []JournalEntry
 	checkpoints map[Path][]byte
@@ -135,19 +145,50 @@ func (s *MemoryStore) Forget(runID string) error {
 	return nil
 }
 
+// Deliver implements Store.
+func (s *MemoryStore) Deliver(ctx context.Context, runID string, signal SignalEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if signal.ID == "" || signal.Name == "" {
+		return fmt.Errorf("runner: deliver to run %q: a signal needs an id and a name", runID)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[runID]
+	if run == nil || run.state == nil {
+		return fmt.Errorf("%w: run %q", ErrRunNotFound, runID)
+	}
+	if run.schedule == ScheduleSucceeded {
+		return fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, run.schedule)
+	}
+	if run.delivered[signal.ID] {
+		return nil
+	}
+	if run.delivered == nil {
+		run.delivered = map[string]bool{}
+	}
+	run.delivered[signal.ID] = true
+	run.inbox = append(run.inbox, signal.clone())
+	return nil
+}
+
 // Due implements Store.
-func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string, error) {
+func (s *MemoryStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	now := s.now()
+	storeNow := s.now()
 	var due []string
 	for e := s.due.Front(); e != nil && len(due) < limit; e = e.Next() {
 		s.dueVisits++
 		id := e.Value.(string)
-		if holder := s.holders[id]; holder != nil && holder.live(now) {
+		if holder := s.holders[id]; holder != nil && holder.live(storeNow) {
+			continue
+		}
+		if run := s.runs[id]; run.schedule == ScheduleParked && !run.park.ready(now, run.inbox) {
 			continue
 		}
 		due = append(due, id)
@@ -229,27 +270,47 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	if !change.Schedule.valid() {
 		return fmt.Errorf("runner: commit of run %q: unknown schedule %q", m.runID, change.Schedule)
 	}
+	if parked := change.Schedule == ScheduleParked; parked == change.Park.IsZero() {
+		return fmt.Errorf("runner: commit of run %q: schedule %q with park %+v: a park is set exactly when the run is parked",
+			m.runID, change.Schedule, change.Park)
+	}
 	stored := NoRunStateVersion
+	var inbox []SignalEntry
 	if run := m.store.run(m.runID, false); run != nil && run.state != nil {
 		stored = run.state.Version
+		inbox = run.inbox
 	}
 	if stored != expectedVersion {
 		return fmt.Errorf("%w: run %q is at version %d, commit expected %d",
 			ErrVersionConflict, m.runID, stored, expectedVersion)
 	}
+	consumed := make(map[string]bool, len(change.Consumed))
+	for _, id := range change.Consumed {
+		if consumed[id] || !slices.ContainsFunc(inbox, func(e SignalEntry) bool { return e.ID == id }) {
+			return fmt.Errorf("runner: commit of run %q: consumed signal %q is not in the inbox, or is named twice", m.runID, id)
+		}
+		consumed[id] = true
+	}
 
 	run := m.store.run(m.runID, true)
 	cloned := state.clone()
 	run.state = &cloned
+	run.park = change.Park
 	if run.schedule != change.Schedule {
 		run.schedule = change.Schedule
 		if run.due != nil {
 			m.store.due.Remove(run.due)
 			run.due = nil
 		}
-		if run.schedule == ScheduleQueued || run.schedule == ScheduleRunning {
+		switch run.schedule {
+		case ScheduleQueued, ScheduleRunning, ScheduleParked:
 			run.due = m.store.due.PushBack(m.runID)
 		}
+	}
+	if run.schedule == ScheduleSucceeded {
+		run.inbox, run.delivered = nil, nil
+	} else if len(consumed) > 0 {
+		run.inbox = slices.DeleteFunc(run.inbox, func(e SignalEntry) bool { return consumed[e.ID] })
 	}
 	for _, entry := range entries {
 		run.journal = append(run.journal, entry.clone())
@@ -258,6 +319,24 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 		}
 	}
 	return nil
+}
+
+// Inbox implements Session.
+func (m *memorySession) Inbox(ctx context.Context) ([]SignalEntry, error) {
+	m.store.mu.Lock()
+	defer m.store.mu.Unlock()
+	if err := m.guard(ctx); err != nil {
+		return nil, err
+	}
+	run := m.store.run(m.runID, false)
+	if run == nil || len(run.inbox) == 0 {
+		return nil, nil
+	}
+	inbox := make([]SignalEntry, len(run.inbox))
+	for i, entry := range run.inbox {
+		inbox[i] = entry.clone()
+	}
+	return inbox, nil
 }
 
 // SaveCheckpoint implements Session.

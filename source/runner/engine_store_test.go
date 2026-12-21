@@ -58,6 +58,10 @@ func (s *spyStore) Lookup(ctx context.Context, runID string) (Schedule, bool, er
 	return s.inner.Lookup(ctx, runID)
 }
 
+func (s *spyStore) Deliver(ctx context.Context, runID string, signal SignalEntry) error {
+	return s.inner.Deliver(ctx, runID, signal)
+}
+
 // accepted returns a copy of the Commits accepted so far.
 func (s *spyStore) accepted() []spyCommit {
 	s.mu.Lock()

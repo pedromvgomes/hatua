@@ -1569,7 +1569,8 @@ func TestAwaitWaitersEachGetTheirOwnCopyOfTheResult(t *testing.T) {
 }
 
 // A Due that lists a run whose Schedule is parked by the time a worker takes
-// its Session walks nothing: Store.Due lists only queued and running runs.
+// its Session walks nothing: Store.Due lists a parked run only once its Park
+// is ready, and this one waits for a Signal nobody delivers.
 func TestAStaleDueNeverWalksAParkedRun(t *testing.T) {
 	store := NewMemoryStore()
 	var mails atomic.Int64
@@ -1596,7 +1597,7 @@ func TestAStaleDueNeverWalksAParkedRun(t *testing.T) {
 	}
 	expected := state.Version
 	state.Version++
-	if err := session.Commit(ctx, expected, state, Change{Schedule: ScheduleParked}, nil); err != nil {
+	if err := session.Commit(ctx, expected, state, Change{Schedule: ScheduleParked, Park: Park{Signal: "approval"}}, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := session.Close(ctx); err != nil {
