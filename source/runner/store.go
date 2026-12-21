@@ -285,9 +285,9 @@ type Session interface {
 	// run with nothing delivered, and a Deliver may add an entry the instant
 	// it returns.
 	//
-	// The Runner treats the entries as read-only: a Payload may be the map the
-	// Store holds, which Deliver made immutable, and the Runner copies the one
-	// it consumes.
+	// Every caller treats the entries as read-only: a Payload may be the map the
+	// Store holds, which Deliver made immutable, so a change to it changes what a
+	// later Step consumes. The Runner copies the one payload it consumes.
 	Inbox(ctx context.Context) ([]SignalEntry, error)
 
 	// SaveCheckpoint stores data as the Checkpoint of the step at path,
