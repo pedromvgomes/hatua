@@ -408,6 +408,15 @@ func (h *corpusHost) play(i int, step scriptStep, runID string, result Result, r
 		<-h.srv.refusals
 	}
 	var err error
+	var wasSchedule Schedule
+	var wasInbox []SignalEntry
+	if step.Refused != "" {
+		var err error
+		if wasSchedule, _, err = h.store.Lookup(ctx, runID); err != nil {
+			h.t.Fatalf("script[%d]: Lookup: %v", i, err)
+		}
+		wasInbox = storedInbox(h.store, runID)
+	}
 	if step.Restart {
 		h.boot()
 	}
@@ -424,6 +433,15 @@ func (h *corpusHost) play(i int, step scriptStep, runID string, result Result, r
 	case step.Refused != "":
 		if err == nil || !strings.Contains(err.Error(), step.Refused) {
 			h.t.Fatalf("script[%d] failed with %v, want an error containing %q", i, err, step.Refused)
+		}
+		if schedule, _, lookupErr := h.store.Lookup(ctx, runID); lookupErr != nil || schedule != wasSchedule {
+			h.t.Errorf("script[%d]: the refusal left Schedule %q (%v), want %q", i, schedule, lookupErr, wasSchedule)
+		}
+		if inbox := storedInbox(h.store, runID); !reflect.DeepEqual(inbox, wasInbox) {
+			h.t.Errorf("script[%d]: the refusal left inbox %v, want %v", i, inbox, wasInbox)
+		}
+		if step.Status != "" && string(result.Status) != step.Status {
+			h.t.Errorf("script[%d]: status = %q, want %q", i, result.Status, step.Status)
 		}
 		return result, runErr
 	case err != nil:

@@ -997,6 +997,22 @@ func inboxOf(t *testing.T, store *MemoryStore, runID string) []SignalEntry {
 	return inbox
 }
 
+// storedInbox returns a copy of runID's inbox read under the store's mutex, nil
+// when the run is not stored or holds none.
+func storedInbox(store *MemoryStore, runID string) []SignalEntry {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	run := store.runs[runID]
+	if run == nil || len(run.inbox) == 0 {
+		return nil
+	}
+	out := make([]SignalEntry, len(run.inbox))
+	for i, entry := range run.inbox {
+		out[i] = entry.clone()
+	}
+	return out
+}
+
 func entryIDs(entries []SignalEntry) []string {
 	out := make([]string, len(entries))
 	for i, entry := range entries {

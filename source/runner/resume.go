@@ -391,16 +391,28 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 // Runner's clock or a Signal in its inbox that a parked Step waits for. A
 // stale Due result names a parked run whose condition has not come as readily
 // as a failed one.
+//
+// A wake time that has passed answers without reading the inbox, so a timed
+// wait does not depend on the Store's Inbox. The read it falls back to is
+// bounded by a Session ttl: one that stalls until ctx ends would hold a
+// worker's slot and a renewable Session for as long as Serve runs.
 func (e *engine) dueSchedule(ctx context.Context, session Session, state RunState, schedule Schedule) (bool, error) {
 	switch schedule {
 	case ScheduleQueued, ScheduleRunning:
 		return true, nil
 	case ScheduleParked:
-		inbox, err := session.Inbox(ctx)
+		now := e.wakeClock()
+		for _, wait := range state.Waits {
+			if !wait.Wake.IsZero() && !wait.Wake.After(now) {
+				return true, nil
+			}
+		}
+		inboxCtx, cancel := context.WithTimeout(ctx, e.sessionTTL)
+		inbox, err := session.Inbox(inboxCtx)
+		cancel()
 		if err != nil {
 			return false, fmt.Errorf("read inbox: %w", err)
 		}
-		now := e.wakeClock()
 		for _, wait := range state.Waits {
 			if (Park{Wake: wait.Wake, Signal: wait.Signal}).ready(now, inbox) {
 				return true, nil

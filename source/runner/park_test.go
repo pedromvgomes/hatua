@@ -665,3 +665,34 @@ func TestAWaitCountsAFractionOfAMillisecondUpToNanosecondPrecision(t *testing.T)
 		})
 	}
 }
+
+// blockedInboxSession is a Session whose Inbox blocks until its context is done.
+type blockedInboxSession struct {
+	Session
+	reads int
+}
+
+func (s *blockedInboxSession) Inbox(ctx context.Context) ([]SignalEntry, error) {
+	s.reads++
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestDueScheduleReadsNoInboxForAPassedWakeTimeAndBoundsTheReadOtherwise(t *testing.T) {
+	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	e := &engine{wakeClock: func() time.Time { return now }, sessionTTL: 20 * time.Millisecond}
+	session := &blockedInboxSession{}
+
+	timed := RunState{Waits: map[Path]WaitState{"wait": {Wake: now}}}
+	if due, err := e.dueSchedule(context.Background(), session, timed, ScheduleParked); err != nil || !due {
+		t.Fatalf("a passed wake time: due = %v, err = %v; want due", due, err)
+	}
+	if session.reads != 0 {
+		t.Errorf("Inbox read %d times for a passed wake time, want none", session.reads)
+	}
+
+	signalOnly := RunState{Waits: map[Path]WaitState{"signal": {Signal: "go"}}}
+	if due, err := e.dueSchedule(context.Background(), session, signalOnly, ScheduleParked); err == nil || due || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a signal-only park with a blocked Inbox: due = %v, err = %v; want a deadline error", due, err)
+	}
+}
