@@ -368,23 +368,31 @@ func decodeValue(path string, src, dst reflect.Value) error {
 		}
 		dst.Set(out)
 	case reflect.Struct:
-		if src.Kind() != reflect.Map || src.Type().Key().Kind() != reflect.String {
-			return mismatch(path, src, t)
-		}
-		fields, err := structFields(t)
-		if err != nil {
-			return &FieldError{Field: path, Err: fmt.Errorf("%w: %v", ErrFieldType, err)}
-		}
-		for _, f := range fields {
-			v := src.MapIndex(reflect.ValueOf(f.key).Convert(src.Type().Key()))
-			if err := decodeValue(joinField(path, f.key), v, dst.Field(f.index)); err != nil {
-				return err
-			}
-		}
+		return decodeStruct(path, src, dst)
 	default:
 		// Interfaces land here only when src does not implement them, and
 		// every other kind is refused by checkType before a Step runs.
 		return mismatch(path, src, t)
+	}
+	return nil
+}
+
+// decodeStruct decodes a string-keyed map into dst's fields; a key absent
+// from src leaves its field at the zero value.
+func decodeStruct(path string, src, dst reflect.Value) error {
+	t := dst.Type()
+	if src.Kind() != reflect.Map || src.Type().Key().Kind() != reflect.String {
+		return mismatch(path, src, t)
+	}
+	fields, err := structFields(t)
+	if err != nil {
+		return &FieldError{Field: path, Err: fmt.Errorf("%w: %v", ErrFieldType, err)}
+	}
+	for _, f := range fields {
+		v := src.MapIndex(reflect.ValueOf(f.key).Convert(src.Type().Key()))
+		if err := decodeValue(joinField(path, f.key), v, dst.Field(f.index)); err != nil {
+			return err
+		}
 	}
 	return nil
 }

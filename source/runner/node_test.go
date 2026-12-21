@@ -761,6 +761,21 @@ func TestNodeDecodesABoolIntoANamedBoolType(t *testing.T) {
 	}
 }
 
+// checkType refuses a struct whose fields share a key before a Step runs, so
+// only a direct decode reaches decodeStruct's layout error.
+func TestDecodeRefusesAStructWhoseFieldsShareAKey(t *testing.T) {
+	type dupKeys struct {
+		A string `hatua:"x"`
+		B string `hatua:"x"`
+	}
+	var dst dupKeys
+	err := decodeValue("inner", reflect.ValueOf(map[string]any{"x": "a"}), reflect.ValueOf(&dst).Elem())
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Field != "inner" || !errors.Is(err, ErrFieldType) || !strings.Contains(err.Error(), `both use key "x"`) {
+		t.Fatalf("error = %v, want a *FieldError for inner wrapping ErrFieldType and naming the shared key", err)
+	}
+}
+
 func TestNodeEncodeRefusesAMapWithoutStringKeys(t *testing.T) {
 	_, err := encodeOutput(t, nodeOutput{Any: map[int]string{1: "a"}})
 	var fe *FieldError
