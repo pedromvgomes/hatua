@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -948,5 +950,153 @@ func TestAWalkCutShortByShutdownLeavesNoMark(t *testing.T) {
 	defer runner.mu.Unlock()
 	if len(runner.marks) != 0 || len(runner.results) != 0 {
 		t.Fatalf("marks = %v, results = %v; want neither for a walk that did not end", runner.marks, runner.results)
+	}
+}
+
+// holdingStore is a Store whose Sessions block each Commit that moves a run
+// named in hold to its Schedule there, after the Store has taken it and until
+// the channel is closed, so the run stays in flight past a chosen commit.
+type holdingStore struct {
+	Store
+	hold map[string]holdAt
+}
+
+type holdAt struct {
+	schedule Schedule
+	release  chan struct{}
+}
+
+func (s *holdingStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &holdingSession{Session: session, hold: s.hold[runID]}, nil
+}
+
+type holdingSession struct {
+	Session
+	hold holdAt
+}
+
+func (s *holdingSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	err := s.Session.Commit(ctx, expected, state, change, entries)
+	if s.hold.release != nil && change.Schedule == s.hold.schedule {
+		<-s.hold.release
+	}
+	return err
+}
+
+func TestASignalledRunEndingAfterAnotherIsCarriedOnWithoutAPollInterval(t *testing.T) {
+	memory := NewMemoryStore()
+	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	store := &holdingStore{Store: memory, hold: map[string]holdAt{
+		"run_a": {ScheduleParked, releaseA},
+		"run_b": {ScheduleSucceeded, releaseB},
+	}}
+	// The manual clock fires no poll interval, so only a wake or a freed slot
+	// polls.
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(2),
+		WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, runner)
+	ctx := context.Background()
+
+	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("run_b")); err != nil {
+		t.Fatalf("Submit(run_b): %v", err)
+	}
+	scheduleReaches(t, memory, "run_b", ScheduleSucceeded)
+	if _, err := runner.Submit(ctx, loadDefinition(t, parkDefinition(signalPark)), runInput("run_a")); err != nil {
+		t.Fatalf("Submit(run_a): %v", err)
+	}
+	scheduleReaches(t, memory, "run_a", ScheduleParked)
+
+	// Both runs are in flight, each held past its last commit, as the Signal
+	// wakes Serve.
+	if err := runner.Signal(ctx, "run_a", "approval", map[string]any{"by": "Grace"}); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	eventually(t, "the signal's wake to be read", func() bool { return !runner.signalled.Load() })
+	close(releaseB)
+	if result := awaitRun(t, "run_b", runner); result.Status != StatusSucceeded {
+		t.Fatalf("run_b = %s, want succeeded", result.Status)
+	}
+	close(releaseA)
+	scheduleReaches(t, memory, "run_a", ScheduleSucceeded)
+}
+
+// armedTimers returns the run ids the scheduler holds a wake timer for.
+func armedTimers(s *scheduler) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Sorted(maps.Keys(s.timers))
+}
+
+func TestARunAnsweredBeforeItsSignalTimeoutStopsItsTimer(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newSteppingClock()
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	serve(t, runner)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 60000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }`)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, def), runInput("run_d")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, "run_d", runner); result.Status != StatusWaiting {
+		t.Fatalf("result = %s, want waiting", result.Status)
+	}
+	// The poll interval's timer and the signal's deadline.
+	if got := len(armedClockTimers(clock)); got != 2 {
+		t.Fatalf("armed timers while parked = %d, want 2", got)
+	}
+
+	if err := runner.Signal(context.Background(), "run_d", "approval", map[string]any{"by": "Grace"}); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	scheduleReaches(t, store, "run_d", ScheduleSucceeded)
+	eventually(t, "the deadline's timer to stop", func() bool { return len(armedClockTimers(clock)) == 1 })
+}
+
+// armedClockTimers returns the timers clock holds neither fired nor stopped.
+func armedClockTimers(c *steppingClock) []*steppingTimer {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var armed []*steppingTimer
+	for _, timer := range c.timers {
+		if !timer.done {
+			armed = append(armed, timer)
+		}
+	}
+	return armed
+}
+
+func TestArmReplacesAndClearsARunsWakeTimer(t *testing.T) {
+	clock := &manualClock{}
+	runner := newStoreRunner(t, NewMemoryStore(), standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	s := &scheduler{runner: runner, timers: map[string]wakeTimer{}}
+	wake := Park{Wake: clock.clock().Now().Add(time.Minute)}
+
+	s.arm("run", wake)
+	first := clock.pending()[0]
+	s.arm("run", wake)
+	if got := len(clock.pending()); got != 1 {
+		t.Fatalf("armed timers after re-arming = %d, want the replacement alone", got)
+	}
+	// A timer already firing as it is replaced leaves the replacement armed.
+	first.f()
+	<-runner.wake
+	if got := armedTimers(s); !slices.Equal(got, []string{"run"}) {
+		t.Fatalf("timers after the replaced one fired = %q, want [run]", got)
+	}
+
+	s.arm("run", Park{Signal: "approval"})
+	if got := armedTimers(s); len(got) != 0 || len(clock.pending()) != 0 {
+		t.Fatalf("timers after a park with no wake time = %q, %d armed; want none", got, len(clock.pending()))
+	}
+
+	s.arm("run", wake)
+	s.disarm("run")
+	if got := armedTimers(s); len(got) != 0 || len(clock.pending()) != 0 {
+		t.Fatalf("timers after disarm = %q, %d armed; want none", got, len(clock.pending()))
 	}
 }
