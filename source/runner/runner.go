@@ -444,7 +444,9 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if err := r.queue(ctx, runID); err != nil {
 		return err
 	}
-	signal(r.wake)
+	// A named wake: a run whose last worker is still in flight is polled for
+	// again as that worker ends, rather than at the next poll interval.
+	r.wakeFor(runID)
 	return nil
 }
 
@@ -517,15 +519,17 @@ func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[str
 // wakeFor wakes a Serve running on the Runner for the run runID. A Runner
 // that is not serving records nothing, so a Host signalling runs it never
 // serves does not grow the set; a Serve that starts later polls at once.
+// serving is read under wokenMu, which Serve holds as it clears both on
+// return, so a wake racing that return cannot leave an id behind it.
 func (r *Runner) wakeFor(runID string) {
+	r.wokenMu.Lock()
 	if r.serving.Load() {
-		r.wokenMu.Lock()
 		if r.woken == nil {
 			r.woken = map[string]bool{}
 		}
 		r.woken[runID] = true
-		r.wokenMu.Unlock()
 	}
+	r.wokenMu.Unlock()
 	signal(r.wake)
 }
 

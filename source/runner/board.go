@@ -1337,7 +1337,10 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 			return flowNext, b.fail(step, err)
 		}
 		b.record.input(b.walk, step, fields)
-		attempts = max(1, int(numberField(fields, "attempts")))
+		// The clamp keeps the conversion to int defined: an out-of-range
+		// float64 converts to whatever the platform makes of it, which can be
+		// a budget of one.
+		attempts = int(min(max(1, numberField(fields, "attempts")), 1e18))
 		backoffMS = min(max(0, numberField(fields, "backoff_ms")), 1e18)
 		b.persist.enterTry(path, attempts, backoffMS, masked(fields, b.engine.byUse[step.Use]))
 	}

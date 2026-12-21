@@ -78,7 +78,15 @@ func (r *Runner) Serve(ctx context.Context) error {
 	if !r.serving.CompareAndSwap(false, true) {
 		return ErrServing
 	}
-	defer r.serving.Store(false)
+	// Serve's return empties the woken set as it clears serving, under the
+	// lock wakeFor reads serving under: a set left holding the ids added since
+	// the last wake was read would keep them for as long as the Runner lives.
+	defer func() {
+		r.wokenMu.Lock()
+		defer r.wokenMu.Unlock()
+		r.serving.Store(false)
+		r.woken = nil
+	}()
 	s := &scheduler{
 		runner:   r,
 		inFlight: map[string]bool{},

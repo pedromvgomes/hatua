@@ -2204,6 +2204,19 @@ func TestEngineTryRetriesItsBodyUntilItSucceeds(t *testing.T) {
 	}
 }
 
+func TestEngineTryRetriesItsBodyWhenAttemptsIsBeyondTheIntRange(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 1e20 }", lookupBody)), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"count", "count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want the body retried and the handler never run", traceOf(result))
+	}
+}
+
 func TestEngineTryRunsItsHandlerWithTheFailureOnceAttemptsRunOut(t *testing.T) {
 	rec := &recorder{}
 	timeout := &typedTestError{kind: "timeout"}

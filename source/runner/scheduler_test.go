@@ -1048,6 +1048,122 @@ func wokenRuns(r *Runner) []string {
 	return slices.Sorted(maps.Keys(r.woken))
 }
 
+func TestASignalledRunEndingBesideASpareSlotIsCarriedOnAndAnotherRunsEndDoesNotPoll(t *testing.T) {
+	memory := NewMemoryStore()
+	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	relA := sync.OnceFunc(func() { close(releaseA) })
+	relB := sync.OnceFunc(func() { close(releaseB) })
+	store := &holdingStore{Store: memory, hold: map[string]holdAt{
+		"run_a": {ScheduleParked, releaseA},
+		"run_b": {ScheduleSucceeded, releaseB},
+	}}
+	// A spare slot, so no poll finds every slot busy: only a wake, or the end
+	// of a run a wake found in flight, polls. The manual clock fires no poll
+	// interval.
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(3),
+		WithSchedulerClock((&manualClock{}).clock()))
+	serve(t, runner)
+	t.Cleanup(func() { relA(); relB() })
+	ctx := context.Background()
+
+	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("run_b")); err != nil {
+		t.Fatalf("Submit(run_b): %v", err)
+	}
+	scheduleReaches(t, memory, "run_b", ScheduleSucceeded)
+	if _, err := runner.Submit(ctx, loadDefinition(t, parkDefinition(signalPark)), runInput("run_a")); err != nil {
+		t.Fatalf("Submit(run_a): %v", err)
+	}
+	scheduleReaches(t, memory, "run_a", ScheduleParked)
+
+	before := store.dues.Load()
+	if err := runner.Signal(ctx, "run_a", "approval", map[string]any{"by": "Grace"}); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	eventually(t, "the signal's wake to be read and polled", func() bool {
+		return len(wokenRuns(runner)) == 0 && store.dues.Load() > before
+	})
+	dues := store.dues.Load()
+	relB()
+	if result := awaitRun(t, "run_b", runner); result.Status != StatusSucceeded {
+		t.Fatalf("run_b = %s, want succeeded", result.Status)
+	}
+	// run_b's worker reports its end after it keeps its Result; the wait gives
+	// Serve the time to handle it.
+	time.Sleep(20 * time.Millisecond)
+	if got := store.dues.Load(); got != dues {
+		t.Fatalf("Due called %d times at run_b's end, want none: the wake named run_a alone", got-dues)
+	}
+	relA()
+	scheduleReaches(t, memory, "run_a", ScheduleSucceeded)
+	if got := store.dues.Load(); got <= dues {
+		t.Fatalf("Due called %d times at run_a's end, want the poll its wake left", got-dues)
+	}
+}
+
+func TestServeReturningLeavesNoWokenRun(t *testing.T) {
+	memory := NewMemoryStore()
+	release := make(chan struct{})
+	rel := sync.OnceFunc(func() { close(release) })
+	store := &holdingStore{Store: memory, hold: map[string]holdAt{"run_a": {ScheduleParked, release}}}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock((&manualClock{}).clock()))
+	stop := serve(t, runner)
+	t.Cleanup(rel)
+	ctx := context.Background()
+
+	if _, err := runner.Submit(ctx, loadDefinition(t, parkDefinition(signalPark)), runInput("run_a")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	scheduleReaches(t, memory, "run_a", ScheduleParked)
+
+	// run_a's worker is held, so Serve's shutdown waits for it and reads no
+	// wake meanwhile: a Signal it sends then stays in the woken set.
+	stopped := make(chan struct{})
+	go func() { stop(); close(stopped) }()
+	eventually(t, "a wake Serve no longer reads", func() bool {
+		if err := runner.Signal(ctx, "run_a", "approval", nil, WithSignalID("sig_1")); err != nil {
+			t.Fatalf("Signal: %v", err)
+		}
+		time.Sleep(10 * time.Millisecond)
+		return len(wokenRuns(runner)) > 0
+	})
+	rel()
+	<-stopped
+	if got := wokenRuns(runner); len(got) != 0 {
+		t.Fatalf("woken runs after Serve returned = %v, want none", got)
+	}
+}
+
+func TestAResumeOfARunStillInFlightIsCarriedOnWithoutAPollInterval(t *testing.T) {
+	memory := NewMemoryStore()
+	handlers := standardHandlers(&recorder{})
+	handlers["component.crm.lookup@1"] = failingLookup(errors.New("busy"))
+	// The recorder holds the worker after its failed run let its Session go,
+	// so the run is free to resume and still in flight.
+	held, release := make(chan struct{}), make(chan struct{})
+	rel := sync.OnceFunc(func() { close(release) })
+	var hold sync.Once
+	runner := newStoreRunner(t, memory, handlers, WithSchedulerClock((&manualClock{}).clock()),
+		WithRecorder(func(x hatua.Execution) {
+			if x.Status == hatua.RunFailed {
+				hold.Do(func() { close(held); <-release })
+			}
+		}))
+	serve(t, runner)
+	t.Cleanup(rel)
+	ctx := context.Background()
+
+	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("run_c")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	<-held
+	if err := runner.Resume(ctx, "run_c"); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	eventually(t, "the resume's wake to be read", func() bool { return len(wokenRuns(runner)) == 0 })
+	rel()
+	scheduleReaches(t, memory, "run_c", ScheduleSucceeded)
+}
+
 // heldOnceStore is a Store whose first StartSession reports ErrSessionHeld.
 type heldOnceStore struct {
 	Store
