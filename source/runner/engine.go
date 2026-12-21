@@ -26,8 +26,7 @@ const EndVerb = hatua.EndVerb
 const corePrefix = "core."
 
 // DefaultRepeatCeiling is the most passes of its body a `core.repeat` runs
-// per entry into the loop, and the most `attempts` a `core.try` may declare,
-// unless WithRepeatCeiling sets another.
+// per entry into the loop, unless WithRepeatCeiling sets another.
 const DefaultRepeatCeiling = 1000
 
 // DefaultMaxConcurrentBranches is the most Branches of one fork that run at
@@ -246,9 +245,7 @@ func WithRunContext(keys []hatua.ContextKey) Option {
 // WithRepeatCeiling sets the most passes of its body a `core.repeat` runs per
 // entry into the loop; DefaultRepeatCeiling when not given. A loop whose
 // `until` still does not hold after that many passes fails the run with an
-// uncatchable *RepeatCeilingError. The ceiling also bounds a `core.try`'s
-// `attempts`: a try declaring more fails before its body runs with a
-// *StepError it does not catch. NewRunner refuses a ceiling below 1 or
+// uncatchable *RepeatCeilingError. NewRunner refuses a ceiling below 1 or
 // above 1048576 with ErrRepeatCeiling: a Run State holding a completed repeat
 // of more passes than that is refused on resume, so no Runner may complete one.
 func WithRepeatCeiling(n int) Option {

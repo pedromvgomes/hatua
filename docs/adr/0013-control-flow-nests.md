@@ -472,8 +472,9 @@ zero times. A `list` that resolves to null, or to anything that is not a list, f
 an error of type `list`, which a `core.try` can catch.
 
 **A `core.try` counts `attempts` as the total number of tries, and the default is 1.** `backoff_ms`
-is a fixed wait between tries and defaults to 0; cancelling the run interrupts it. Each attempt
-re-runs the whole body. When the attempts run out the handler runs, with `steps.<id>.error` bound to
+is a fixed wait between tries and defaults to 0; cancelling the run interrupts it. `attempts` is at
+most 1000, whatever the repeat ceiling is; a try declaring more fails before its body runs, with an
+error no `core.try` catches. Each attempt re-runs the whole body. When the attempts run out the handler runs, with `steps.<id>.error` bound to
 `{message, type, step}`:
 
 - `step` is the innermost Step that failed.

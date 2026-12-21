@@ -2204,7 +2204,7 @@ func TestEngineTryRetriesItsBodyUntilItSucceeds(t *testing.T) {
 	}
 }
 
-func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheRepeatCeiling(t *testing.T) {
+func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheMostAttempts(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
 	def := loadDefinition(t, tryDefinition("{ attempts: 1e20 }", lookupBody))
@@ -2214,14 +2214,36 @@ func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheRepeatCeiling(t *testi
 	if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
 		t.Fatalf("err = %v, want a *StepError at guard", err)
 	}
+	if !strings.Contains(err.Error(), "above the most attempts of 1000") {
+		t.Fatalf("err = %v, want it to name the most attempts", err)
+	}
 	if len(run.trace) != 0 || len(rec.verbs()) != 0 {
 		t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
 	}
 }
 
-func TestEngineTryAcceptsAttemptsEqualToTheRepeatCeiling(t *testing.T) {
+func TestEngineTryFailsBeforeItsBodyOnANaNAttemptsOrBackoff(t *testing.T) {
+	for _, with := range []string{"{ attempts: .nan }", "{ attempts: 2, backoff_ms: .nan }"} {
+		t.Run(with, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+			def := loadDefinition(t, tryDefinition(with, lookupBody))
+
+			run, _, _, err := runUnchecked(t, engine, def)
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+				t.Fatalf("err = %v, want a *StepError at guard", err)
+			}
+			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+			}
+		})
+	}
+}
+
+func TestEngineTryAttemptsAreNotBoundedByTheRepeatCeiling(t *testing.T) {
 	rec := &recorder{}
-	engine := tryEngine(t, rec, failingLookup(errors.New("busy"), errors.New("busy")), WithRepeatCeiling(3))
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy"), errors.New("busy")), WithRepeatCeiling(2))
 
 	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 3 }", lookupBody)), startInput())
 	if err != nil {
@@ -2229,6 +2251,19 @@ func TestEngineTryAcceptsAttemptsEqualToTheRepeatCeiling(t *testing.T) {
 	}
 	if want := []string{"count", "count", "count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
 		t.Fatalf("trace = %v, want the body run all three attempts", traceOf(result))
+	}
+}
+
+func TestEngineTryAcceptsAttemptsEqualToTheMostAttempts(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup())
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 1000 }", lookupBody)), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want the body run once", traceOf(result))
 	}
 }
 

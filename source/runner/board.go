@@ -1268,6 +1268,11 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 	return next, err
 }
 
+// maxTryAttempts is the most `attempts` a `core.try` runs, whatever
+// WithRepeatCeiling says: it keeps the conversion to int defined and every
+// retry budget, resolved or restored from a Store, finite.
+const maxTryAttempts = 1000
+
 // try runs a `core.try`: its body, again after a wait of `backoff_ms` for as
 // long as it fails and `attempts` allows, and its handler once the last
 // attempt has failed. `attempts` counts every run of the body, the first
@@ -1296,9 +1301,10 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 // it started itself is a failure like any other. A run cancelled during a
 // wait between attempts stops with a *cancelError naming the try.
 //
-// `attempts` or `backoff_ms` that do not resolve, or `attempts` above the
-// engine's repeat ceiling, fail the try before its body runs, with a
-// *StepError naming the try, which this try does not catch.
+// `attempts` or `backoff_ms` that do not resolve, `attempts` above
+// maxTryAttempts or NaN, a NaN `backoff_ms`, or an input the Run State cannot
+// record, fail the try before its body runs, with a *StepError naming the
+// try, which this try does not catch.
 //
 // The try is traced once, after the region that completed it, with no output:
 // its failure is a binding for the handler, not something a later Step reads.
@@ -1322,7 +1328,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		b.record.restore(b.walk, state.Record)
 		return b.handle(ctx, scope, step, path, state.Error)
 	}
-	attempts, backoffMS := state.Attempts, state.BackoffMS
+	attempts, backoffMS := min(state.Attempts, maxTryAttempts), state.BackoffMS
 	if attempts > 0 {
 		// A try resolves no fields to an empty map, which round-trips through
 		// encoding/json as none at all; without the empty map the resumed
@@ -1337,15 +1343,23 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		// The ceiling bounds how long one try may hold its worker, and keeps
-		// the conversion to int defined on every platform.
+		if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		// maxTryAttempts bounds how long one try may hold its worker, and keeps
+		// the conversion to int defined on every platform; the negated
+		// comparison refuses NaN too.
 		n := numberField(fields, "attempts")
-		if n > float64(b.engine.repeatCeiling) {
-			return flowNext, b.fail(step, fmt.Errorf("runner: %s attempts %v is above the ceiling of %d", hatua.TryVerb, n, b.engine.repeatCeiling))
+		if !(n <= maxTryAttempts) {
+			return flowNext, b.fail(step, fmt.Errorf("runner: attempts %v is above the most attempts of %d", n, maxTryAttempts))
+		}
+		backoffField := numberField(fields, "backoff_ms")
+		if math.IsNaN(backoffField) {
+			return flowNext, b.fail(step, errors.New("runner: backoff_ms is not a number"))
 		}
 		b.record.input(b.walk, step, fields)
 		attempts = int(max(1, n))
-		backoffMS = min(max(0, numberField(fields, "backoff_ms")), 1e18)
+		backoffMS = min(max(0, backoffField), 1e18)
 		b.persist.enterTry(path, attempts, backoffMS, masked(fields, b.engine.byUse[step.Use]))
 	}
 	backoff := milliseconds(int64(backoffMS))
