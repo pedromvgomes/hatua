@@ -955,10 +955,17 @@ func TestAWalkCutShortByShutdownLeavesNoMark(t *testing.T) {
 
 // holdingStore is a Store whose Sessions block each Commit that moves a run
 // named in hold to its Schedule there, after the Store has taken it and until
-// the channel is closed, so the run stays in flight past a chosen commit.
+// the channel is closed, so the run stays in flight past a chosen commit. dues
+// counts its Due calls, the polls Serve made.
 type holdingStore struct {
 	Store
 	hold map[string]holdAt
+	dues atomic.Int64
+}
+
+func (s *holdingStore) Due(ctx context.Context, now time.Time, limit int) ([]string, error) {
+	s.dues.Add(1)
+	return s.Store.Due(ctx, now, limit)
 }
 
 type holdAt struct {
@@ -990,6 +997,8 @@ func (s *holdingSession) Commit(ctx context.Context, expected int64, state RunSt
 func TestASignalledRunEndingAfterAnotherIsCarriedOnWithoutAPollInterval(t *testing.T) {
 	memory := NewMemoryStore()
 	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	relA := sync.OnceFunc(func() { close(releaseA) })
+	relB := sync.OnceFunc(func() { close(releaseB) })
 	store := &holdingStore{Store: memory, hold: map[string]holdAt{
 		"run_a": {ScheduleParked, releaseA},
 		"run_b": {ScheduleSucceeded, releaseB},
@@ -999,6 +1008,9 @@ func TestASignalledRunEndingAfterAnotherIsCarriedOnWithoutAPollInterval(t *testi
 	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(2),
 		WithSchedulerClock((&manualClock{}).clock()))
 	serve(t, runner)
+	// Cleanups run last in first, so a failing test frees both workers before
+	// Serve's cleanup waits for them.
+	t.Cleanup(func() { relA(); relB() })
 	ctx := context.Background()
 
 	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("run_b")); err != nil {
@@ -1015,13 +1027,68 @@ func TestASignalledRunEndingAfterAnotherIsCarriedOnWithoutAPollInterval(t *testi
 	if err := runner.Signal(ctx, "run_a", "approval", map[string]any{"by": "Grace"}); err != nil {
 		t.Fatalf("Signal: %v", err)
 	}
-	eventually(t, "the signal's wake to be read", func() bool { return !runner.signalled.Load() })
-	close(releaseB)
+	eventually(t, "the signal's wake to be read", func() bool { return len(wokenRuns(runner)) == 0 })
+	dues := store.dues.Load()
+	relB()
 	if result := awaitRun(t, "run_b", runner); result.Status != StatusSucceeded {
 		t.Fatalf("run_b = %s, want succeeded", result.Status)
 	}
-	close(releaseA)
+	// A worker keeps its Result before it reports its end, so run_a is held
+	// until Serve has polled for run_b's freed slot: run_b's end is handled
+	// first, and must leave run_a's missed wake in place.
+	eventually(t, "the poll at run_b's end", func() bool { return store.dues.Load() > dues })
+	relA()
 	scheduleReaches(t, memory, "run_a", ScheduleSucceeded)
+}
+
+// wokenRuns returns the run ids woken since Serve last read the wake.
+func wokenRuns(r *Runner) []string {
+	r.wokenMu.Lock()
+	defer r.wokenMu.Unlock()
+	return slices.Sorted(maps.Keys(r.woken))
+}
+
+// heldOnceStore is a Store whose first StartSession reports ErrSessionHeld.
+type heldOnceStore struct {
+	Store
+	held atomic.Bool
+}
+
+func (s *heldOnceStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	if s.held.CompareAndSwap(false, true) {
+		return nil, ErrSessionHeld
+	}
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+func TestAWorkerThatFindsTheSessionHeldKeepsTheRunsWakeTimer(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newSteppingClock()
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	stop := serve(t, runner)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 60000 } }`)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, def), runInput("run")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, "run", runner); result.Status != StatusWaiting {
+		t.Fatalf("result = %s, want waiting", result.Status)
+	}
+	stop()
+	park := storedPark(store, "run").park
+	if park.Wake.IsZero() {
+		t.Fatalf("stored park = %+v, want a wake time", park)
+	}
+
+	held := newStoreRunner(t, &heldOnceStore{Store: store}, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	s := &scheduler{runner: held, inFlight: map[string]bool{}, refused: map[string]refusal{},
+		ended: make(chan string, 1), timers: map[string]wakeTimer{}}
+	s.arm("run", park)
+	s.work(context.Background(), "run", 1)
+	<-s.ended
+	if got := armedTimers(s); !slices.Equal(got, []string{"run"}) {
+		t.Fatalf("timers after a worker found the Session held = %q, want [run]", got)
+	}
 }
 
 // armedTimers returns the run ids the scheduler holds a wake timer for.

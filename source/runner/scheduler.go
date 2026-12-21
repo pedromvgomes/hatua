@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"slices"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -101,11 +100,13 @@ func (r *Runner) Serve(ctx context.Context) error {
 	// landing while every slot is busy is spent, and polls at freed slots under
 	// a steady stream of fresh runs never attempt a refused run again.
 	poll, retry, pending, full := true, true, true, false
-	// missed is the runs a Signal's or a timer's wake found in flight. Such a
-	// wake is polled before that run's worker closes its Session, so Due does
-	// not list the run, and a run still ending its walk would wait for the next
-	// poll interval; the poll as its own slot frees lists it. Each run is kept
-	// apart, so a different run's end neither spends the poll nor clears it.
+	// missed is the runs a Signal's or a timer's wake named while they were in
+	// flight. Such a wake is polled before that run's worker closes its
+	// Session, so Due does not list the run, and a run still ending its walk
+	// would wait for the next poll interval; the poll as its own slot frees
+	// lists it. Each run is kept apart, so a different run's end neither spends
+	// the poll nor clears it, and a wake marks only the runs it named, so it
+	// costs one poll per run it was for rather than one per run in flight.
 	missed := map[string]bool{}
 	for {
 		if poll {
@@ -129,8 +130,8 @@ func (r *Runner) Serve(ctx context.Context) error {
 		case <-tick:
 			poll, retry, pending = true, true, true
 		case <-r.wake:
-			if signalled, timed := r.signalled.Swap(false), s.timed.Swap(false); signalled || timed {
-				for runID := range s.inFlight {
+			for runID := range r.takeWoken() {
+				if s.inFlight[runID] {
 					missed[runID] = true
 				}
 			}
@@ -176,9 +177,6 @@ type scheduler struct {
 	// already firing as it is replaced leaves its replacement in place.
 	timers map[string]wakeTimer
 	gen    uint64
-	// timed is set by a wake timer as it fires, and cleared by Serve's loop as
-	// it reads the wake.
-	timed atomic.Bool
 }
 
 // wakeTimer is one run's armed wake timer: its stop function, and the gen it
@@ -210,8 +208,7 @@ func (s *scheduler) arm(runID string, park Park) {
 			delete(s.timers, runID)
 		}
 		s.mu.Unlock()
-		s.timed.Store(true)
-		signal(r.wake)
+		r.wakeFor(runID)
 	})
 	s.timers[runID] = wakeTimer{stop: stop, gen: gen}
 }
@@ -437,8 +434,14 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 	var persist *persister
 	var report error
 	// parked is set once the run's wake timer is armed for the park its walk
-	// ended on; a worker that ends any other way disarms the run.
-	var parked bool
+	// ended on, and halted once a refusal stopped the run. A worker that may
+	// have changed the run's park — its walk began, so persist is set, or its
+	// refusal halted the run — and did not park it disarms the run. One that
+	// changed nothing — another worker held the Session, or the resume was
+	// refused before the walk — leaves the timer armed for the park the Store
+	// still holds; disarming it would leave the run unwoken at its deadline
+	// until a poll interval.
+	var parked, halted bool
 	defer func() {
 		if p := recover(); p != nil {
 			r.engine.warnPanic(ctx, "run panicked", p)
@@ -471,7 +474,7 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 				}
 			}
 		}
-		if !parked {
+		if !parked && (halted || persist != nil) {
 			s.disarm(runID)
 		}
 		if mark != 0 {
@@ -516,6 +519,7 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 		// handled ahead of Serve's shutdown: the stop is committed on a detached
 		// context, so a cancelled Serve has still ended the run, and this is its
 		// only Result.
+		halted = true
 		s.mu.Lock()
 		delete(s.refused, runID)
 		s.mu.Unlock()

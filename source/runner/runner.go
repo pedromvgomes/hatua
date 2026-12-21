@@ -159,9 +159,11 @@ type Runner struct {
 	// serving is set while Serve runs, and wake tells it a run was queued.
 	serving atomic.Bool
 	wake    chan struct{}
-	// signalled is set by a Signal's wake, and cleared by the Serve that reads
-	// it.
-	signalled atomic.Bool
+	// woken is the runs a Signal's or a wake timer's wake named since Serve last
+	// read it, guarded by wokenMu: Serve takes the set as it reads the wake, so
+	// a wake meant for one run makes Serve poll again for that run alone.
+	wokenMu sync.Mutex
+	woken   map[string]bool
 	// hooks holds a token for each error-hook call that has not returned, and
 	// holds WithMaxConcurrentRuns of them: a report that finds it full is
 	// dropped rather than given a goroutine of its own.
@@ -508,9 +510,33 @@ func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[str
 	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: id, Name: name, Payload: normalizeMap(payload)}); err != nil {
 		return err
 	}
-	r.signalled.Store(true)
-	signal(r.wake)
+	r.wakeFor(runID)
 	return nil
+}
+
+// wakeFor wakes a Serve running on the Runner for the run runID. A Runner
+// that is not serving records nothing, so a Host signalling runs it never
+// serves does not grow the set; a Serve that starts later polls at once.
+func (r *Runner) wakeFor(runID string) {
+	if r.serving.Load() {
+		r.wokenMu.Lock()
+		if r.woken == nil {
+			r.woken = map[string]bool{}
+		}
+		r.woken[runID] = true
+		r.wokenMu.Unlock()
+	}
+	signal(r.wake)
+}
+
+// takeWoken returns the runs woken since it was last called, and empties the
+// set.
+func (r *Runner) takeWoken() map[string]bool {
+	r.wokenMu.Lock()
+	defer r.wokenMu.Unlock()
+	woken := r.woken
+	r.woken = nil
+	return woken
 }
 
 // queue is Resume without the wake, for the reason submit is Submit without it.
