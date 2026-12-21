@@ -22,8 +22,14 @@ var ErrServing = errors.New("runner: already serving")
 //
 // A worker takes the run's Session and commits it running before it walks, and
 // commits it succeeded, or failed for a run that failed or ended by
-// `core.stop`, as it ends; Await then returns its Result. A run another worker
-// holds, or that succeeded or failed between Due and taking its Session, is the
+// `core.stop`, or parked for one that reached a `core.wait` or `core.signal`,
+// as it ends; Await then returns its Result. A parked run is listed by Due
+// once its wake time has come or Runner.Signal has delivered the Signal it
+// waits for, so Serve takes it again from the poll that follows: at its wake
+// time, on a timer armed on the Runner's Clock when this Serve parked it, at
+// the Signal's wake, or at a poll interval for a run another Runner parked.
+//
+// A run another worker holds, or that succeeded or failed between Due and taking its Session, is the
 // losing side of a race and is skipped silently: a failed run is walked again
 // only once Runner.Resume queues it. Any other refusal to carry a run on — a
 // Run State it cannot resume, a definition this Runner's Handlers do not
@@ -78,6 +84,7 @@ func (r *Runner) Serve(ctx context.Context) error {
 		inFlight: map[string]bool{},
 		refused:  map[string]refusal{},
 		ended:    make(chan string, r.maxRuns),
+		timers:   map[string]func() bool{},
 	}
 	// tick carries the poll timer's firing. Only a retry poll — the first and
 	// each tick's — arms the timer, so one is armed at a time and it is stopped
@@ -92,7 +99,7 @@ func (r *Runner) Serve(ctx context.Context) error {
 	// a freed slot's or a wake's — retries in its place. Without it, a tick
 	// landing while every slot is busy is spent, and polls at freed slots under
 	// a steady stream of fresh runs never attempt a refused run again.
-	poll, retry, pending, full := true, true, true, false
+	poll, retry, pending, full, missed := true, true, true, false, false
 	for {
 		if poll {
 			var served bool
@@ -110,17 +117,24 @@ func (r *Runner) Serve(ctx context.Context) error {
 			for len(s.inFlight) > 0 {
 				delete(s.inFlight, <-s.ended)
 			}
+			s.stopTimers()
 			return context.Cause(ctx)
 		case <-tick:
 			poll, retry, pending = true, true, true
 		case <-r.wake:
+			// A Signal's wake arriving while a worker holds a run is polled
+			// before that worker's Session closes, so Due does not list the run:
+			// a Signal to a run still ending its walk would wait for the next
+			// poll interval. The poll as the slot frees lists it.
+			missed = r.signalled.Swap(false) && len(s.inFlight) > 0 || missed
 			poll, retry = true, false
 		case runID := <-s.ended:
 			// A freed slot is worth a poll only when the last one left due runs
 			// behind for want of slots, or a retry is pending; otherwise the timer
 			// keeps its period.
 			delete(s.inFlight, runID)
-			poll, retry = full || pending, false
+			poll, retry = full || pending || missed, false
+			missed = false
 		}
 	}
 }
@@ -150,6 +164,43 @@ type scheduler struct {
 	// guarded by mu: workers write it and Serve's loop reads it.
 	mu      sync.Mutex
 	refused map[string]refusal
+	// timers is the stop function of the timer armed for each run this Serve
+	// parked, by run id, also guarded by mu.
+	timers map[string]func() bool
+}
+
+// arm wakes the scheduler when the run runID, which this Serve parked on park,
+// is due on its wake time, so a timed wait resumes at its time rather than at
+// the next poll interval. A run parked on a Signal alone has no time to arm;
+// the Signal's own wake reaches the scheduler. A run parked again replaces its
+// timer, and the timer fires through the Runner's Clock, so a test that drives
+// that Clock drives the wake.
+func (s *scheduler) arm(runID string, park Park) {
+	r := s.runner
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if park.Wake.IsZero() {
+		return
+	}
+	if stop := s.timers[runID]; stop != nil {
+		stop()
+	}
+	s.timers[runID] = r.clock.AfterFunc(max(park.Wake.Sub(r.clock.Now()), 0), func() {
+		s.mu.Lock()
+		delete(s.timers, runID)
+		s.mu.Unlock()
+		signal(r.wake)
+	})
+}
+
+// stopTimers stops every wake timer, as Serve returns.
+func (s *scheduler) stopTimers() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for runID, stop := range s.timers {
+		stop()
+		delete(s.timers, runID)
+	}
 }
 
 // refusal is the state of one run in scheduler.refused. missingSince is the
@@ -321,8 +372,8 @@ func (s *scheduler) wasRefused(runID string) bool {
 // A panic out of the walk — a Handler's, or any other Host code the run
 // calls — is recovered here, so it neither ends the Host's process nor keeps
 // the slot, and what the run keeps follows the Schedule the run's last
-// accepted Commit stored, which the persister reports. A run stored succeeded
-// or failed keeps the Result the walk built as its final commit returned,
+// accepted Commit stored, which the persister reports. A run stored succeeded,
+// failed or parked keeps the Result the walk built as its final commit returned,
 // when the panic came after it, and otherwise a failed Result whose error
 // matches errPanicked; it leaves refused, as a run that ended of its own
 // accord does, so a Resume of it is taken at the next wake, and the error hook
@@ -356,11 +407,14 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 			}
 			s.mu.Lock()
 			switch schedule {
-			case ScheduleSucceeded, ScheduleFailed:
+			case ScheduleSucceeded, ScheduleFailed, ScheduleParked:
 				delete(s.refused, runID)
 				s.mu.Unlock()
 				if kept.Status == "" {
 					kept = Result{Status: StatusFailed, Err: panicked}
+				}
+				if schedule == ScheduleParked {
+					s.arm(runID, persist.parkedOn())
 				}
 				r.retain(runID, mark, kept)
 				report = panicked
@@ -399,6 +453,9 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 			delete(s.refused, runID)
 		}
 		s.mu.Unlock()
+		if result.Status == StatusWaiting {
+			s.arm(runID, persist.parkedOn())
+		}
 		if result.Status != StatusCancelled && !lost {
 			r.retain(runID, mark, result)
 		}
@@ -428,6 +485,13 @@ func (s *scheduler) work(ctx context.Context, runID string, attempt uint64) {
 	if first {
 		report = err
 	}
+}
+
+// parkedOn is the wake condition the run's parking commit recorded.
+func (p *persister) parkedOn() Park {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.park
 }
 
 // tell gives the error hook err for the run runID. It runs on its own

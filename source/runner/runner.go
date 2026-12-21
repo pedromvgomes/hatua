@@ -159,6 +159,9 @@ type Runner struct {
 	// serving is set while Serve runs, and wake tells it a run was queued.
 	serving atomic.Bool
 	wake    chan struct{}
+	// signalled is set by a Signal's wake, and cleared by the Serve that reads
+	// it.
+	signalled atomic.Bool
 	// hooks holds a token for each error-hook call that has not returned, and
 	// holds WithMaxConcurrentRuns of them: a report that finds it full is
 	// dropped rather than given a goroutine of its own.
@@ -439,6 +442,31 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if err := r.queue(ctx, runID); err != nil {
 		return err
 	}
+	signal(r.wake)
+	return nil
+}
+
+// Signal delivers a Signal named name, carrying payload, to the run runID, and
+// wakes a Serve running on the Runner, so a run parked on a `core.signal` of
+// that name is carried on at once. A run that is not parked keeps the Signal in
+// its inbox for the first `core.signal` of that name it reaches; a failed run
+// keeps it for the Resume that carries it on. It refuses:
+//
+//   - an empty runID: ErrNoRunID;
+//   - a run no Run State is stored for: ErrRunNotFound;
+//   - a run that succeeded: ErrRunFinished.
+//
+// Every delivery carries an id of its own, so a Signal is one entry however
+// the Store retries it, and two calls with the same name and payload are two
+// Signals.
+func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[string]any) error {
+	if runID == "" {
+		return ErrNoRunID
+	}
+	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: rand.Text(), Name: name, Payload: payload}); err != nil {
+		return err
+	}
+	r.signalled.Store(true)
 	signal(r.wake)
 	return nil
 }

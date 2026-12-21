@@ -215,9 +215,10 @@ var errRunStopped = errors.New("runner: run has stopped")
 //
 // When due is set resume is a worker's resume of a run Due listed, and it
 // refuses with errRunStopped, before any Step runs, a run whose Schedule the
-// Session loaded is neither ScheduleQueued nor ScheduleRunning, the two
-// Schedules Store.Due lists. Without that, a worker holding a stale Due result
-// walks a failed or parked run, since such a run's Run State is unfinished.
+// Session loaded is neither ScheduleQueued nor ScheduleRunning, nor
+// ScheduleParked with its condition met, the Schedules Store.Due lists.
+// Without that, a worker holding a stale Due result walks a failed run, or a
+// parked one not yet due, since such a run's Run State is unfinished.
 //
 // running, when set, is called while the Session is held: with the run's
 // persister once the run is committed running, before any Step runs, or with
@@ -350,8 +351,14 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
-	if due && schedule != ScheduleQueued && schedule != ScheduleRunning {
-		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
+	if due {
+		ready, err := e.dueSchedule(ctx, session, state, schedule)
+		if err != nil {
+			return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)
+		}
+		if !ready {
+			return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
+		}
 	}
 	def, err := snapshot(runID, state.Definition)
 	if err != nil {
@@ -377,6 +384,30 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
 	return state, def, handlers, nil
+}
+
+// dueSchedule reports whether a run Store.Due may list is due as the Session
+// loaded it: queued or running, or parked with a wake time not after the
+// Runner's clock or a Signal in its inbox that a parked Step waits for. A
+// stale Due result names a parked run whose condition has not come as readily
+// as a failed one.
+func (e *engine) dueSchedule(ctx context.Context, session Session, state RunState, schedule Schedule) (bool, error) {
+	switch schedule {
+	case ScheduleQueued, ScheduleRunning:
+		return true, nil
+	case ScheduleParked:
+		inbox, err := session.Inbox(ctx)
+		if err != nil {
+			return false, fmt.Errorf("read inbox: %w", err)
+		}
+		now := e.wakeClock()
+		for _, wait := range state.Waits {
+			if (Park{Wake: wait.Wake, Signal: wait.Signal}).ready(now, inbox) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // snapshot loads source, the definition a Run State holds, refusing with an
