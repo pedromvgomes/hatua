@@ -159,6 +159,9 @@ func TestSubmitOnAnotherRunnerWhileTheFirstFailsIsContendedAndStoresNothing(t *t
 	if !errors.Is(retryErr, ErrSubmitContended) || !errors.Is(retryErr, ErrSessionHeld) || retryID != "order-7" {
 		t.Fatalf("retried Submit = %q, %v; want ErrSubmitContended matching ErrSessionHeld and the run id", retryID, retryErr)
 	}
+	if want := ErrSubmitContended.Error() + `: run "order-7"`; retryErr.Error() != want {
+		t.Fatalf("retried Submit error = %q, want %q", retryErr.Error(), want)
+	}
 	if err := storedRunState(t, store, "order-7"); !errors.Is(err, ErrNoRunState) {
 		t.Fatalf("Load = %v, want ErrNoRunState", err)
 	}

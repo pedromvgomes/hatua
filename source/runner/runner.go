@@ -330,7 +330,8 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 		r.mu.Unlock()
 		close(mine.done)
 	}()
-	mine.unknown, mine.err = r.create(ctx, def, in)
+	mine.err = r.create(ctx, def, in)
+	mine.unknown = errors.As(mine.err, new(*outcomeUnknownError))
 	returned = true
 	if mine.err != nil {
 		if mine.unknown {
@@ -344,10 +345,10 @@ func (r *Runner) submit(ctx context.Context, def hatua.Definition, in RunInput) 
 // create commits the initial Run State of the run in.RunID unless one exists.
 // Its Session is closed when it returns, so the Serve that Submit's wake starts
 // a poll on finds the run due: a poll that lands while the Session is live
-// skips the run until the next interval. unknown is set with an error after
-// which the run may yet be stored: one from the Commit that creates the run, and
-// ErrSubmitContended.
-func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) (unknown bool, err error) {
+// skips the run until the next interval. An error after which the run may yet
+// be stored, one from the Commit that creates the run or ErrSubmitContended,
+// is an *outcomeUnknownError.
+func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) error {
 	runID := in.RunID
 	ctx, end := enterRun(ctx, runID)
 	defer end()
@@ -363,30 +364,30 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		defer cancel()
 		_, found, err := e.store.Lookup(lookupCtx, runID)
 		if err != nil {
-			return false, fmt.Errorf("runner: submit run %q: look up run: %w", runID, err)
+			return fmt.Errorf("runner: submit run %q: look up run: %w", runID, err)
 		}
 		if !found {
-			return true, fmt.Errorf("%w: run %q", ErrSubmitContended, runID)
+			return &outcomeUnknownError{fmt.Errorf("%w: run %q", ErrSubmitContended, runID)}
 		}
-		return false, nil
+		return nil
 	}
 	if err != nil {
-		return false, fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
+		return fmt.Errorf("runner: submit run %q: start execution session: %w", runID, err)
 	}
 	defer closeSession(ctx, session, e.sessionTTL)
 	if _, _, err := session.Load(ctx); err == nil {
-		return false, nil
+		return nil
 	} else if !errors.Is(err, ErrNoRunState) {
-		return false, fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
+		return fmt.Errorf("runner: submit run %q: load run state: %w", runID, err)
 	}
 
 	prep, err := e.prepare(def, in)
 	if err != nil {
-		return false, err
+		return err
 	}
 	persist, err := newPersister(ctx, e, prep.def, in, prep.now, prep.scope, func(error) {})
 	if err != nil {
-		return false, err
+		return err
 	}
 	persist.session = session
 	persist.schedule = ScheduleQueued
@@ -404,13 +405,21 @@ func (r *Runner) create(ctx context.Context, def hatua.Definition, in RunInput) 
 		// only if a Load finds it.
 		if errors.Is(err, ErrVersionConflict) {
 			if _, _, loadErr := session.Load(ctx); loadErr == nil {
-				return false, nil
+				return nil
 			}
 		}
-		return true, fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)
+		return &outcomeUnknownError{fmt.Errorf("runner: submit run %q: create run state: %w", runID, err)}
 	}
-	return false, nil
+	return nil
 }
+
+// outcomeUnknownError is an error after which a Submit's run may yet be
+// stored, so Submit returns the run's id with it.
+type outcomeUnknownError struct{ err error }
+
+func (e *outcomeUnknownError) Error() string { return e.err.Error() }
+
+func (e *outcomeUnknownError) Unwrap() error { return e.err }
 
 // Resume puts the run runID back on the queue with the Schedule ScheduleQueued,
 // its Run State otherwise as its last Commit left it: the way to carry on a run

@@ -685,6 +685,27 @@ func TestErrorHookCallsAreBoundedAndAReportOverTheBoundIsLoggedAndDropped(t *tes
 	}
 }
 
+// Each error-hook call frees its slot as the hook returns, so reports made one
+// after another, more of them than the hooks have slots, all reach the hook.
+func TestEachErrorHookCallFreesItsSlotAsTheHookReturns(t *testing.T) {
+	var panics atomic.Bool
+	panics.Store(true)
+	var calls atomic.Int64
+	runner := newStoreRunner(t, NewMemoryStore(), panickingLookup(&panics), WithMaxConcurrentRuns(1),
+		WithSchedulerClock((&manualClock{}).clock()),
+		WithErrorHook(func(string, error) { calls.Add(1) }))
+	serve(t, runner)
+
+	for i := range 3 {
+		runID := fmt.Sprintf("panic_%d", i)
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
+			t.Fatalf("Submit(%q): %v", runID, err)
+		}
+		eventually(t, fmt.Sprintf("the report of %s", runID), func() bool { return calls.Load() == int64(i+1) })
+	}
+	eventually(t, "every hook slot freed", func() bool { return len(runner.hooks) == 0 })
+}
+
 // stallingStore is a Store whose StartSession of the run stalled waits for its
 // ctx to end, as one waiting on an unreachable backend does, while stall is
 // set.
@@ -766,6 +787,34 @@ func TestAPollStartsNoMoreWorkersThanItHasFreeSlots(t *testing.T) {
 	}
 	if s.attempts != 1 || !s.inFlight["a"] || s.inFlight["b"] {
 		t.Fatalf("poll started %d workers, in flight %v; want one, for a", s.attempts, s.inFlight)
+	}
+}
+
+// A batch shorter than the limit asked of Due lists every due run, so a poll
+// with a slot still free has left nothing behind.
+func TestAShortDueBatchWithASlotStillFreeIsNotFull(t *testing.T) {
+	s, _ := pollScheduler(t, 2, []string{"a"})
+
+	full, served := s.poll(context.Background(), false)
+	s.drain()
+	if full || !served {
+		t.Fatalf("poll = full %v, served %v; want not full and served", full, served)
+	}
+}
+
+// A batch as long as the limit asked of Due may be cut at the limit, so a poll
+// reports it full even when the runs it skips leave a slot free.
+func TestADueBatchAsLongAsTheLimitIsFullWithASlotStillFree(t *testing.T) {
+	s, store := pollScheduler(t, 2, []string{"a"})
+	store.due = []string{"a", "a"}
+
+	full, served := s.poll(context.Background(), false)
+	s.drain()
+	if !full || !served {
+		t.Fatalf("poll = full %v, served %v; want both", full, served)
+	}
+	if s.attempts != 1 {
+		t.Fatalf("poll started %d workers, want one, leaving a slot free", s.attempts)
 	}
 }
 
