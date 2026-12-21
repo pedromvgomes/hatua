@@ -108,7 +108,7 @@ func TestConcurrentForkRunsItsBranchesAtOnceAndJoinsWhenAllHaveEnded(t *testing.
 	gate := newBarrier(3)
 	cDone := make(chan struct{})
 	log := &events{}
-	engine := newEngine(t, sendHandlers(func(_ context.Context, to string) error {
+	engine := newTestEngine(t, sendHandlers(func(_ context.Context, to string) error {
 		if to != "after" {
 			if err := gate.arrive(); err != nil {
 				return err
@@ -337,7 +337,7 @@ func TestForkFailureCaughtByATryKeepsWhatEachTimingMerges(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			wrote := make(chan struct{})
 			var after string
-			engine := newEngine(t, sendHandlers(func(_ context.Context, to string) error {
+			engine := newTestEngine(t, sendHandlers(func(_ context.Context, to string) error {
 				switch {
 				case to == "wrote":
 					close(wrote)
@@ -382,7 +382,7 @@ func TestForkFailureCaughtByATryKeepsWhatEachTimingMerges(t *testing.T) {
 func TestConcurrentForkMergesInDeclarationOrderAndHidesSiblingWrites(t *testing.T) {
 	lastDone := make(chan struct{})
 	var read string
-	engine := newEngine(t, sendHandlers(func(_ context.Context, to string) error {
+	engine := newTestEngine(t, sendHandlers(func(_ context.Context, to string) error {
 		switch {
 		case to == "first":
 			return await(lastDone, "the last branch to finish writing")
@@ -507,7 +507,7 @@ func TestBranchPanicReachesTheCallerOnceItsSiblingsHaveReturned(t *testing.T) {
       - label: Waits
         steps: [{ id: waiting, use: component.mail.send@1, with: { to: waiting } }]`))
 
-	got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) })
+	got := recovered(func() { _, _ = engine.walkRun(context.Background(), def, startInput()) })
 	if got != "the branch broke" {
 		t.Fatalf("Run panicked with %v, want the branch's panic", got)
 	}
@@ -522,7 +522,7 @@ func TestBranchPanicReachesTheCallerOnceItsSiblingsHaveReturned(t *testing.T) {
 
 func TestSequentialForkRunsOneBranchAtATime(t *testing.T) {
 	log := &events{}
-	engine := newEngine(t, sendHandlers(func(_ context.Context, to string) error {
+	engine := newTestEngine(t, sendHandlers(func(_ context.Context, to string) error {
 		log.add(to)
 		return nil
 	}))
@@ -548,7 +548,7 @@ func TestSequentialForkRunsOneBranchAtATime(t *testing.T) {
 }
 
 func TestConcurrentBranchReachingAnEndFailsTheForkRatherThanPanicking(t *testing.T) {
-	engine := newEngine(t, standardHandlers(&recorder{}))
+	engine := newTestEngine(t, standardHandlers(&recorder{}))
 	def := loadDefinition(t, twoVarDefinition(`
   - id: split
     use: core.fork@1

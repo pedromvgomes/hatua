@@ -406,7 +406,7 @@ func resolveSlot(ctx expressions.Context, slot expressions.Slot) (any, error) {
 
 // ResolveFields resolves a field map against the Scope with no declared
 // types, for a caller that has no Component Manifest to type it by.
-// ResolveStep is the typed path the Engine takes.
+// ResolveStep is the typed path the Runner takes.
 //
 // Every string is a Template: one that is exactly a single `{{ … }}` keeps
 // the expression's own type, and any other renders as text. Maps and lists

@@ -5,7 +5,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"strings"
 
+	"gopkg.in/yaml.v3"
 	hatua "hatua.dev/go"
 )
 
@@ -14,11 +16,16 @@ import (
 // YAML round-trip unquoted and needs no escaping in a key or a path.
 var secretEncoding = base64.RawURLEncoding
 
+// secretYAMLPrefix leads the sealed text of a value sealed as its YAML
+// encoding rather than as a string's bytes. Its colon is outside the
+// secretEncoding alphabet, so no sealed string ever starts with it.
+const secretYAMLPrefix = "yaml:"
+
 // errNoSealer is the Err of a *SecretFieldError for a non-blank secret field
-// of a run on an Engine given no Sealer through WithSealer.
+// of a run on a Runner given no Sealer through WithSealer.
 var errNoSealer = errors.New("the engine has no sealer to seal or open it with")
 
-// noSealer is the Sealer of an Engine given none. It refuses every value, so
+// noSealer is the Sealer of a Runner given none. It refuses every value, so
 // a definition holding a non-blank secret field is refused rather than
 // persisted with the value in plaintext, and one holding none is persisted as
 // it is, since sealSecrets and openSecrets never call a Sealer for a blank or
@@ -29,9 +36,9 @@ func (noSealer) Seal(context.Context, SecretScope, []byte) ([]byte, error) { ret
 
 func (noSealer) Open(context.Context, SecretScope, []byte) ([]byte, error) { return nil, errNoSealer }
 
-// secretSealer is the Sealer the Engine seals and opens secret fields with:
+// secretSealer is the Sealer the Runner seals and opens secret fields with:
 // the one WithSealer gave, or noSealer.
-func (e *Engine) secretSealer() Sealer {
+func (e *engine) secretSealer() Sealer {
 	if e.sealer == nil {
 		return noSealer{}
 	}
@@ -47,29 +54,48 @@ func (e *Engine) secretSealer() Sealer {
 // handler at any depth. A Step or Trigger whose `use` has no manifest declares
 // no secret field and is copied as it is.
 //
-// An absent, null or blank value holds no secret and is left as it is. Any
-// other value that is not a string fails with a *SecretFieldError matching
-// ErrSecretUnsealable rather than be persisted as written, and so does a value
-// sealer refuses or seals to nothing.
+// A string is sealed as its UTF-8 bytes. Any other value — a map, a list, a
+// number, a boolean — is sealed as its YAML encoding, written by the encoder
+// roundTrip writes the rest of the definition with, and its sealed text is
+// prefixed with secretYAMLPrefix so openSecrets decodes it back. A value the
+// encoder refuses, such as one whose MarshalYAML fails, fails with a
+// *SecretFieldError matching ErrSecretUnsealable rather than be
+// persisted as written, and so does a value sealer refuses or seals to
+// nothing. An absent, null or blank value holds no secret and is left as it
+// is.
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value string) (text string, err error) {
-		sealed, err := sealer.Seal(ctx, scope, []byte(value))
+	return turnSecrets(def, manifests, runID, false, func(scope SecretScope, value any) (any, error) {
+		var plaintext []byte
+		prefix := ""
+		if text, ok := value.(string); ok {
+			plaintext = []byte(text)
+		} else {
+			encoded, err := yaml.Marshal(value)
+			if err != nil {
+				return nil, errSecretNotYAML
+			}
+			plaintext, prefix = encoded, secretYAMLPrefix
+		}
+		sealed, err := sealer.Seal(ctx, scope, plaintext)
 		if err != nil {
-			return
+			return nil, err
 		}
 		if len(sealed) == 0 {
-			err = errSealedEmpty
-			return
+			return nil, errSealedEmpty
 		}
-		return secretEncoding.EncodeToString(sealed), nil
+		return prefix + secretEncoding.EncodeToString(sealed), nil
 	})
 }
 
 // openSecrets is a copy of def with the value of every `kind: secret` field
 // sealSecrets sealed for the run runID put back as its plaintext, found as
-// sealSecrets finds them and opened for the same SecretScope.
+// sealSecrets finds them and opened for the same SecretScope. A value sealed
+// with secretYAMLPrefix opens to its YAML decoded by the decoder the SDK
+// reloads a definition with, so it holds the value every other field of the
+// definition reloads as: a map[string]any, a []any, an int, a float64 or a
+// bool, and a float64 for a whole number written as a float.
 //
 // An absent, null or blank value is left as it is. A value that is not a
 // string, is not secretEncoding text, or sealer cannot open — one sealed for
@@ -79,25 +105,38 @@ func sealSecrets(ctx context.Context, def hatua.Definition, manifests map[string
 //
 // def is never modified: the copy shares no map, slice or pointer with it.
 func openSecrets(ctx context.Context, def hatua.Definition, manifests map[string]hatua.Manifest, runID string, sealer Sealer) (hatua.Definition, error) {
-	return turnSecrets(def, manifests, runID, true, func(scope SecretScope, value string) (text string, err error) {
-		sealed, err := secretEncoding.DecodeString(value)
+	return turnSecrets(def, manifests, runID, true, func(scope SecretScope, value any) (any, error) {
+		text, ok := value.(string)
+		if !ok {
+			return nil, errSecretNotSealed
+		}
+		text, structured := strings.CutPrefix(text, secretYAMLPrefix)
+		sealed, err := secretEncoding.DecodeString(text)
 		if err != nil {
-			return
+			return nil, err
 		}
 		plaintext, err := sealer.Open(ctx, scope, sealed)
 		if err != nil {
-			return
+			return nil, err
 		}
-		return string(plaintext), nil
+		if !structured {
+			return string(plaintext), nil
+		}
+		var opened any
+		if yaml.Unmarshal(plaintext, &opened) != nil {
+			return nil, errSecretNotYAML
+		}
+		return opened, nil
 	})
 }
 
 // turnSecrets is a deep copy of def with turn applied to the value of every
-// non-blank string `kind: secret` field, with the field's SecretScope in the
-// run runID, stopping at the first failure. The scope's Position is the one a
-// *SecretFieldError names, so sealing and opening build the same scope for the
-// same field. opening says which way the values are turned, for the error.
-func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runID string, opening bool, turn func(SecretScope, string) (string, error)) (hatua.Definition, error) {
+// `kind: secret` field that is neither absent, null nor a blank string, with
+// the field's SecretScope in the run runID, stopping at the first failure. The
+// scope's Position is the one a *SecretFieldError names, so sealing and
+// opening build the same scope for the same field. opening says which way the
+// values are turned, for the error.
+func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runID string, opening bool, turn func(SecretScope, any) (any, error)) (hatua.Definition, error) {
 	out := cloneDefinition(def)
 	turnWith := func(position, use string, with map[string]any) error {
 		// A manifest may repeat a key; each key is turned once, or the second
@@ -112,14 +151,10 @@ func turnSecrets(def hatua.Definition, manifests map[string]hatua.Manifest, runI
 			if !ok || value == nil {
 				continue
 			}
-			text, ok := value.(string)
-			if !ok {
-				return &SecretFieldError{Position: position, Field: field.K, Opening: opening, Err: errSecretNotText}
-			}
-			if hatua.Blank(text) {
+			if text, ok := value.(string); ok && hatua.Blank(text) {
 				continue
 			}
-			result, err := turn(SecretScope{RunID: runID, Position: position, Field: field.K, Use: use}, text)
+			result, err := turn(SecretScope{RunID: runID, Position: position, Field: field.K, Use: use}, value)
 			if err != nil {
 				return &SecretFieldError{Position: position, Field: field.K, Opening: opening, Err: err}
 			}

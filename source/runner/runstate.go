@@ -95,12 +95,15 @@ type RunState struct {
 	RunID string `json:"run_id"`
 	// Definition is the Workflow Definition the run executes, as YAML source
 	// hatua.LoadDefinition reads, the value of each `kind: secret` field
-	// sealed by the Engine's Sealer. Every resume opens and executes it, so no
+	// sealed by the Runner's Sealer. Every resume opens and executes it, so no
 	// resume meets a definition other than the one the run started with; a
 	// Run State without one is an *InvalidRunStateError.
 	Definition string `json:"definition"`
-	// StartedAt is when the run started, as its record's `started_at` reads
-	// it: a resumed run's record starts there too.
+	// StartedAt is when the run's first walk started, as its record's
+	// `started_at` reads it: a resumed run's record starts there too. It is
+	// zero until a walk has begun: a run a Runner queued starts when a worker
+	// takes it, not when it was queued, and a resume of a Run State with a
+	// zero StartedAt is the run's first walk, not a resumed one.
 	StartedAt time.Time `json:"started_at"`
 	// Status is empty while the run is unfinished, and how it finished once
 	// it has. A finished run is never resumed.
@@ -192,7 +195,7 @@ type ForkState struct {
 	// its Branches finish in no order, and a sibling's commit could snapshot a
 	// Branch between a write and the commit of its success. What each Branch
 	// has finished is the outputs its Steps committed, and a resumed fork
-	// starts every Branch from Base (see Engine.Resume).
+	// starts every Branch from Base (see resume).
 	Concurrent bool `json:"concurrent,omitempty"`
 	// Next is how many of Branches a fork with `concurrent: false` has
 	// finished. Their writes are in the Board's variables, so a resumed fork
@@ -478,6 +481,12 @@ type persister struct {
 	// schedule is the Schedule every commit records: running until finish sets
 	// how the run ended.
 	schedule Schedule
+	// committed is the Schedule the last Commit the Store accepted recorded,
+	// "" before the first.
+	committed Schedule
+	// result is the Result walk built as its final commit returned, kept
+	// before any Host code runs after that commit; its Execution is empty.
+	result Result
 	// pending is the journal entries the next commit appends, in order.
 	pending []JournalEntry
 	// started is when the Step running at each Path started.
@@ -510,7 +519,7 @@ type persister struct {
 
 // roundTrip is def written as YAML and reloaded by the SDK, the definition a
 // Resume of the run reloads from its Run State, secrets aside. Run executes it
-// rather than def on an Engine with a Store: a `with:` value or a variable's
+// rather than def on a Runner with a Store: a `with:` value or a variable's
 // default def holds as a Go value the YAML does not keep (a float32, a named
 // type) reaches a Handler as the reload decodes it, so a fresh run and its
 // resume see the same values. The plaintext copy is never persisted; the Run
@@ -529,19 +538,19 @@ func roundTrip(def hatua.Definition, runID string) (hatua.Definition, error) {
 
 // newPersister starts the Run State of the run of def fired as in, at the
 // instant now, reading the root Board's variables from scope. The run starts
-// as the Engine's clock reads now. It holds no Session until the run is given
+// as the Runner's clock reads now. It holds no Session until the run is given
 // one, and its Run State is not yet created: its first commit creates it, at
 // Version 0.
 //
-// On an Engine with a Store the Run State holds def as YAML source, which the
+// On a Runner with a Store the Run State holds def as YAML source, which the
 // SDK reloads as def, with the value of every `kind: secret` field sealed
-// through the Engine's Sealer (see sealSecrets), so no plaintext secret is
+// through the Runner's Sealer (see sealSecrets), so no plaintext secret is
 // ever committed. It fails with a *SecretFieldError matching
-// ErrSecretUnsealable when a secret field cannot be sealed, an Engine given no
+// ErrSecretUnsealable when a secret field cannot be sealed, a Runner given no
 // Sealer refusing every non-blank one, when def cannot be written as YAML, and
 // when the written source does not load, which is a run Resume could never
 // pick up.
-func newPersister(ctx context.Context, e *Engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
+func newPersister(ctx context.Context, e *engine, def hatua.Definition, in RunInput, now time.Time, scope *Scope, cancel context.CancelCauseFunc) (*persister, error) {
 	var source []byte
 	if e.store != nil {
 		sealed, err := sealSecrets(ctx, def, e.byUse, in.RunID, e.secretSealer())
@@ -592,7 +601,7 @@ func (p *persister) startedAt() time.Time {
 // reading the root Board's variables from scope. Its commits continue from
 // state's Version and its journal from state's JournalSeq, and it indexes
 // every Path state holds an entry at.
-func resumedPersister(e *Engine, state RunState, session Session, scope *Scope, cancel context.CancelCauseFunc) *persister {
+func resumedPersister(e *engine, state RunState, session Session, scope *Scope, cancel context.CancelCauseFunc) *persister {
 	p := &persister{
 		runID:     state.RunID,
 		clock:     e.clock,
@@ -754,7 +763,24 @@ func (p *persister) writeLocked(ctx context.Context) error {
 	}
 	p.state = next
 	p.pending = nil
+	p.committed = p.schedule
 	return nil
+}
+
+// keep holds result as the Result walk built for the run.
+func (p *persister) keep(result Result) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.result = result
+}
+
+// stored is the Schedule the run's last accepted Commit recorded and the
+// Result walk kept, so a worker recovering a panic out of the walk can tell a
+// run the Store holds as succeeded or failed from one it still holds running.
+func (p *persister) stored() (Schedule, Result) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.committed, p.result
 }
 
 // commit is write at a commit point of a running run. Any failure of the
@@ -1012,11 +1038,12 @@ func (p *persister) abandonAttempt(path Path) {
 
 // handlerContext is the context the Handler of the Step at path runs its
 // attempt on: carrying its idempotency key and attempt number, its Checkpoint
-// when the run has a Store, and the Engine's Resources when it was given any.
-// What the run was not given is shadowed rather than left to the context the
-// run started on: a run started from an outer Handler's context would
-// otherwise hand its Handlers the outer Step's Checkpoint, which they would
-// overwrite, and the outer Engine's Resources.
+// when the run has a Store, and the Runner's Resources when it was given any.
+// Resources the run was not given are shadowed rather than left to the context
+// the run started on: a run started from an outer Handler's context would
+// otherwise hand its Handlers the outer Runner's Resources. The Checkpoint
+// needs no shadowing: a run on a Runner always has a Store, so its own
+// Checkpoint replaces the outer Step's.
 // A Checkpoint call the Session refuses as lost loses the run, and each
 // Checkpoint saved is told to saved when it is set.
 func (p *persister) handlerContext(ctx context.Context, path Path, attempt int, saved func(context.Context)) context.Context {
@@ -1026,8 +1053,6 @@ func (p *persister) handlerContext(ctx context.Context, path Path, attempt int, 
 	ctx = withAttempt(ctx, p.runID, path, attempt)
 	if p.session != nil {
 		ctx = withRunCheckpointScope(ctx, p.session, path, p.lose, saved)
-	} else {
-		ctx = context.WithValue(ctx, checkpointKey{}, nil)
 	}
 	return withResourcesContext(ctx, p.resources)
 }

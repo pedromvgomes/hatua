@@ -54,7 +54,7 @@ type Result struct {
 	// the context was cancelled. It is empty
 	// when the run succeeded or was cancelled between Steps.
 	FailedStep string
-	// Err is why the run did not succeed, and the same error Engine.Run
+	// Err is why the run did not succeed, and the same error Runner.Submit
 	// returns. It is nil when Status is StatusSucceeded.
 	Err error
 	// Ended reports that the run stopped at a `core.end` rather than by
@@ -65,4 +65,47 @@ type Result struct {
 	// number a float64. It is nil when the run did not succeed, ran out of
 	// Steps, or stopped at a `core.end` declaring no entries.
 	Outcome map[string]any
+}
+
+// clone is a copy of the Result whose maps and slices, including those nested
+// in Step outputs, Vars, Outcome and Execution, are new, so one Await caller
+// changing them cannot change another's. Err is shared: an error is not meant to be
+// mutated. A Handler output holding a pointer is shared between the copies, so
+// a Handler that puts a pointer in its output treats it as immutable once
+// returned.
+func (r Result) clone() Result {
+	r.Execution = cloneExecution(r.Execution)
+	r.Steps = cloneEach(r.Steps, func(s StepResult) StepResult {
+		s.Output = copyMap(s.Output)
+		return s
+	})
+	r.Vars = copyMap(r.Vars)
+	r.Outcome = copyMap(r.Outcome)
+	return r
+}
+
+func cloneExecution(x hatua.Execution) hatua.Execution {
+	if x.Trigger != nil {
+		trigger := *x.Trigger
+		trigger.Payload = copyMap(trigger.Payload)
+		x.Trigger = &trigger
+	}
+	x.Steps = cloneEach(x.Steps, cloneStepRun)
+	x.Log = cloneEach(x.Log, func(e hatua.LogEntry) hatua.LogEntry { return e })
+	x.Outcome = copyMap(x.Outcome)
+	x.Error = copyError(x.Error)
+	return x
+}
+
+func cloneStepRun(s hatua.StepRun) hatua.StepRun {
+	s.ResolvedInput = copyValue(s.ResolvedInput)
+	s.Output = copyValue(s.Output)
+	s.Metadata = copyMap(s.Metadata)
+	s.Error = copyError(s.Error)
+	s.Iterations = cloneEach(s.Iterations, func(i hatua.Iteration) hatua.Iteration {
+		i.Steps = cloneEach(i.Steps, cloneStepRun)
+		i.Error = copyError(i.Error)
+		return i
+	})
+	return s
 }

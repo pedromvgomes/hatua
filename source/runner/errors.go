@@ -111,7 +111,7 @@ const sessionLostMessage = "the execution session was lost"
 // Checkpoint call the Session refused, marked with the run it belongs to.
 //
 // A run tells its own loss from any other by owner, never by ErrSessionLost:
-// a Handler that starts a run of its own, on another Engine, may return that
+// a Handler that starts a run of its own, on another Runner, may return that
 // run's loss, marked or not, and that is a failure of the Step, not a loss of
 // this run's Session. Only the run's own runLoss fails it uncaught, leaves
 // the Step out of the journal, skips its final commit and is recorded as
@@ -212,11 +212,17 @@ var (
 	ErrSecretUnopenable = errors.New("runner: secret field cannot be opened")
 )
 
-// errSecretNotText is the Err of a *SecretFieldError whose field holds a
-// value that is neither absent, null nor a string: only a string's UTF-8
-// bytes are sealed, and leaving any other value in place would persist it as
-// written.
-var errSecretNotText = errors.New("the value is not text")
+// errSecretNotYAML is the Err of a *SecretFieldError whose field holds a value
+// that is not a string and does not encode as YAML, such as one whose
+// MarshalYAML fails, or whose value sealed as YAML opens to bytes that are not
+// YAML. It stands in for the encoder's and decoder's own errors, which may
+// quote the value.
+var errSecretNotYAML = errors.New("the value is not representable as YAML")
+
+// errSecretNotSealed is the Err of a *SecretFieldError whose field, being
+// opened, holds a value that is not a string, so it cannot be one sealSecrets
+// wrote.
+var errSecretNotSealed = errors.New("the value is not a sealed value")
 
 // errSealedEmpty is the Err of a *SecretFieldError whose value a Sealer sealed
 // to nothing: an empty field reads as blank when opened, so the Handler would
@@ -227,7 +233,7 @@ var errSealedEmpty = errors.New("the sealer returned an empty sealed value")
 // sealed or opened. Position names the Step or Trigger holding it from the
 // top of the definition — `triggers[0]`, `steps[2].branches[0].steps[1]`,
 // `blocks[1].steps[0].handler[0]` — and Field the field's key. Err is why:
-// the Sealer's error, the encoding's, or errSecretNotText.
+// the Sealer's error, the encoding's, errSecretNotYAML or errSecretNotSealed.
 //
 // Its text never carries the value, its sealed form or its plaintext, because
 // it reaches the Go error chain and whatever logs it. Err is held to the same:
@@ -479,7 +485,7 @@ func inChain(err error, match func(error) bool) bool {
 
 // cancelError is a run stopped because its context was cancelled or its
 // deadline passed. It is uncatchable, and the run that returns it is
-// StatusCancelled. Engine.Run returns the error it carries, not the wrapper.
+// StatusCancelled. Runner.Submit returns the error it carries, not the wrapper.
 //
 // err carries the context's cause, which is whatever the Host cancelled the
 // context with — context.WithCancelCause and context.WithTimeoutCause take any

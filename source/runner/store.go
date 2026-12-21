@@ -5,15 +5,16 @@ import (
 	"time"
 )
 
-// Store is where a Host keeps the runs an Engine executes: one Run State and
+// Store is where a Host keeps the runs a Runner executes: one Run State and
 // one journal per run, and the Checkpoints its nodes save. It is the whole of
 // what the engine asks of a backend, so a Host implements it over whatever it
 // already runs — a database, a key-value store, memory.
 //
-// A Store is reached only through a Session, which owns one run's execution
-// exclusively while it lives. Two workers never write the same run: the
-// session fences the stale one out, and the version compare-and-set on Commit
-// refuses its write even when the fence is late.
+// A run is written and loaded only through a Session, which owns one run's
+// execution exclusively while it lives. Two workers never write the same run:
+// the session fences the stale one out, and the version compare-and-set on
+// Commit refuses its write even when the fence is late. Lookup and Due read
+// without a Session, and what they say may be stale the instant they return.
 //
 // A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
 // what it is given, and a caller handles the sensitivity of what it saves.
@@ -36,7 +37,25 @@ type Store interface {
 	//
 	// Starting a Session reads and writes no Run State: a run that has never
 	// committed has a Session and no Run State until its first Commit.
+	//
+	// The ctx handed to StartSession may be cancelled as soon as the call
+	// returns, so a Store must not tie the Session's lifetime to it.
 	StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error)
+
+	// Lookup reports whether a Run State is stored for runID, and the Schedule
+	// its last Commit stored, without taking a Session: it reads through any
+	// Session that holds the run and leaves it held. A run that has a Session
+	// and has never committed has no Run State, and found is false. What it
+	// reports may be stale the instant it returns, since a holder may commit
+	// at any moment.
+	//
+	// A Submit that finds the run's Session held reads it to tell an existing
+	// run from a concurrent Submit of the same id that has not committed, which
+	// it reports as ErrSubmitContended rather than as a run it cannot vouch for.
+	//
+	// A Runner bounds each call by a Session ttl through ctx; the bound holds
+	// only for a Store that honours its context.
+	Lookup(ctx context.Context, runID string) (schedule Schedule, found bool, err error)
 
 	// Due returns the ids of at most limit runs a worker may take, the run whose
 	// Schedule changed longest ago first. A run is due when it has no live
@@ -54,6 +73,9 @@ type Store interface {
 	// comes first in every Due batch. A Host's scheduler expires (marks failed in
 	// its own Store) one it judges no worker will ever carry on, recognisable by
 	// an *InvalidRunStateError with WorkerDependent set.
+	//
+	// A Runner bounds each call by a Session ttl through ctx; the bound holds
+	// only for a Store that honours its context.
 	//
 	// now is the Runner's clock. It decides wake times only, never whether a
 	// Session is live. limit is greater than zero; a smaller one returns none.
@@ -116,15 +138,18 @@ type Change struct {
 // to its backend: one that ignores its context holds the run's goroutine for
 // as long as the backend stalls.
 type Session interface {
-	// Load returns the run's Run State as its last Commit stored it. It fails
-	// with ErrNoRunState when the run has never committed. The Run State's
+	// Load returns the run's Run State and Schedule as its last Commit stored
+	// them. It fails with ErrNoRunState when the run has never committed. A
+	// worker reads the Schedule to tell a run it may walk from one that stopped
+	// after a Due call listed it: a failed run's Run State is unfinished, and
+	// only its Schedule says it is not due. The Run State's
 	// RunID is the run this Session was started on: a resume refuses one naming
 	// any other with a *RunIDMismatchError, because the run id is what every
 	// idempotency key the resumed run hands a Handler is built from.
 	//
 	// The returned Run State shares nothing with the Store: changing it
 	// changes nothing stored.
-	Load(ctx context.Context) (RunState, error)
+	Load(ctx context.Context) (RunState, Schedule, error)
 
 	// Commit is the atomic unit of a run's persistence. In one indivisible
 	// write it replaces the Run State with state, sets the run's Schedule to

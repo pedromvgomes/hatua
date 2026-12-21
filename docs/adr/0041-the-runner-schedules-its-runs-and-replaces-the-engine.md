@@ -12,7 +12,11 @@ Runner's own.
 
 `Submit` validates the definition against the Host's manifests, commits the run's initial **Run State**
 with the definition inside it, and returns the run id: generated, or a Host's `RunInput.RunID` as an
-idempotency key (an id that exists returns that run and compares nothing). A **Store** keeps a
+idempotency key (an id that exists returns that run and compares nothing). A `Submit` that finds the
+run's session held asks `Store.Lookup(ctx, runID)`, which reports whether a **Run State** is stored
+and its **Schedule** without taking a session: a stored run is returned, and none means a `Submit` of
+the same id on another Runner has not committed and may yet fail, so it returns the retryable
+`ErrSubmitContended` rather than an id no **Run State** stands behind. A **Store** keeps a
 **Schedule** beside the opaque **Run State**, and `Session.Commit` takes it in a `Change`, together
 with the ids of the **Signals** the commit consumed. A `Schedule` is `queued`, `running`, `parked`
 (a wake time, or a **Signal** name with an optional deadline), `succeeded` or `failed`; the last two

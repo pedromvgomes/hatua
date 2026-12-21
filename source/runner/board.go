@@ -37,7 +37,7 @@ const (
 // every list a container on it owns, so a nested Step runs exactly as a root
 // one does. A Block call runs the Block's Board with a boardRun of its own.
 type boardRun struct {
-	engine   *Engine
+	engine   *engine
 	def      hatua.Definition
 	board    hatua.BoardID
 	handlers map[string]Handler
@@ -56,7 +56,7 @@ type boardRun struct {
 	at Path
 	// persist keeps the run's Run State and journal, shared by the boardRun of
 	// every Board the run reaches. It is nil on a boardRun built outside
-	// Engine.Run, which persists nothing.
+	// Runner.Submit, which persists nothing.
 	persist *persister
 	// walk is the walk this boardRun's Steps run on: nil for the run's root
 	// walk, and a Branch's own for the Steps of a fork's Branch. A Block call
@@ -64,8 +64,8 @@ type boardRun struct {
 	walk *walk
 	// runBranches holds a token for every Branch goroutine the run has alive,
 	// shared by the boardRun of every Board the run reaches; its capacity is the
-	// Engine's maxRunBranches. It is nil on a boardRun built outside
-	// Engine.Run, whose every concurrent Branch gets a goroutine.
+	// Runner's maxRunBranches. It is nil on a boardRun built outside
+	// Runner.Submit, whose every concurrent Branch gets a goroutine.
 	runBranches chan struct{}
 }
 
@@ -147,7 +147,7 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 // A Step whose success the Run State holds at path does not run: it is
 // replayed instead, unless alwaysRuns holds for it. A `core.set_var` so held
 // on the walk of a concurrent fork's Branch writes its variable again instead
-// (see reapply). Neither tells the Engine's Observers anything.
+// (see reapply). Neither tells the Runner's Observers anything.
 //
 // A Step that runs does so under its own execution context, and under the
 // context StepStarted returned from it. StepFinished follows on every way out,
@@ -188,10 +188,10 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	return next, err
 }
 
-// startStep tells the Engine's Observers that step starts at path, and
+// startStep tells the Runner's Observers that step starts at path, and
 // returns the context it runs under and the function telling them it ended:
 // with err, or unwound by a panic when panicking. The Step's end is logged
-// either way; nothing is told, and the clock is not read, when the Engine has
+// either way; nothing is told, and the clock is not read, when the Runner has
 // no Observer.
 func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, panicking bool)) {
 	observed := b.engine.observed()
@@ -611,7 +611,7 @@ func milliseconds(ms int64) time.Duration {
 // with no Policy calls it once with no deadline. Each attempt is counted and
 // committed before the Handler is called, and the Handler's context carries
 // the Step's idempotency key, the same on every attempt, its attempt number,
-// its Checkpoint when the run has a Store, and the Engine's Resources.
+// its Checkpoint when the run has a Store, and the Runner's Resources.
 //
 // The budget of `attempts` is local to this call, as a `core.try`'s is: a
 // resumed Step starts a fresh budget while its attempt number keeps rising
@@ -679,7 +679,7 @@ func (b *boardRun) component(ctx context.Context, scope *Scope, step hatua.Step,
 	}
 }
 
-// attempt is invoke, telling the Engine's Observers that the attempt started
+// attempt is invoke, telling the Runner's Observers that the attempt started
 // and that it ended, a panic unwinding out of the Handler included. It is
 // called only once the attempt has begun, so an attempt the run abandons
 // before AttemptStarted tells them nothing. AttemptStarted is synchronous, so
@@ -736,7 +736,7 @@ func (b *boardRun) attempt(ctx context.Context, step hatua.Step, path Path, atte
 // cancelled rather than failed, carrying both the context's cause and the
 // Step's error; a Session lost while the Handler ran is that cause.
 //
-// Each Checkpoint the Handler saves is told to the Engine's Observers, on the
+// Each Checkpoint the Handler saves is told to the Runner's Observers, on the
 // context the Handler saved it on without the Checkpoint or the Resources:
 // an Observer that could load or overwrite the Checkpoint, or lease a
 // resource, would change the run it only watches.
@@ -853,12 +853,12 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 }
 
 // forkConcurrently runs the Branches progress selected for the concurrent fork
-// step at path, each on a goroutine of its own and at most the Engine's
+// step at path, each on a goroutine of its own and at most the Runner's
 // maxConcurrentBranches at once. The bound is the fork's own: a Branch waiting
 // for a slot is never held up by a nested fork's Branches, and a nested fork's
 // never by an enclosing one's. Branches take slots in declaration order.
 //
-// The run as a whole keeps at most the Engine's maxRunBranches Branch
+// The run as a whole keeps at most the Runner's maxRunBranches Branch
 // goroutines alive, however many forks it nests through Block calls. A Branch
 // that finds that budget spent does not wait for it: it runs on the goroutine
 // walking the fork, holding its slot, and the Branches after it start once it
@@ -899,7 +899,7 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 // base, a finished one included: a Step whose success is committed is
 // replayed, and a `core.set_var` so held writes its variable again (see
 // reapply). Resume refuses, before the walk, a Branch holding progress whose
-// writes this cannot re-derive (see Engine.Resume).
+// writes this cannot re-derive (see resume).
 func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatua.Step, path Path, progress ForkState, base map[string]any) (flow, error) {
 	forkCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)

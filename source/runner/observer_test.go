@@ -57,17 +57,13 @@ func trailOf(ctx context.Context) []string {
 	return slices.Clone(trail)
 }
 
-func engineWith(t *testing.T, opts ...Option) *Engine {
+func engineWith(t *testing.T, opts ...Option) *served {
 	t.Helper()
-	e, err := NewEngine(NewRegistry(), nil, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return e
+	return newServed(t, NewRegistry(), nil, NewMemoryStore(), opts...)
 }
 
 func TestWithObserverRefusesNil(t *testing.T) {
-	if _, err := NewEngine(NewRegistry(), nil, WithObserver(nil)); err != ErrNilObserver {
+	if _, err := NewRunner(NewRegistry(), nil, NewMemoryStore(), WithObserver(nil)); err != ErrNilObserver {
 		t.Fatalf("err = %v, want ErrNilObserver", err)
 	}
 }
@@ -305,7 +301,7 @@ func requireBalanced(t *testing.T, log *eventLog) {
 }
 
 // observedEngine is storeEngine with log registered as its Observer.
-func observedEngine(t *testing.T, handlers map[string]Handler, store Store, log *eventLog) (*Engine, *tickerClock) {
+func observedEngine(t *testing.T, handlers map[string]Handler, store Store, log *eventLog) (*served, *tickerClock) {
 	t.Helper()
 	return storeEngine(t, handlers, store, WithObserver(log))
 }
@@ -345,7 +341,39 @@ func TestObserversAreToldEachAttemptOfARetriedStepWithTheFailureBeforeIt(t *test
 	}
 	run := log.runs[0]
 	if run.RunID != "run_1" || run.Workflow != "wf_policy" || run.WorkflowVersion != 1 || run.Trigger != "start" || run.Resumed {
-		t.Errorf("RunInfo = %+v, want run_1 of wf_policy v1, fired by start, fresh", run)
+		t.Errorf("RunInfo = %+v, want run_1 of wf_policy v1, fired by start, not resumed", run)
+	}
+}
+
+func TestAWalkCarryingOnAnInterruptedRunIsResumed(t *testing.T) {
+	handlers := standardHandlers(&recorder{})
+	send := handlers["component.mail.send@1"]
+	var engine *served
+	var interrupt atomic.Bool
+	interrupt.Store(true)
+	handlers["component.mail.send@1"] = func(ctx context.Context, f map[string]any) (map[string]any, error) {
+		if interrupt.CompareAndSwap(true, false) {
+			engine.halt()
+			return nil, ctx.Err()
+		}
+		return send(ctx, f)
+	}
+	store, _ := newTestStore()
+	log := &eventLog{}
+	engine, _ = observedEngine(t, handlers, store, log)
+
+	runID, err := engine.interrupted(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	if err != nil {
+		t.Fatalf("interrupted run: %v", err)
+	}
+	engine.serve()
+	if result, err := engine.Await(context.Background(), runID); err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Await = %s, %v", result.Status, err)
+	}
+	log.mu.Lock()
+	defer log.mu.Unlock()
+	if len(log.runs) != 2 || log.runs[0].Resumed || !log.runs[1].Resumed {
+		t.Errorf("runs = %+v, want two walks: the first not resumed, the one after the interruption resumed", log.runs)
 	}
 }
 
@@ -414,8 +442,8 @@ func TestAResumedRunTellsObserversNothingOfTheStepsItReplays(t *testing.T) {
 		"step+ done", "step- done succeeded",
 		"run- succeeded",
 	})
-	if !log.runs[1].Resumed || log.runs[0].Resumed {
-		t.Errorf("Resumed = %t then %t, want false then true", log.runs[0].Resumed, log.runs[1].Resumed)
+	if log.runs[0].Resumed || !log.runs[1].Resumed {
+		t.Errorf("Resumed = %t then %t, want false for the first walk and true for the walk after Resume", log.runs[0].Resumed, log.runs[1].Resumed)
 	}
 	if resumed := log.attempts[len(log.attempts)-1]; resumed.PreviousFailure != nil || resumed.Delay != 0 {
 		t.Errorf("first attempt after the resume = %+v, want no previous failure and no delay", resumed)
@@ -434,7 +462,7 @@ func TestACancelledRunFinishesEverythingItStarted(t *testing.T) {
 	log := &eventLog{}
 	engine, _ := observedEngine(t, handlers, nil, log)
 
-	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+	if result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
 	requireLines(t, log, []string{
@@ -478,7 +506,7 @@ steps:
     use: core.end@1
 `)
 
-	result, _ := engine.Run(ctx, def, startInput())
+	result, _ := engine.walkRun(ctx, def, startInput())
 	if result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
@@ -486,7 +514,7 @@ steps:
 	if done.Status != hatua.StepFailed || done.Error == nil || done.Error.Code != ErrorCodeCancelled {
 		t.Errorf("record of done = %s, %+v, want failed with code %s", done.Status, done.Error, ErrorCodeCancelled)
 	}
-	result, err := engine.Resume(context.Background(), "run_1")
+	result, err := engine.walkResume(context.Background(), "run_1")
 	if err != nil || result.Status != StatusSucceeded {
 		t.Fatalf("Resume = %+v, %v, want the unfinished run to resume and succeed", result, err)
 	}
@@ -506,7 +534,7 @@ func TestALostSessionFinishesEverythingItStartedWithTheRecordsMessage(t *testing
 	engine, c := observedEngine(t, handlers, store, log)
 	clock = c
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	requireLines(t, log, []string{
@@ -536,7 +564,7 @@ func TestARunCancelledDuringAttemptStartedCallsNoHandler(t *testing.T) {
 	log := &eventLog{attemptStarted: func(context.Context, AttemptInfo) { cancel() }}
 	engine, _ := observedEngine(t, handlers, store, log)
 
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 	if result.Status != StatusCancelled || !errors.Is(err, context.Canceled) {
 		t.Fatalf("Run = %s, %v; want cancelled", result.Status, err)
 	}
@@ -574,7 +602,7 @@ func TestASessionLostDuringAttemptStartedCallsNoHandler(t *testing.T) {
 	engine, c := observedEngine(t, handlers, store, log)
 	clock = c
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	if called.Load() {
@@ -600,7 +628,7 @@ func TestAHandlerPanicFinishesEverythingItStarted(t *testing.T) {
 	log := &eventLog{}
 	engine, _ := observedEngine(t, handlers, store, log)
 
-	if got := recovered(func() { _, _ = engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
+	if got := recovered(func() { _, _ = engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
 		t.Fatalf("Run panicked with %v, want the Handler's panic", got)
 	}
 	requireBalanced(t, log)
@@ -657,12 +685,12 @@ func TestARunRefusedBeforeItsWalkTellsObserversNothing(t *testing.T) {
 
 	unknown := startInput()
 	unknown.Trigger = "nope"
-	if _, err := engine.Run(context.Background(), def, unknown); !errors.Is(err, ErrUnknownTrigger) {
-		t.Fatalf("Run with an unknown trigger = %v", err)
+	if _, err := engine.Submit(context.Background(), def, unknown); !errors.Is(err, ErrUnknownTrigger) {
+		t.Fatalf("Submit with an unknown trigger = %v", err)
 	}
 	held := startSession(t, store, "run_1")
-	if _, err := engine.Run(context.Background(), def, startInput()); !errors.Is(err, ErrSessionHeld) {
-		t.Fatalf("Run on a held Session = %v", err)
+	if _, err := engine.Submit(context.Background(), def, startInput()); !errors.Is(err, ErrSubmitContended) {
+		t.Fatalf("Submit on a held Session with no run state = %v, want ErrSubmitContended", err)
 	}
 	_ = held.Close(context.Background())
 	if _, err := engine.Resume(context.Background(), "run_2"); !errors.Is(err, ErrNoRunState) {
@@ -700,20 +728,32 @@ func (s *valueStore) note(ctx context.Context, method string) {
 	}
 }
 
+// valueSession is a Session that notes its calls. A walk's first Commit marks
+// the run running and the Commit that creates the Run State is the submitter's;
+// both come before RunStarted and are not noted.
 type valueSession struct {
 	Session
-	store *valueStore
+	store   *valueStore
+	created bool
+	marked  bool
 }
 
 func (s *valueSession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
-	if expected != NoRunStateVersion {
+	switch {
+	case expected == NoRunStateVersion:
+		s.created = true
+	case !s.marked:
+		s.marked = true
+	default:
 		s.store.note(ctx, "Commit")
 	}
 	return s.Session.Commit(ctx, expected, state, change, entries)
 }
 
 func (s *valueSession) Close(ctx context.Context) error {
-	s.store.note(ctx, "Close")
+	if !s.created {
+		s.store.note(ctx, "Close")
+	}
 	return s.Session.Close(ctx)
 }
 
@@ -882,7 +922,7 @@ func TestCancellingARunReachesAHandlerUnderADetachedObserversContext(t *testing.
 	}
 	engine, _ := storeEngine(t, handlers, nil, WithObserver(detaching(t)))
 
-	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+	if result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
 	if want := []string{"run", "step lookup", "attempt lookup"}; !slices.Equal(trail, want) {
@@ -909,7 +949,7 @@ func TestALostSessionCancelsAHandlerUnderADetachedObserversContext(t *testing.T)
 	engine, c := storeEngine(t, handlers, store, WithObserver(detaching(t)))
 	clock = c
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	if !errors.Is(cause, ErrSessionLost) {
@@ -949,7 +989,7 @@ func (o nestingObserver) AttemptStarted(ctx context.Context, _ AttemptInfo) cont
 	return context.WithValue(ctx, o.key, "v")
 }
 
-func nestedObservedContext(e *Engine, base context.Context) context.Context {
+func nestedObservedContext(e *engine, base context.Context) context.Context {
 	ctx, _ := e.runStarted(base, RunInfo{})
 	ctx, _ = e.stepStarted(ctx, StepInfo{})
 	ctx, _ = e.stepStarted(ctx, StepInfo{})
@@ -962,7 +1002,7 @@ func TestAMissingKeyReachesTheBaseContextOnceThroughNestedObservedContexts(t *te
 		WithObserver(nestingObserver{key: "a"}),
 		WithObserver(nestingObserver{key: "b"}))
 	base := &countingContext{Context: context.Background()}
-	ctx := nestedObservedContext(e, base)
+	ctx := nestedObservedContext(e.engine, base)
 	if got := ctx.Value(ctxKey("absent")); got != nil {
 		t.Fatalf("absent key = %v, want nil", got)
 	}
@@ -992,13 +1032,13 @@ func TestADetachedObserversContextStillResolvesTheRunsAndEarlierObserversValues(
 }
 
 func BenchmarkObservedContextValue(b *testing.B) {
-	e, err := NewEngine(NewRegistry(), nil,
+	runner, err := NewRunner(NewRegistry(), nil, NewMemoryStore(),
 		WithObserver(nestingObserver{key: "a"}),
 		WithObserver(nestingObserver{key: "b"}))
 	if err != nil {
 		b.Fatal(err)
 	}
-	ctx := nestedObservedContext(e, context.Background())
+	ctx := nestedObservedContext(runner.engine, context.Background())
 	b.ResetTimer()
 	for b.Loop() {
 		ctx.Value(ctxKey("absent"))
@@ -1199,7 +1239,7 @@ func TestAHandlerPanicEndsTheRecordedStepAndRunFailed(t *testing.T) {
 	seen := &emissions{}
 	engine := recordEngine(t, handlers, WithRecorder(seen.emit), WithObserver(&eventLog{}))
 
-	if got := recovered(func() { _, _ = engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
+	if got := recovered(func() { _, _ = engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput()) }); got != "the handler broke" {
 		t.Fatalf("Run panicked with %v, want the Handler's panic", got)
 	}
 	final := seen.got[len(seen.got)-1]
@@ -1337,7 +1377,7 @@ func TestObserversSeeNoneOfTheStoresErrorTextInTheCauseOfALostSession(t *testing
 	obs := &causeObserver{}
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(obs))
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	obs.requireCauses(t, ErrSessionLost, storeErrorDetail, "RunFinished")
@@ -1377,7 +1417,7 @@ func TestObserversOfAnAttemptSeeNoneOfTheStoresErrorTextInTheCauseOfALostSession
 	obs := &causeObserver{}
 	engine, _ := storeEngine(t, handlers, checkpointLosingStore{inner}, WithObserver(obs))
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	if handlerCause == nil || !strings.Contains(handlerCause.Error(), storeErrorDetail) {
@@ -1409,7 +1449,7 @@ func TestObserversSeeNoneOfTheCallersCauseTextWhenTheRunIsCancelled(t *testing.T
 	obs := &causeObserver{}
 	engine, _ := storeEngine(t, handlers, nil, WithObserver(obs))
 
-	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+	if result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
 	if handlerCause == nil || handlerCause.Error() != detail {
@@ -1437,11 +1477,11 @@ func TestAPanickingLogHandlerCannotEscapeTheObserverGuard(t *testing.T) {
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithLogger(logger),
 		WithObserver(&recordingObserver{name: "bad", calls: &calls, panics: true}))
 
-	if got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) }); got != nil {
+	if got := recovered(func() { _, _ = engine.walkRun(context.Background(), def, startInput()) }); got != nil {
 		t.Fatalf("Run panicked with %v, want the Observer and log handler panics contained", got)
 	}
 	var err error
-	if got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+	if got := recovered(func() { _, err = engine.walkResume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
 	}
 }
@@ -1459,11 +1499,11 @@ func TestAPanickingClockCannotLeaveTheSessionOpen(t *testing.T) {
 	}
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(&eventLog{}), WithClock(clock))
 
-	if got := recovered(func() { _, _ = engine.Run(context.Background(), def, startInput()) }); got != "the clock broke" {
+	if got := recovered(func() { _, _ = engine.walkRun(context.Background(), def, startInput()) }); got != "the clock broke" {
 		t.Fatalf("Run panicked with %v, want the clock's panic", got)
 	}
 	var err error
-	if got := recovered(func() { _, err = engine.Resume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
+	if got := recovered(func() { _, err = engine.walkResume(context.Background(), "run_1") }); got != nil || errors.Is(err, ErrSessionHeld) {
 		t.Fatalf("Resume = %v, panic %v; want the Session released", err, got)
 	}
 }
@@ -1556,10 +1596,7 @@ func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResou
 	if err := reg.Register("component.mail.send@1", func(context.Context, map[string]any) (map[string]any, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
-	inner, err := NewEngine(reg, loadEngineManifests(t), WithRunContext(engineContextKeys), WithObserver(probe))
-	if err != nil {
-		t.Fatal(err)
-	}
+	inner := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), WithRunContext(engineContextKeys), WithObserver(probe))
 	def := loadDefinition(t, blockDefinition(` []`, `
   - id: lookup
     use: component.crm.lookup@1
@@ -1574,8 +1611,8 @@ func TestObserverOfARunFromAHandlerContextDoesNotSeeTheHandlersCheckpointOrResou
 			t.Errorf("%s saw %q, want %q", event, got, want)
 		}
 	}
-	if want := fmt.Sprintf("save=%v resources=false", ErrNoStore); handlerSees != want {
-		t.Errorf("inner Handler saw %q, want neither scope: %q", handlerSees, want)
+	if want := "save=<nil> resources=false"; handlerSees != want {
+		t.Errorf("inner Handler saw %q, want its own run's Checkpoint and no Resources: %q", handlerSees, want)
 	}
 	if got, found, err := LoadCheckpoint[string](outerCtx); err != nil || !found || got != "outer" {
 		t.Errorf("outer Checkpoint = %q, %t, %v; want it untouched", got, found, err)
@@ -1673,7 +1710,7 @@ func TestACancelCauseThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing
 	obs := &failureObserver{}
 	engine, _ := storeEngine(t, handlers, nil, WithObserver(obs), WithLogger(logging.Wrap(rec, logging.HandlerOptions{})))
 
-	if result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
+	if result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); result.Status != StatusCancelled {
 		t.Fatalf("status = %s, want cancelled", result.Status)
 	}
 	requireErrorType(t, obs, rec, ErrorCodeCancelled, secret)
@@ -1692,7 +1729,7 @@ func TestAStoreErrorThatIsATypedErrorLeavesItsTypeOutOfEventsAndLogs(t *testing.
 	obs := &failureObserver{}
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store, WithObserver(obs), WithLogger(logging.Wrap(rec, logging.HandlerOptions{})))
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), startInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	requireErrorType(t, obs, rec, ErrorCodeSessionLost, secret)

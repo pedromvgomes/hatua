@@ -55,9 +55,9 @@ func (o *everyEvent) AttemptStarted(ctx context.Context, i AttemptInfo) context.
 func (o *everyEvent) AttemptFinished(_ context.Context, e AttemptEnd)  { o.add(e) }
 func (o *everyEvent) Checkpointed(_ context.Context, i CheckpointInfo) { o.add(i) }
 
-// loggedEngine is an Engine whose log records are captured and whose events
+// loggedEngine is a Runner whose log records are captured and whose events
 // are kept.
-func loggedEngine(t *testing.T, handlers map[string]Handler, store Store) (*Engine, *logtest.Recorder, *everyEvent, *tickerClock) {
+func loggedEngine(t *testing.T, handlers map[string]Handler, store Store) (*served, *logtest.Recorder, *everyEvent, *tickerClock) {
 	t.Helper()
 	rec := logtest.New()
 	events := &everyEvent{}
@@ -202,7 +202,7 @@ func TestALostSessionLogsAFailedRunWithoutTheStoresText(t *testing.T) {
 	engine, rec, events, c := loggedEngine(t, handlers, store)
 	clock = c
 
-	if _, err := engine.Run(context.Background(), loadDefinition(t, guardedLookupDefinition), sentinelInput()); !errors.Is(err, ErrSessionLost) {
+	if _, err := engine.walkRun(context.Background(), loadDefinition(t, guardedLookupDefinition), sentinelInput()); !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
 	rec.RequireRecord(t, slog.LevelError, "run failed", map[string]any{"run_id": "run_1", "code": ErrorCodeSessionLost})

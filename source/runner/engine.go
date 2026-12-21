@@ -46,9 +46,9 @@ const DefaultMaxRunBranches = 64
 // about every third of that.
 const DefaultSessionTTL = 30 * time.Second
 
-// Errors an Engine reports before it runs anything.
+// Errors a Runner reports before it runs anything.
 var (
-	// ErrNilRegistry reports an Engine constructed without a Registry.
+	// ErrNilRegistry reports a Runner constructed without a Registry.
 	ErrNilRegistry = errors.New("runner: registry is nil")
 	// ErrNilLogger reports a nil logger given through WithLogger.
 	ErrNilLogger = errors.New("runner: logger is nil")
@@ -217,8 +217,8 @@ func (e *StepError) Error() string {
 // Unwrap exposes the cause.
 func (e *StepError) Unwrap() error { return e.Err }
 
-// Option configures an Engine.
-type Option func(*Engine)
+// Option configures a Runner. NewRunner takes every Option as a RunnerOption.
+type Option func(*engine)
 
 // WithFunctions makes the Host's expression functions callable from every
 // Template the engine resolves, alongside Hatua's core functions. A Host
@@ -227,34 +227,34 @@ type Option func(*Engine)
 // engine could report it. A function may be called from several Branches of a
 // concurrent fork at once, so it guards any state it keeps.
 func WithFunctions(host expressions.Registry) Option {
-	return func(e *Engine) { e.host = host }
+	return func(e *engine) { e.host = host }
 }
 
 // WithRunContext declares the Run Context keys the Host supplies, so the
 // validator accepts a `{{run.<k>}}` Reference to them. Without it every
 // `run.*` Reference names nothing and the definition is refused.
 func WithRunContext(keys []hatua.ContextKey) Option {
-	return func(e *Engine) { e.context = slices.Clone(keys) }
+	return func(e *engine) { e.context = slices.Clone(keys) }
 }
 
 // WithRepeatCeiling sets the most passes of its body a `core.repeat` runs per
 // entry into the loop; DefaultRepeatCeiling when not given. A loop whose
 // `until` still does not hold after that many passes fails the run with an
-// uncatchable *RepeatCeilingError. NewEngine refuses a ceiling below 1 or
+// uncatchable *RepeatCeilingError. NewRunner refuses a ceiling below 1 or
 // above 1048576 with ErrRepeatCeiling: a Run State holding a completed repeat
-// of more passes than that is refused on resume, so no Engine may complete one.
+// of more passes than that is refused on resume, so no Runner may complete one.
 func WithRepeatCeiling(n int) Option {
-	return func(e *Engine) { e.repeatCeiling = n }
+	return func(e *engine) { e.repeatCeiling = n }
 }
 
 // WithMaxConcurrentBranches sets how many Branches of one fork run at once;
 // DefaultMaxConcurrentBranches when not given. The bound applies per fork:
 // the Branches beyond it wait for a slot, so Branches of a fork may overlap
 // but are never guaranteed to, and a Branch must not wait on a sibling's
-// progress: one that does blocks until the run's context ends. NewEngine
+// progress: one that does blocks until the run's context ends. NewRunner
 // refuses a bound below 1 with ErrMaxConcurrentBranches.
 func WithMaxConcurrentBranches(n int) Option {
-	return func(e *Engine) { e.maxConcurrentBranches = n }
+	return func(e *engine) { e.maxConcurrentBranches = n }
 }
 
 // WithMaxRunBranches sets how many Branch goroutines one run keeps alive at
@@ -267,16 +267,16 @@ func WithMaxConcurrentBranches(n int) Option {
 // always progresses and the bound cannot deadlock. For the same reason a
 // Branch must not wait on a sibling's progress (a Handler polling for an
 // effect a sibling's Handler produces, or a rendezvous between siblings): one
-// that does blocks until the run's context ends. NewEngine refuses a budget below 1 with ErrMaxRunBranches.
+// that does blocks until the run's context ends. NewRunner refuses a budget below 1 with ErrMaxRunBranches.
 func WithMaxRunBranches(n int) Option {
-	return func(e *Engine) { e.maxRunBranches = n }
+	return func(e *engine) { e.maxRunBranches = n }
 }
 
 // WithLogger sets the logger the engine writes its own diagnostics to;
-// logging.Discard() when not given. NewEngine refuses a nil logger with
+// logging.Discard() when not given. NewRunner refuses a nil logger with
 // ErrNilLogger.
 func WithLogger(logger *logging.Logger) Option {
-	return func(e *Engine) { e.logger = logger }
+	return func(e *engine) { e.logger = logger }
 }
 
 // WithStore makes every run persist its Run State and journal through store,
@@ -284,14 +284,14 @@ func WithLogger(logger *logging.Logger) Option {
 // run persists nothing, and a Handler's LoadCheckpoint finds nothing and its
 // SaveCheckpoint fails with ErrNoStore.
 func WithStore(store Store) Option {
-	return func(e *Engine) { e.store = store }
+	return func(e *engine) { e.store = store }
 }
 
 // WithSealer gives the engine the Sealer for the values of `kind: secret`
-// fields. NewEngine refuses a nil Sealer, including a typed nil pointer held in
+// fields. NewRunner refuses a nil Sealer, including a typed nil pointer held in
 // the interface, with ErrNilSealer.
 func WithSealer(s Sealer) Option {
-	return func(e *Engine) {
+	return func(e *engine) {
 		if holdsNil(s) {
 			e.nilSealer = true
 			return
@@ -316,15 +316,15 @@ func holdsNil(v any) bool {
 
 // WithSessionTTL sets how long a run's Execution Session holds the run
 // without a renewal; DefaultSessionTTL when not given. The run renews it about
-// every ttl/3. NewEngine refuses a ttl of zero or less with ErrSessionTTL.
+// every ttl/3. NewRunner refuses a ttl of zero or less with ErrSessionTTL.
 func WithSessionTTL(ttl time.Duration) Option {
-	return func(e *Engine) { e.sessionTTL = ttl }
+	return func(e *engine) { e.sessionTTL = ttl }
 }
 
 // withSessionClock makes the Execution Session's keepalive tick on clock's
 // tickers. A nil clock leaves the system clock in place.
 func withSessionClock(clock resourceClock) Option {
-	return func(e *Engine) {
+	return func(e *engine) {
 		if clock != nil {
 			e.sessionClock = clock
 		}
@@ -335,12 +335,13 @@ func withSessionClock(clock resourceClock) Option {
 // Handler the engine calls, through Use. Without it Use fails with
 // ErrNoResources.
 func WithResources(r *Resources) Option {
-	return func(e *Engine) { e.resources = r }
+	return func(e *engine) { e.resources = r }
 }
 
-// Engine runs Workflow Definitions against the Handlers a Host registered.
+// engine executes Workflow Definitions against the Handlers a Host registered,
+// on behalf of a Runner.
 //
-// An Engine executes the root Board's Steps in order, descending into each
+// An engine executes the root Board's Steps in order, descending into each
 // container it reaches and running each Block a Step calls. Every Step on the
 // root Board and on every Block it reaches, however deeply nested, must be one
 // the engine interprets — `core.fork`, `core.repeat`,
@@ -350,10 +351,10 @@ func WithResources(r *Resources) Option {
 // there is refused before anything runs, so a run never stops halfway because
 // it reached something it cannot execute.
 //
-// An Engine is safe for concurrent use: each Run builds its own Scope, and
-// every Scope shares the Engine's function registry, which nothing writes to
-// once NewEngine returns.
-type Engine struct {
+// An engine is safe for concurrent use: each run builds its own Scope, and
+// every Scope shares the engine's function registry, which nothing writes to
+// once newEngine returns.
+type engine struct {
 	registry  *Registry
 	manifests []hatua.Manifest
 	byUse     map[string]hatua.Manifest
@@ -389,7 +390,7 @@ type Engine struct {
 	// resources is what every Handler reaches through Use, or nil.
 	resources *Resources
 	// logger is where the engine writes its own diagnostics, as WithLogger
-	// gave it; never nil once NewEngine returns.
+	// gave it; never nil once newEngine returns.
 	logger *logging.Logger
 	// observers are the Observers WithObserver registered, in order, and
 	// nilObserver records that it was given a nil one.
@@ -397,7 +398,7 @@ type Engine struct {
 	nilObserver bool
 }
 
-// NewEngine returns an Engine that executes Steps with reg's Handlers and
+// newEngine returns an engine that executes Steps with reg's Handlers and
 // validates every definition against manifests, the Host's own, which must
 // declare every non-core verb a definition uses. The core verbs resolve
 // through hatua.CoreManifests; a Host manifest under a core verb wins over
@@ -415,11 +416,11 @@ type Engine struct {
 // with a core function. It returns an error wrapping ErrDuplicateManifest
 // when two of manifests declare the same use: the later would silently replace
 // the earlier, and with it the earlier's `secret` annotations.
-func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engine, error) {
+func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
 	}
-	e := &Engine{
+	e := &engine{
 		registry:              reg,
 		manifests:             cloneManifests(manifests),
 		byUse:                 make(map[string]hatua.Manifest, len(manifests)),
@@ -491,7 +492,7 @@ func NewEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*Engi
 	return e, nil
 }
 
-// cloneManifests returns a deep copy of manifests, so the Engine's field
+// cloneManifests returns a deep copy of manifests, so the Runner's field
 // declarations, which decide what the record masks, cannot be changed through
 // slices the Host still holds.
 func cloneManifests(manifests []hatua.Manifest) []hatua.Manifest {
@@ -528,17 +529,26 @@ type RunInput struct {
 	Trigger string
 	// Payload is what the Trigger delivered, addressed as
 	// `triggers.<Trigger>.…`.
+	//
+	// A Runner persists the Payload in the Run State as given, in plaintext, in
+	// the Host's Store. It seals only the fields a Component Manifest declares
+	// `kind: secret`; a credential a Handler needs belongs in such a field, or
+	// the Host encrypts it in its Store.
 	Payload map[string]any
 	// Run is the Host's Run Context, addressed as `run.<k>`.
+	//
+	// A Runner persists the Run Context in the Run State as given, in
+	// plaintext, in the Host's Store, and never seals it. A credential belongs
+	// in a `kind: secret` field, or the Host encrypts it in its Store.
 	Run map[string]any
 	// Now is the instant dt.now() reads throughout the run. The zero value
 	// means the system clock, read once when the run starts.
 	Now time.Time
 }
 
-// Run executes def's root Board once.
+// run executes def's root Board once.
 //
-// Before any Step runs, Run refuses the definition, returning a zero Result
+// Before any Step runs, run refuses the definition, returning a zero Result
 // and an error, when:
 //
 //   - in.RunID is empty: ErrNoRunID;
@@ -555,7 +565,7 @@ type RunInput struct {
 //     `core.schedule` and in.Payload has no `at` datetime: *PayloadError;
 //   - a root variable's Template value does not resolve: *VariableError;
 //   - with a Store, a `kind: secret` field holding a non-blank value cannot
-//     be sealed — the Engine has no Sealer, or its Sealer refuses the value:
+//     be sealed — the Runner has no Sealer, or its Sealer refuses the value:
 //     *SecretFieldError matching ErrSecretUnsealable;
 //   - with a Store, the definition does not load again from its YAML source
 //     (it has no name, say), so Resume could never reload it;
@@ -655,8 +665,8 @@ type RunInput struct {
 // so its Handlers are handed the values a Resume of it hands them, and holds
 // an Execution Session for its whole length,
 // renewed about every third of its ttl, and closed when the run ends — a
-// Handler's panic included, which Run lets through once it has stopped the
-// renewal and closed the Session, making no final commit. It
+// Handler's panic included, which Run lets through once it has committed the
+// run failed, stopped the renewal and closed the Session. It
 // creates the run's Run State at Version 0, holding def as YAML source with
 // its secret fields sealed, when the run started, the Trigger, the Run
 // Context, the run's instant and the seeded variables, and commits it again, one Version higher each time, at
@@ -688,54 +698,25 @@ type RunInput struct {
 // the Step it runs, as IdempotencyKey and Attempt read them, the Step's
 // Checkpoint when the run has a Store, and the Resources WithResources gave.
 //
-// With WithObserver, the Engine's Observers are told of the run once Steps
+// With WithObserver, the Runner's Observers are told of the run once Steps
 // have started, never of a run refused before them, and of each Step it runs,
 // each attempt of a Host Step and each Checkpoint a Handler saves (see
 // Observer). Each Started event has its Finished event however the work ends:
 // succeeded, failed, cancelled, on a lost Session or unwound by a panic.
-func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
+func (e *engine) run(ctx context.Context, def hatua.Definition, in RunInput) (Result, error) {
 	if in.RunID == "" {
 		return Result{}, ErrNoRunID
 	}
 	ctx, end := enterRun(ctx, in.RunID)
 	defer end()
 	setWorkflow(ctx, def)
-	handlers, err := e.check(def)
+	prep, err := e.prepare(def, in)
 	if err != nil {
 		return Result{}, err
 	}
-	if e.store != nil {
-		if def, err = roundTrip(def, in.RunID); err != nil {
-			return Result{}, err
-		}
-		if handlers, err = e.check(def); err != nil {
-			return Result{}, err
-		}
-	}
-	at := slices.IndexFunc(def.Triggers, func(t hatua.Trigger) bool { return t.ID == in.Trigger })
-	if at < 0 {
-		return Result{}, fmt.Errorf("%w: %q", ErrUnknownTrigger, in.Trigger)
-	}
-	if err := checkPayload(def.Triggers[at], in.Payload); err != nil {
-		return Result{}, err
-	}
-
+	def = prep.def
 	triggerKey.Set(ctx, in.Trigger)
-	scope := newScope(e.functions)
-	scope.SetTrigger(in.Trigger, in.Payload)
-	scope.SetRun(in.Run)
-	now := in.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	scope.SetNow(now)
-	for _, v := range def.Vars {
-		value, err := seedValue(scope, v)
-		if err != nil {
-			return Result{}, err
-		}
-		scope.SetVar(v.Key, value)
-	}
+	scope, now := prep.scope, prep.now
 
 	ctx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
@@ -748,22 +729,79 @@ func (e *Engine) Run(ctx context.Context, def hatua.Definition, in RunInput) (Re
 			return Result{}, err
 		}
 	}
-	return e.walk(ctx, def, in, handlers, scope, persist, false, nil)
+	return e.walk(ctx, def, in, prep.handlers, scope, persist, false, nil)
 }
 
-// observed reports whether the Engine has an Observer. Without one no event
+// prepared is a definition the Runner has accepted for a run, and the run's
+// starting Scope.
+type prepared struct {
+	// def is the definition the run executes: the reload from YAML on a Runner
+	// with a Store.
+	def      hatua.Definition
+	handlers map[string]Handler
+	scope    *Scope
+	// now is the instant dt.now() reads throughout the run.
+	now time.Time
+}
+
+// prepare makes every refusal Run makes before a Step runs and before any
+// Execution Session starts: the definition's, the Trigger's and the payload's,
+// and a root variable's that does not resolve. It returns the definition, the
+// Handlers it checked and the Scope seeded with the Trigger, the Run Context,
+// the run's instant and the root variables. Submit holds a definition to the
+// same checks, so a run it queues is one Run would have started.
+func (e *engine) prepare(def hatua.Definition, in RunInput) (prepared, error) {
+	handlers, err := e.check(def)
+	if err != nil {
+		return prepared{}, err
+	}
+	if e.store != nil {
+		if def, err = roundTrip(def, in.RunID); err != nil {
+			return prepared{}, err
+		}
+		if handlers, err = e.check(def); err != nil {
+			return prepared{}, err
+		}
+	}
+	at := slices.IndexFunc(def.Triggers, func(t hatua.Trigger) bool { return t.ID == in.Trigger })
+	if at < 0 {
+		return prepared{}, fmt.Errorf("%w: %q", ErrUnknownTrigger, in.Trigger)
+	}
+	if err := checkPayload(def.Triggers[at], in.Payload); err != nil {
+		return prepared{}, err
+	}
+
+	scope := newScope(e.functions)
+	scope.SetTrigger(in.Trigger, in.Payload)
+	scope.SetRun(in.Run)
+	now := in.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	scope.SetNow(now)
+	for _, v := range def.Vars {
+		value, err := seedValue(scope, v)
+		if err != nil {
+			return prepared{}, err
+		}
+		scope.SetVar(v.Key, value)
+	}
+	return prepared{def: def, handlers: handlers, scope: scope, now: now}, nil
+}
+
+// observed reports whether the Runner has an Observer. Without one no event
 // is built, so a run reads its clock exactly as its record does.
-func (e *Engine) observed() bool {
+func (e *engine) observed() bool {
 	return len(e.observers) > 0
 }
 
 // walk runs def's root Board against scope, persisting through persist, and
 // ends the run: its final commit, then the Session let go when persist holds
 // one, and the Result built. in names the run in its record, and resumed
-// whether it carries on a stored Run State. Run and Resume both end here, so a
-// resumed run finishes exactly as a fresh one does.
+// is RunInfo.Resumed. A walk of a run's first start and a walk that carries on
+// a stored Run State both end here, so they finish alike.
 //
-// The run is told to the Engine's Observers from here, the one place a Result
+// The run is told to the Runner's Observers from here, the one place a Result
 // exists: RunStarted first, and the run then executes under the context it
 // returned, which every commit and the Session's close derive from. The
 // Session's keepalive is running before RunStarted, so the Session is renewed
@@ -772,9 +810,12 @@ func (e *Engine) observed() bool {
 // renewing persist's Session, which walk takes over; when it is nil walk starts
 // one on the context it is given.
 // RunFinished follows once the Session is released and the record has ended. A
-// Handler's panic, which walk lets through, still releases the Session and is
-// told as a failed run.
-func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool, keepalive func()) (Result, error) {
+// Handler's panic, which walk lets through, is told as a failed run, and a run
+// with a Session that has not reached its final commit is committed failed
+// before the Session is released, so it stops being due as a failed Step's run
+// does and a Resume carries it on. Without that commit the run stays running,
+// and every worker that takes it again panics again.
+func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, handlers map[string]Handler, scope *Scope, persist *persister, resumed bool, keepalive func()) (Result, error) {
 	info := RunInfo{RunID: in.RunID, Workflow: def.ID, WorkflowVersion: def.Version, Trigger: in.Trigger, Resumed: resumed}
 	// The cleanup is deferred before anything that calls Host code (the clock,
 	// the recorder newRecord reaches, RunStarted, the log handler), so a panic from
@@ -799,10 +840,21 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	// rather than a panic unwinding it.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
+	// final reports the walk has reached its final commit, which a panic out of
+	// it, or out of anything after it, does not make again.
+	final := false
 	var began time.Time
 	var own []context.Context
 	var rec *record
 	defer func() {
+		if !ended && !final && persist.session != nil {
+			// A Store that panics here leaves the run running, and the
+			// Session is still released.
+			func() {
+				defer func() { _ = recover() }()
+				_ = persist.finish(ctx, StatusFailed)
+			}()
+		}
 		release()
 		if !ended {
 			if rec != nil {
@@ -856,6 +908,7 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 		result.Status = StatusFailed
 	}
 	if persist.session != nil {
+		final = true
 		// The run's own lost Session is not written through again. A run whose final
 		// commit fails has not durably recorded its end, whatever that end
 		// was, and another worker may already own it, so it fails as a lost
@@ -869,9 +922,6 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 				}
 			}
 		}
-		// The Session is let go before the record ends, so a Host acting on
-		// the finished record WithRecorder hands it finds the run free.
-		release()
 	}
 	stopped := ownedStop(err, persist.runOwner())
 	switch {
@@ -887,6 +937,14 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	if result.Status == StatusSucceeded && result.Ended {
 		result.Outcome = persist.endedWith()
 	}
+	// The Result is kept before the Session's Close, the recorder, the
+	// Observers or the log handler runs, so a panic out of one still leaves the
+	// worker the Result of the run its final commit stored, rather than a
+	// failure the Store contradicts.
+	persist.keep(result)
+	// The Session is let go before the record ends, so a Host acting on the
+	// finished record WithRecorder hands it finds the run free.
+	release()
 	rec.end(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
 	end.Status, end.FinishedAt = result.Execution.Status, rec.finished
@@ -897,11 +955,11 @@ func (e *Engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	return result, err
 }
 
-// openSession starts the Execution Session of p's run on the Engine's Store
+// openSession starts the Execution Session of p's run on the Runner's Store
 // and creates the run's Run State at Version 0. A Session started for a Run
 // State it could not create is closed again. The keepalive renewing the
 // Session is started by walk, before the run's Observers are told RunStarted.
-func (e *Engine) openSession(ctx context.Context, p *persister) error {
+func (e *engine) openSession(ctx context.Context, p *persister) error {
 	session, err := e.store.StartSession(ctx, p.runID, e.sessionTTL)
 	if err != nil {
 		return fmt.Errorf("runner: run %q: start execution session: %w", p.runID, err)
@@ -1006,7 +1064,7 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 //
 // It returns the Handler for every Host verb on those Boards, looked up once,
 // so the run executes exactly the Handlers it checked.
-func (e *Engine) check(def hatua.Definition) (map[string]Handler, error) {
+func (e *engine) check(def hatua.Definition) (map[string]Handler, error) {
 	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context, Functions: e.hostSpecs})
 	if len(validity.All) > 0 {
 		return nil, &InvalidDefinitionError{Diagnostics: validity.All}

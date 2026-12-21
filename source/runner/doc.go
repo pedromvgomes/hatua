@@ -47,13 +47,13 @@
 // Every run produces its record, a Workflow Execution (hatua.Execution), built
 // while the run proceeds rather than reconstructed after it: each Step's
 // status, resolved inputs, output, duration and failure, and each pass of a
-// loop on its own. Engine.Run returns it as Result.Execution, and WithRecorder
+// loop on its own. Await returns it as Result.Execution, and WithRecorder
 // hands the Host a copy at every change, so a run can be watched as it goes.
 //
 // # Persistence and resume
 //
 // A Store (store.go) is what a Host implements to keep a run beyond its
-// worker: WithStore makes each run take an Execution Session on it, and
+// worker: each run takes an Execution Session on it, and
 // commit a RunState (runstate.go) and the journal entries each succeeded
 // Step adds, atomically, through Session.Commit. NewMemoryStore
 // (memorystore.go) is the in-memory implementation, for tests and short-lived
@@ -63,7 +63,7 @@
 // one, and a lost session or a failed Commit ends the run failed with code
 // session_lost, which no `core.try` catches.
 //
-// Engine.Resume (resume.go) carries on a run that did not finish. It walks
+// A Runner (runner.go) carries on a run that did not finish. It walks
 // the definition again from the root by Path, replaying the recorded output
 // of every Step that succeeded and running the rest, so each Step runs at
 // least once. A Handler passes an external system IdempotencyKey, stable
@@ -73,7 +73,17 @@
 // Nothing in a Store encrypts what it is given. A Sealer (seal.go) is the
 // port a Host supplies, through WithSealer, for the values of `kind: secret`
 // fields; NewAESGCMSealer (aesgcm.go) is the default, AES-256-GCM over a
-// keyring the Host holds.
+// keyring the Host holds. Only those fields are sealed: the Payload and the
+// Run Context are persisted as given, in plaintext.
+//
+// # Queueing runs
+//
+// A Runner (runner.go) queues runs on a Store instead of executing them in
+// the caller. Submit validates a definition, commits the run's Run State with the Schedule ScheduleQueued and
+// returns its id; a RunInput.RunID is an idempotency key, and an id that
+// exists returns that run. Resume puts a failed run back on the queue and
+// refuses a succeeded one with ErrRunFinished, and Await returns the Result of
+// a run the Runner ended, for the WithAwaitRetention most recent.
 //
 // # Observing a run
 //
@@ -113,8 +123,8 @@
 //
 //	resources := runner.NewResources()
 //	err := runner.Register(resources, Claude, runner.SemaphoreGuard(4, time.Minute, client))
-//	engine, err := runner.NewEngine(reg, manifests,
-//		runner.WithStore(store), runner.WithResources(resources))
+//	rn, err := runner.NewRunner(reg, manifests, store,
+//		runner.WithResources(resources))
 //
 //	// inside a Handler:
 //	err := runner.Use(ctx, Claude, func(ctx context.Context, c *ClaudeClient) error {

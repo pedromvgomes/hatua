@@ -96,7 +96,7 @@ func (o *observer) requireClosed(t *testing.T) {
 func TestEachConcurrentBranchSeesItsOwnStepAndTheRunsIdentity(t *testing.T) {
 	gate := newBarrier(3)
 	obs := &observer{}
-	engine := newEngine(t, obs.handlers(sendHandlers(func(_ context.Context, to string) error {
+	engine := newTestEngine(t, obs.handlers(sendHandlers(func(_ context.Context, to string) error {
 		return gate.arrive()
 	})))
 	def := loadDefinition(t, twoVarDefinition(`
@@ -127,6 +127,21 @@ func TestEachConcurrentBranchSeesItsOwnStepAndTheRunsIdentity(t *testing.T) {
 	obs.requireClosed(t)
 }
 
+func TestAStepOfARunWalkedInPlaceSeesTheRunsIdentityAndTrigger(t *testing.T) {
+	obs := &observer{}
+	engine := newTestEngine(t, obs.handlers(standardHandlers(&recorder{})))
+
+	if result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("walkRun = %s, %v", result.Status, err)
+	}
+	for _, c := range obs.calls {
+		if c.runID != "run_1" || c.workflow != "wf_flow" || c.version != "1" || c.trigger != "start" {
+			t.Errorf("step %q saw %+v, want run_1, wf_flow, version 1 and trigger start", c.step, c)
+		}
+	}
+	obs.requireClosed(t)
+}
+
 func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) {
 	obs := &observer{}
 	failures := 1
@@ -140,7 +155,7 @@ func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) 
 		}
 		return out, err
 	}
-	engine := newEngine(t, handlers)
+	engine := newTestEngine(t, handlers)
 	def := loadDefinition(t, blockDefinition(`
   - id: greet
     name: Greet
@@ -186,7 +201,7 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 			_, _ = inner(ctx, f)
 			return nil, errors.New("refused")
 		}
-		engine := newEngine(t, handlers)
+		engine := newTestEngine(t, handlers)
 		result, _ := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
 		if result.Status != StatusFailed {
 			t.Fatalf("status = %s, want failed", result.Status)
@@ -204,8 +219,8 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 			cancel()
 			return nil, c.Err()
 		}
-		engine := newEngine(t, handlers)
-		result, _ := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
+		engine := newTestEngine(t, handlers)
+		result, _ := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput())
 		if result.Status != StatusCancelled {
 			t.Fatalf("status = %s, want cancelled", result.Status)
 		}
@@ -216,23 +231,22 @@ func TestEveryNodeIsClosedWhenTheRunFailsOrIsCancelled(t *testing.T) {
 func TestAResumeStartsNodesOnlyForTheStepsItRuns(t *testing.T) {
 	obs := &observer{}
 	handlers := obs.handlers(standardHandlers(&recorder{}))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	var engine *served
 	interrupted := true
 	inner := handlers["component.mail.send@1"]
 	handlers["component.mail.send@1"] = func(c context.Context, f map[string]any) (map[string]any, error) {
 		if interrupted {
 			interrupted = false
-			cancel()
+			engine.halt()
 			return nil, c.Err()
 		}
 		return inner(c, f)
 	}
 	store, _ := newSpyStore()
-	engine, _ := storeEngine(t, handlers, store)
+	engine, _ = storeEngine(t, handlers, store)
 	def := loadDefinition(t, flowDefinition)
-	if result, _ := engine.Run(ctx, def, startInput()); result.Status != StatusCancelled {
-		t.Fatalf("interrupted run = %s, want cancelled", result.Status)
+	if _, err := engine.interrupted(context.Background(), def, startInput()); err != nil {
+		t.Fatalf("interrupted run: %v", err)
 	}
 	first := len(obs.calls)
 

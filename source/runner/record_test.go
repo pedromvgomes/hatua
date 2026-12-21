@@ -76,7 +76,7 @@ func stepRun(t *testing.T, steps []hatua.StepRun, id string) hatua.StepRun {
 }
 
 // recordEngine is an engine over handlers, with opts after the Run Context.
-func recordEngine(t *testing.T, handlers map[string]Handler, opts ...Option) *Engine {
+func recordEngine(t *testing.T, handlers map[string]Handler, opts ...Option) *served {
 	t.Helper()
 	reg := NewRegistry()
 	for verb, h := range handlers {
@@ -84,10 +84,7 @@ func recordEngine(t *testing.T, handlers map[string]Handler, opts ...Option) *En
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	engine, err := NewEngine(reg, loadEngineManifests(t), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, loadEngineManifests(t), NewMemoryStore(), append([]Option{WithRunContext(engineContextKeys)}, opts...)...)
 	return engine
 }
 
@@ -156,15 +153,15 @@ func TestRecordMarksEachStateChangeAsTheRunProceeds(t *testing.T) {
 	if want := (hatua.TriggerFired{ID: "start", Payload: map[string]any{"name": "Ada"}}); final.Trigger == nil || !reflect.DeepEqual(*final.Trigger, want) {
 		t.Fatalf("trigger = %+v, want %+v", final.Trigger, want)
 	}
-	if final.StartedAt != "2026-01-02T03:04:05.001Z" || final.FinishedAt != "2026-01-02T03:04:05.008Z" || final.DurationMS != 7 {
-		t.Fatalf("started %s, finished %s, took %vms; want 05.001, 05.008 and 7ms", final.StartedAt, final.FinishedAt, final.DurationMS)
+	if final.StartedAt != "2026-01-02T03:04:05.002Z" || final.FinishedAt != "2026-01-02T03:04:05.012Z" || final.DurationMS != 10 {
+		t.Fatalf("started %s, finished %s, took %vms; want 05.002, 05.012 and 10ms", final.StartedAt, final.FinishedAt, final.DurationMS)
 	}
 	if running := seen.got[0]; running.FinishedAt != "" || running.DurationMS != 0 {
 		t.Fatalf("a running record finished at %q after %vms, want neither", running.FinishedAt, running.DurationMS)
 	}
 	lookup := stepRun(t, final.Steps, "lookup")
-	if lookup.DurationMS != 1 {
-		t.Fatalf("lookup took %vms, want 1", lookup.DurationMS)
+	if lookup.DurationMS != 2 {
+		t.Fatalf("lookup took %vms, want 2", lookup.DurationMS)
 	}
 	if want := map[string]any{"name": "Ada"}; !reflect.DeepEqual(lookup.ResolvedInput, want) {
 		t.Fatalf("lookup resolved_input = %#v, want %#v", lookup.ResolvedInput, want)
@@ -258,21 +255,6 @@ func TestRecordCarriesNoOutcomeForACoreEndDeclaringNone(t *testing.T) {
 	}
 	if strings.Contains(string(text), "\noutcome:") {
 		t.Fatalf("record writes an outcome:\n%s", text)
-	}
-}
-
-func TestRecordRefusesARunWithoutARunID(t *testing.T) {
-	seen := &emissions{}
-	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
-	in := startInput()
-	in.RunID = ""
-
-	result, err := engine.Run(context.Background(), loadDefinition(t, endEarlyDefinition), in)
-	if !errors.Is(err, ErrNoRunID) {
-		t.Fatalf("err = %v, want ErrNoRunID", err)
-	}
-	if !reflect.DeepEqual(result, Result{}) || len(seen.got) != 0 {
-		t.Fatalf("result = %+v after %d emissions, want the zero Result and none", result, len(seen.got))
 	}
 }
 
@@ -484,7 +466,7 @@ func TestRecordMarksAPanickedLoopBodyFailedAtEveryLevel(t *testing.T) {
 			in := startInput()
 			in.Payload = map[string]any{"items": []any{"a"}}
 
-			if recovered(func() { engine.Run(context.Background(), loadDefinition(t, tc.definition), in) }) == nil {
+			if recovered(func() { engine.walkRun(context.Background(), loadDefinition(t, tc.definition), in) }) == nil {
 				t.Fatal("Run returned, want the Handler's panic to unwind it")
 			}
 			if len(seen.got) == 0 {
@@ -542,7 +524,7 @@ func TestRecordEndsALoopWhoseRecorderPanicsOnItsFirstSnapshotOfAnIteration(t *te
 	in := startInput()
 	in.Payload = map[string]any{"items": []any{"a"}}
 
-	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
+	if recovered(func() { engine.walkRun(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
 		t.Fatal("Run returned, want the recorder's panic to unwind it")
 	}
 	x := seen.got[len(seen.got)-1]
@@ -569,7 +551,7 @@ func TestRecordKeepsAPassClosedWhenTheClockPanicsEndingIt(t *testing.T) {
 	in := startInput()
 	in.Payload = map[string]any{"items": []any{"a"}}
 
-	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
+	if recovered(func() { engine.walkRun(context.Background(), loadDefinition(t, eachMailDefinition), in) }) == nil {
 		t.Fatal("Run returned, want the clock's panic to unwind it")
 	}
 	x := seen.got[len(seen.got)-1]
@@ -587,7 +569,7 @@ func TestRecordKeepsTheEnclosingPassWhenTheRecorderPanicsClosingAnInnerOne(t *te
 	in := startInput()
 	in.Payload = map[string]any{"items": []any{"a"}}
 
-	if recovered(func() { engine.Run(context.Background(), loadDefinition(t, nestedEachDefinition), in) }) == nil {
+	if recovered(func() { engine.walkRun(context.Background(), loadDefinition(t, nestedEachDefinition), in) }) == nil {
 		t.Fatal("Run returned, want the recorder's panic to unwind it")
 	}
 	x := seen.got[len(seen.got)-1]
@@ -861,14 +843,12 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 		t.Fatalf("Register: %v", err)
 	}
 	seen := &emissions{}
-	engine, err := NewEngine(reg, append(manifests, vault...), WithRunContext(engineContextKeys), WithRecorder(seen.emit))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, append(manifests, vault...), NewMemoryStore(), WithRunContext(engineContextKeys), WithSealer(newSecretsSealer(t)), WithRecorder(seen.emit))
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b"}}
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, vaultDefinition), in)
+	def := loadDefinition(t, vaultDefinition)
+	result, err := engine.Run(context.Background(), def, in)
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -902,6 +882,37 @@ func TestRecordNeverHoldsTheValueOfASecretField(t *testing.T) {
 	}
 }
 
+func TestMaskedReplacesTheWholeValueOfASecretFieldOfAnyShape(t *testing.T) {
+	manifest := hatua.Manifest{Fields: []hatua.Field{
+		{Kind: "text", K: "url"},
+		{Kind: "secret", K: "token"},
+		{Kind: "secret", K: "object"},
+		{Kind: "secret", K: "list"},
+		{Kind: "secret", K: "unset"},
+	}}
+	resolved := map[string]any{
+		"url":    "https://vault.example/Ada",
+		"token":  "s3cr3t-token",
+		"object": map[string]any{"nested": "s3cr3t-nested"},
+		"list":   []any{"s3cr3t-item", map[string]any{"deep": "s3cr3t-deep"}},
+	}
+
+	got := masked(resolved, manifest)
+
+	want := map[string]any{
+		"url":    "https://vault.example/Ada",
+		"token":  SecretPlaceholder,
+		"object": SecretPlaceholder,
+		"list":   SecretPlaceholder,
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("masked = %#v, want %#v", got, want)
+	}
+	if resolved["token"] != "s3cr3t-token" {
+		t.Errorf("masked changed its input: token = %#v", resolved["token"])
+	}
+}
+
 func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	vault, err := hatua.LoadManifests([]byte(vaultManifest))
 	if err != nil {
@@ -915,16 +926,10 @@ func TestTheRunStateKeepsEveryAccountWithItsSecretFieldsMasked(t *testing.T) {
 	}
 	store, _ := newSpyStore()
 	sealer := newTestSealer(t, map[string][]byte{"k1": testKey(1)}, "k1")
-	engine, err := NewEngine(reg, append(loadEngineManifests(t), vault...), WithRunContext(engineContextKeys), WithStore(store), WithSealer(sealer))
-	if err != nil {
-		t.Fatalf("NewEngine: %v", err)
-	}
+	engine := newServed(t, reg, append(loadEngineManifests(t), vault...), store, WithRunContext(engineContextKeys), WithSealer(sealer))
 	in := startInput()
 	in.Payload = map[string]any{"name": "Ada", "items": []any{"https://vault.example/b", "https://vault.example/c"}}
-	// Only text is sealed, so a definition persisted holds text in every
-	// secret field.
 	def := loadDefinition(t, vaultDefinition)
-	def.Steps[0].With["extra"] = "s3cr3t-extra"
 	if _, err := engine.Run(context.Background(), def, in); err != nil {
 		t.Fatalf("Run: %v", err)
 	}
@@ -1027,7 +1032,7 @@ func TestRecordMarksTheStepACancelledRunInterruptedFailed(t *testing.T) {
 	}
 	engine := recordEngine(t, handlers)
 
-	result, _ := engine.Run(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
+	result, _ := engine.walkRun(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if result.Status != StatusCancelled {
 		t.Fatalf("status = %q, want cancelled", result.Status)
 	}
@@ -1052,7 +1057,7 @@ func TestRecordMarksTheStepACancelledRunStoppedBeforeFailed(t *testing.T) {
 	seen := &emissions{}
 	engine := recordEngine(t, handlers, WithRecorder(seen.emit))
 
-	result, _ := engine.Run(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
+	result, _ := engine.walkRun(ctx, loadDefinition(t, controlFlowDefinition), controlInput(true))
 	if result.Status != StatusCancelled {
 		t.Fatalf("status = %q, want cancelled", result.Status)
 	}
@@ -1103,7 +1108,7 @@ steps:
           - { id: other, use: component.mail.send@1, with: { to: nobody } }
 `)
 
-	result, err := engine.Run(ctx, def, startInput())
+	result, err := engine.walkRun(ctx, def, startInput())
 	if result.Status != StatusCancelled {
 		t.Fatalf("result = %+v, err = %v; want the run cancelled", result, err)
 	}
@@ -1340,7 +1345,7 @@ func TestRecordListsOnlyTheCallWhenARunIsCancelledInsideABlock(t *testing.T) {
     use: component.crm.lookup@1
     with: { name: Ada }`))
 
-	result, _ := engine.Run(ctx, def, startInput())
+	result, _ := engine.walkRun(ctx, def, startInput())
 	if result.Status != StatusCancelled {
 		t.Fatalf("status = %q, want cancelled", result.Status)
 	}
@@ -1513,7 +1518,7 @@ func TestTheRecordOfACancelledRunCarriesNoneOfTheCancelCause(t *testing.T) {
 			}
 			engine := recordEngine(t, handlers, WithRecorder(emit))
 
-			result, err := engine.Run(ctx, loadDefinition(t, cancelCauseDefinition), startInput())
+			result, err := engine.walkRun(ctx, loadDefinition(t, cancelCauseDefinition), startInput())
 			if result.Status != StatusCancelled || !errors.Is(err, cause) || !strings.Contains(err.Error(), hostCause) {
 				t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
 			}
@@ -1535,20 +1540,6 @@ func TestTheRecordOfACancelledRunCarriesNoneOfTheCancelCause(t *testing.T) {
 			}
 		})
 	}
-}
-
-func TestTheRecordOfARunPastItsDeadlineCarriesNoneOfTheDeadlineCause(t *testing.T) {
-	cause := errors.New(hostCause)
-	ctx, cancel := context.WithDeadlineCause(context.Background(), time.Now().Add(-time.Second), cause)
-	defer cancel()
-	seen := &emissions{}
-	engine := recordEngine(t, standardHandlers(&recorder{}), WithRecorder(seen.emit))
-
-	result, err := engine.Run(ctx, loadDefinition(t, flowDefinition), startInput())
-	if result.Status != StatusCancelled || !errors.Is(err, cause) {
-		t.Fatalf("Run = %s, %v; want cancelled with the cause in the error", result.Status, err)
-	}
-	checkNoCauseRecorded(t, append(seen.got, result.Execution), `the run's deadline passed before step "lookup"`)
 }
 
 // checkRunError fails the test unless x carries the error want, and the Step
@@ -1731,7 +1722,7 @@ func TestRecordNamesTheRunsOwnLostSessionWithAFixedMessage(t *testing.T) {
 	}
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, flowDefinition), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput())
 	if !errors.Is(err, ErrSessionLost) {
 		t.Fatalf("err = %v, want a lost Session", err)
 	}
@@ -1746,7 +1737,7 @@ func TestRecordOfARunWhoseFinalCommitFailsCarriesTheStepsOwnError(t *testing.T) 
 	refuseLast(store, 3)
 	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, failDefinition(hatua.FailVerb)), startInput())
+	result, err := engine.walkRun(context.Background(), loadDefinition(t, failDefinition(hatua.FailVerb)), startInput())
 	var failed *failError
 	if !errors.Is(err, ErrSessionLost) || !errors.As(err, &failed) {
 		t.Fatalf("err = %v, want the lost Session joined with the fail", err)
@@ -1766,12 +1757,12 @@ func TestRecordOfARunThatSucceededButWhoseFinalCommitFailsNamesTheLostSession(t 
 	// counts them.
 	reference, _ := newSpyStore()
 	counted, _ := storeEngine(t, standardHandlers(&recorder{}), reference)
-	if _, err := counted.Run(context.Background(), def, startInput()); err != nil {
+	if _, err := counted.walkRun(context.Background(), def, startInput()); err != nil {
 		t.Fatalf("counting run: %v", err)
 	}
 	refuseLast(store, len(reference.accepted())-1)
 
-	result, err := engine.Run(context.Background(), def, startInput())
+	result, err := engine.walkRun(context.Background(), def, startInput())
 	if !errors.Is(err, ErrSessionLost) || result.Status != StatusFailed {
 		t.Fatalf("Run = %s, %v; want failed as a lost Session", result.Status, err)
 	}
@@ -1787,7 +1778,7 @@ func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 		{ID: "split", Use: hatua.ForkVerb, Branches: branches},
 		{ID: "after", Use: "component.crm.lookup@1"},
 	}}
-	engine := &Engine{clock: tickingClock(), emit: emit}
+	engine := &engine{clock: tickingClock(), emit: emit}
 	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, engine.clock(), func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 
@@ -1888,31 +1879,6 @@ func TestConcurrentWalksRecordTheirOwnPassesAndEmitOneCopyAtATime(t *testing.T) 
 	}
 }
 
-func TestAnEngineWithoutAStoreRunsAStepWhoseInputCannotBeEncoded(t *testing.T) {
-	def := loadDefinition(t, `
-id: wf_inf
-name: Inf
-version: 1
-status: published
-triggers:
-  - id: start
-    use: core.manual@1
-steps:
-  - id: send
-    use: component.mail.send@1
-    with: { to: a, extra: .inf }
-`)
-	harness := newResumeHarness("")
-	engine, _ := storeEngine(t, harness.handlers(), nil)
-	result, err := engine.Run(context.Background(), def, startInput())
-	if err != nil || result.Status != StatusSucceeded {
-		t.Fatalf("Run = %s, %v; want it to succeed without a Store", result.Status, err)
-	}
-	if n := len(harness.calls); n != 1 {
-		t.Errorf("Handler calls = %v, want one", harness.calls)
-	}
-}
-
 func TestARecordHasNoAccountForAStepItsListDoesNotHold(t *testing.T) {
 	r := &record{root: newFrame(nil)}
 	absent := hatua.Step{ID: "absent", Use: "component.mail.send@1"}
@@ -1930,5 +1896,27 @@ func TestARecordHasNoAccountForAStepItsListDoesNotHold(t *testing.T) {
 	defer r.mu.Unlock()
 	if account := r.accountLocked(w, absent, true); account != nil {
 		t.Errorf("accountLocked = %v, want nil", account)
+	}
+}
+
+// A run's record starts when its first walk does, so the time a queued run
+// waited for a worker is in neither its start nor its duration.
+func TestARecordOfAQueuedRunStartsWhenItsWalkDoes(t *testing.T) {
+	var offset atomic.Int64
+	base := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	clock := func() time.Time { return base.Add(time.Duration(offset.Load())) }
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithClock(clock))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	offset.Store(int64(time.Hour))
+	serve(t, runner)
+
+	result := awaitRun(t, "run_1", runner)
+	if result.Status != StatusSucceeded {
+		t.Fatalf("run = %q, %v; want succeeded", result.Status, result.Err)
+	}
+	if want := "2026-01-02T04:04:05.000Z"; result.Execution.StartedAt != want {
+		t.Fatalf("started_at = %s, want %s", result.Execution.StartedAt, want)
 	}
 }

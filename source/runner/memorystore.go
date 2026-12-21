@@ -1,7 +1,7 @@
 package runner
 
 import (
-	"cmp"
+	"container/list"
 	"context"
 	"fmt"
 	"slices"
@@ -23,7 +23,10 @@ import (
 // run the store does not know, for one — leaves nothing behind once it ends.
 //
 // A single mutex guards every run, so each Commit is atomic and a Session's
-// validity is judged at the instant of the call it guards.
+// validity is judged at the instant of the call it guards. Due walks only the
+// runs whose Schedule is queued or running, oldest change first, and stops at
+// limit: a poll costs O(limit + h) for h due runs a live Session holds,
+// however many finished or parked runs the store keeps.
 type MemoryStore struct {
 	now func() time.Time
 
@@ -33,9 +36,15 @@ type MemoryStore struct {
 	// holder that has expired still sits here until a new Session replaces it
 	// or Forget removes it; a closed one is removed as it closes.
 	holders map[string]*memorySession
-	// changes counts the Schedule changes the store has recorded; each run
-	// keeps the count of its latest, which orders Due.
-	changes int64
+	// due holds the id of every stored run whose Schedule is ScheduleQueued or
+	// ScheduleRunning, and of no other, in the order of their latest Schedule
+	// change, oldest at the front. A Commit that changes a run's Schedule
+	// removes its element and appends a new one when the Schedule it moves to
+	// is due, so the list stays in order without a sort; Forget removes it.
+	// Each such run's memoryRun.due is its element.
+	due *list.List
+	// dueVisits counts the elements of due that Due has examined.
+	dueVisits int
 }
 
 var _ Store = (*MemoryStore)(nil)
@@ -55,7 +64,7 @@ func WithMemoryStoreClock(clock func() time.Time) MemoryStoreOption {
 
 // NewMemoryStore returns an empty MemoryStore.
 func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
-	s := &MemoryStore{now: time.Now, runs: map[string]*memoryRun{}, holders: map[string]*memorySession{}}
+	s := &MemoryStore{now: time.Now, runs: map[string]*memoryRun{}, holders: map[string]*memorySession{}, due: list.New()}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -64,9 +73,11 @@ func NewMemoryStore(opts ...MemoryStoreOption) *MemoryStore {
 
 // memoryRun is everything stored for one run.
 type memoryRun struct {
-	state       *RunState
-	schedule    Schedule
-	changedAt   int64
+	state    *RunState
+	schedule Schedule
+	// due is the run's element in MemoryStore.due, nil while its Schedule is
+	// not due.
+	due         *list.Element
 	journal     []JournalEntry
 	checkpoints map[Path][]byte
 }
@@ -90,6 +101,20 @@ func (s *MemoryStore) StartSession(ctx context.Context, runID string, ttl time.D
 	return session, nil
 }
 
+// Lookup implements Store.
+func (s *MemoryStore) Lookup(ctx context.Context, runID string) (Schedule, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return "", false, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	run := s.runs[runID]
+	if run == nil || run.state == nil {
+		return "", false, nil
+	}
+	return run.schedule, true, nil
+}
+
 // Forget removes everything stored for runID: its Run State, its journal and
 // its Checkpoints. It refuses with ErrSessionHeld while a live Session holds
 // the run; a Session that has lapsed is lost for good, as a takeover would
@@ -103,6 +128,9 @@ func (s *MemoryStore) Forget(runID string) error {
 		}
 		delete(s.holders, runID)
 	}
+	if run := s.runs[runID]; run != nil && run.due != nil {
+		s.due.Remove(run.due)
+	}
 	delete(s.runs, runID)
 	return nil
 }
@@ -115,26 +143,14 @@ func (s *MemoryStore) Due(ctx context.Context, _ time.Time, limit int) ([]string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := s.now()
-	// due holds the oldest eligible runs seen so far, ordered by schedule change
-	// and then by id, and never more than limit of them once each candidate is
-	// placed: a binary search finds where a run goes, its insert shifts at most
-	// limit ids, and whatever sorts at or past limit is cut off at once. A poll
-	// over n runs costs O(n log limit) comparisons and holds at most limit+1
-	// ids, and a limit of zero or below cuts every candidate.
-	order := func(a, b string) int {
-		return cmp.Or(cmp.Compare(s.runs[a].changedAt, s.runs[b].changedAt), cmp.Compare(a, b))
-	}
 	var due []string
-	for id, run := range s.runs {
-		if run.state == nil || (run.schedule != ScheduleQueued && run.schedule != ScheduleRunning) {
-			continue
-		}
+	for e := s.due.Front(); e != nil && len(due) < limit; e = e.Next() {
+		s.dueVisits++
+		id := e.Value.(string)
 		if holder := s.holders[id]; holder != nil && holder.live(now) {
 			continue
 		}
-		at, _ := slices.BinarySearchFunc(due, id, order)
-		due = slices.Insert(due, at, id)
-		due = due[:max(0, min(len(due), limit))]
+		due = append(due, id)
 	}
 	return due, nil
 }
@@ -181,17 +197,17 @@ func (m *memorySession) guard(ctx context.Context) error {
 }
 
 // Load implements Session.
-func (m *memorySession) Load(ctx context.Context) (RunState, error) {
+func (m *memorySession) Load(ctx context.Context) (RunState, Schedule, error) {
 	m.store.mu.Lock()
 	defer m.store.mu.Unlock()
 	if err := m.guard(ctx); err != nil {
-		return RunState{}, err
+		return RunState{}, "", err
 	}
 	run := m.store.run(m.runID, false)
 	if run == nil || run.state == nil {
-		return RunState{}, ErrNoRunState
+		return RunState{}, "", ErrNoRunState
 	}
-	return run.state.clone(), nil
+	return run.state.clone(), run.schedule, nil
 }
 
 // Commit implements Session. Every check runs before anything is written, so a
@@ -226,8 +242,14 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	cloned := state.clone()
 	run.state = &cloned
 	if run.schedule != change.Schedule {
-		m.store.changes++
-		run.schedule, run.changedAt = change.Schedule, m.store.changes
+		run.schedule = change.Schedule
+		if run.due != nil {
+			m.store.due.Remove(run.due)
+			run.due = nil
+		}
+		if run.schedule == ScheduleQueued || run.schedule == ScheduleRunning {
+			run.due = m.store.due.PushBack(m.runID)
+		}
 	}
 	for _, entry := range entries {
 		run.journal = append(run.journal, entry.clone())

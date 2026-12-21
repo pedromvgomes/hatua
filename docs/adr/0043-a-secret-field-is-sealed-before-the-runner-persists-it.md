@@ -30,8 +30,16 @@ open. The context is there because a **Host** may seal through a key service. Th
 sealed form is a string that survives the YAML round-trip. Every resume executes the snapshot the run persisted, so a value
 is opened at the position it was sealed at for the life of the run.
 
-**What is sealed.** The UTF-8 bytes of the field's string value. A blank or absent value holds no secret and is left as it
-is.
+**What is sealed.** A string is sealed as its UTF-8 bytes. Any other value the field holds (a map, a list, a number, a
+boolean) is sealed as its YAML encoding, written by the encoder that writes the rest of the definition into the Run State,
+and its sealed form is prefixed with `yaml:`, which is outside the base64url alphabet, so a sealed string never starts with
+it. Opening a `yaml:` value decodes the YAML with the decoder the SDK reloads the definition with, so the field holds the
+value every other field reloads as: a whole number stays an integer and a whole number written as a float stays a float.
+JSON is not used: `encoding/json` writes a whole float without its exponent, which the YAML decoder reads back as an
+integer, so a secret field would reach its **Handler** with types no other field has. A value with no YAML encoding, such
+as one whose `MarshalYAML` fails, is refused rather than persisted. A blank or absent value holds no secret and is left as it is.
+The prefix itself is not sealed; it says how to decode the plaintext and tells nothing of it, and the **Store** is trusted
+for integrity (below).
 
 **No Sealer, no persisted secret.** A run whose definition has a non-blank secret field and whose engine has no **Sealer**
 refuses to persist it, rather than store the value in plaintext.
