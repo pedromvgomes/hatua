@@ -1296,8 +1296,9 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 // it started itself is a failure like any other. A run cancelled during a
 // wait between attempts stops with a *cancelError naming the try.
 //
-// `attempts` or `backoff_ms` that do not resolve fail the try before its body
-// runs, with a *StepError naming the try, which this try does not catch.
+// `attempts` or `backoff_ms` that do not resolve, or `attempts` above the
+// engine's repeat ceiling, fail the try before its body runs, with a
+// *StepError naming the try, which this try does not catch.
 //
 // The try is traced once, after the region that completed it, with no output:
 // its failure is a binding for the handler, not something a later Step reads.
@@ -1336,11 +1337,14 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
+		// The ceiling bounds how long one try may hold its worker, and keeps
+		// the conversion to int defined on every platform.
+		n := numberField(fields, "attempts")
+		if n > float64(b.engine.repeatCeiling) {
+			return flowNext, b.fail(step, fmt.Errorf("runner: %s attempts %v is above the ceiling of %d", hatua.TryVerb, n, b.engine.repeatCeiling))
+		}
 		b.record.input(b.walk, step, fields)
-		// The clamp keeps the conversion to int defined: an out-of-range
-		// float64 converts to whatever the platform makes of it, which can be
-		// a budget of one.
-		attempts = int(min(max(1, numberField(fields, "attempts")), 1e18))
+		attempts = int(max(1, n))
 		backoffMS = min(max(0, numberField(fields, "backoff_ms")), 1e18)
 		b.persist.enterTry(path, attempts, backoffMS, masked(fields, b.engine.byUse[step.Use]))
 	}

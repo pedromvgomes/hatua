@@ -162,8 +162,17 @@ type Runner struct {
 	// woken is the runs a Signal's or a wake timer's wake named since Serve last
 	// read it, guarded by wokenMu: Serve takes the set as it reads the wake, so
 	// a wake meant for one run makes Serve poll again for that run alone.
-	wokenMu sync.Mutex
-	woken   map[string]bool
+	// stopping, also guarded by wokenMu, is set while a Serve whose context is
+	// done drains its workers: that Serve reads no more wakes, so an id
+	// recorded then would stay in the set until Serve returns.
+	wokenMu  sync.Mutex
+	woken    map[string]bool
+	stopping bool
+	// endHandled, nil outside tests, is called by Serve's loop each time it
+	// has handled a worker's end, with the run and whether that end polls. It
+	// is a test seam: it lets a test wait for Serve's decision rather than
+	// sleep past it.
+	endHandled func(runID string, polled bool)
 	// hooks holds a token for each error-hook call that has not returned, and
 	// holds WithMaxConcurrentRuns of them: a report that finds it full is
 	// dropped rather than given a goroutine of its own.
@@ -517,13 +526,14 @@ func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[str
 }
 
 // wakeFor wakes a Serve running on the Runner for the run runID. A Runner
-// that is not serving records nothing, so a Host signalling runs it never
-// serves does not grow the set; a Serve that starts later polls at once.
-// serving is read under wokenMu, which Serve holds as it clears both on
-// return, so a wake racing that return cannot leave an id behind it.
+// that is not serving, or whose Serve is draining its workers to return,
+// records nothing, so a Host signalling runs it never serves does not grow
+// the set; a Serve that starts later polls at once. serving and stopping are
+// read under wokenMu, which Serve holds as it sets stopping and as it clears
+// both on return, so a wake racing either cannot leave an id behind it.
 func (r *Runner) wakeFor(runID string) {
 	r.wokenMu.Lock()
-	if r.serving.Load() {
+	if r.serving.Load() && !r.stopping {
 		if r.woken == nil {
 			r.woken = map[string]bool{}
 		}

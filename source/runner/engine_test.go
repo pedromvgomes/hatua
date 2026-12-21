@@ -2204,16 +2204,31 @@ func TestEngineTryRetriesItsBodyUntilItSucceeds(t *testing.T) {
 	}
 }
 
-func TestEngineTryRetriesItsBodyWhenAttemptsIsBeyondTheIntRange(t *testing.T) {
+func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheRepeatCeiling(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+	def := loadDefinition(t, tryDefinition("{ attempts: 1e20 }", lookupBody))
 
-	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 1e20 }", lookupBody)), startInput())
+	run, _, _, err := runUnchecked(t, engine, def)
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+		t.Fatalf("err = %v, want a *StepError at guard", err)
+	}
+	if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+		t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+	}
+}
+
+func TestEngineTryAcceptsAttemptsEqualToTheRepeatCeiling(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy"), errors.New("busy")), WithRepeatCeiling(3))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 3 }", lookupBody)), startInput())
 	if err != nil {
 		t.Fatalf("Run: %v", err)
 	}
-	if want := []string{"count", "count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
-		t.Fatalf("trace = %v, want the body retried and the handler never run", traceOf(result))
+	if want := []string{"count", "count", "count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want the body run all three attempts", traceOf(result))
 	}
 }
 
@@ -2430,7 +2445,7 @@ func TestEngineTryWhoseHandlerFailsFailsWithTheHandlersError(t *testing.T) {
 func TestEngineTryNeverCatchesABreachedRepeatCeiling(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(), WithRepeatCeiling(2))
-	def := loadDefinition(t, tryDefinition("{ attempts: 3 }", `
+	def := loadDefinition(t, tryDefinition("{ attempts: 2 }", `
       - id: loop
         use: core.repeat@1
         until: "{{false}}"

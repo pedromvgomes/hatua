@@ -1062,6 +1062,12 @@ func TestASignalledRunEndingBesideASpareSlotIsCarriedOnAndAnotherRunsEndDoesNotP
 	// interval.
 	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(3),
 		WithSchedulerClock((&manualClock{}).clock()))
+	type endOf struct {
+		runID  string
+		polled bool
+	}
+	ends := make(chan endOf, 3)
+	runner.endHandled = func(runID string, polled bool) { ends <- endOf{runID, polled} }
 	serve(t, runner)
 	t.Cleanup(func() { relA(); relB() })
 	ctx := context.Background()
@@ -1087,17 +1093,27 @@ func TestASignalledRunEndingBesideASpareSlotIsCarriedOnAndAnotherRunsEndDoesNotP
 	if result := awaitRun(t, "run_b", runner); result.Status != StatusSucceeded {
 		t.Fatalf("run_b = %s, want succeeded", result.Status)
 	}
-	// run_b's worker reports its end after it keeps its Result; the wait gives
-	// Serve the time to handle it.
-	time.Sleep(20 * time.Millisecond)
+	// run_b's worker reports its end after it keeps its Result, so Await
+	// returning does not mean Serve has handled that end; the seam does.
+	if end := <-ends; end.runID != "run_b" || end.polled {
+		t.Fatalf("end handled = %+v, want run_b's, with no poll: the wake named run_a alone", end)
+	}
 	if got := store.dues.Load(); got != dues {
 		t.Fatalf("Due called %d times at run_b's end, want none: the wake named run_a alone", got-dues)
 	}
 	relA()
-	scheduleReaches(t, memory, "run_a", ScheduleSucceeded)
-	if got := store.dues.Load(); got <= dues {
-		t.Fatalf("Due called %d times at run_a's end, want the poll its wake left", got-dues)
+	if end := <-ends; end.runID != "run_a" || !end.polled {
+		t.Fatalf("end handled = %+v, want run_a's, with the poll its wake left", end)
 	}
+	// The seam is called before the poll it decided on, so the count is read
+	// at the end of the worker that poll started, which no poll follows.
+	if end := <-ends; end.runID != "run_a" || end.polled {
+		t.Fatalf("end handled = %+v, want the carried-on run_a's, with no poll", end)
+	}
+	if got := store.dues.Load(); got != dues+1 {
+		t.Fatalf("Due called %d times at run_a's end, want exactly the one poll its wake left", got-dues)
+	}
+	scheduleReaches(t, memory, "run_a", ScheduleSucceeded)
 }
 
 func TestServeReturningLeavesNoWokenRun(t *testing.T) {
@@ -1105,7 +1121,8 @@ func TestServeReturningLeavesNoWokenRun(t *testing.T) {
 	release := make(chan struct{})
 	rel := sync.OnceFunc(func() { close(release) })
 	store := &holdingStore{Store: memory, hold: map[string]holdAt{"run_a": {ScheduleParked, release}}}
-	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock((&manualClock{}).clock()))
+	clock := &manualClock{}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
 	stop := serve(t, runner)
 	t.Cleanup(rel)
 	ctx := context.Background()
@@ -1114,18 +1131,22 @@ func TestServeReturningLeavesNoWokenRun(t *testing.T) {
 		t.Fatalf("Submit: %v", err)
 	}
 	scheduleReaches(t, memory, "run_a", ScheduleParked)
+	// The poll timer is the only timer: a signal-only park arms none. Serve
+	// stops it only as it enters its shutdown, so its stopping says Serve is
+	// draining.
+	eventually(t, "the poll timer to be armed", func() bool { return len(clock.pending()) == 1 })
 
 	// run_a's worker is held, so Serve's shutdown waits for it and reads no
-	// wake meanwhile: a Signal it sends then stays in the woken set.
+	// wake meanwhile.
 	stopped := make(chan struct{})
 	go func() { stop(); close(stopped) }()
-	eventually(t, "a wake Serve no longer reads", func() bool {
-		if err := runner.Signal(ctx, "run_a", "approval", nil, WithSignalID("sig_1")); err != nil {
-			t.Fatalf("Signal: %v", err)
-		}
-		time.Sleep(10 * time.Millisecond)
-		return len(wokenRuns(runner)) > 0
-	})
+	eventually(t, "Serve to enter its shutdown", func() bool { return len(clock.pending()) == 0 })
+	if err := runner.Signal(ctx, "run_a", "approval", nil, WithSignalID("sig_1")); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	if got := wokenRuns(runner); len(got) != 0 {
+		t.Fatalf("woken runs while Serve drains = %v, want none", got)
+	}
 	rel()
 	<-stopped
 	if got := wokenRuns(runner); len(got) != 0 {

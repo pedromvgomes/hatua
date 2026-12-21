@@ -27,7 +27,7 @@ workflow:
   steps:
     - id: guard
       use: core.try@1
-      with: { attempts: 3 }
+      with: { attempts: 2 }
       steps:
         - id: loop
           use: core.repeat@1
