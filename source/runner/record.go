@@ -634,21 +634,34 @@ func (r *record) closePass(w *walk, pass *iterationEntry, mark func()) {
 	r.changed()
 }
 
-// end closes the record: the run's status, its outcome, why it failed, when it
-// finished, and every Step still pending skipped. failure is the error that
-// stopped a run that did not succeed, recorded as outcome records it on a
-// Step, so the run's `error` is the one its failing Step carries and is
-// redacted alike.
-//
-// A run that waits has not finished: the record is `waiting`, with no
-// `finished_at`, and every Step it has not reached stays pending.
+// end closes the record, as settle does, and hands the Host the closed record.
 func (r *record) end(status Status, ended map[string]any, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.settleLocked(status, ended, failure)
+	r.changed()
+}
+
+// settle closes the record without handing the Host anything: the run's
+// status, its outcome, why it failed, when it finished, and every Step still
+// pending skipped. failure is the error that stopped a run that did not
+// succeed, recorded as outcome records it on a Step, so the run's `error` is
+// the one its failing Step carries and is redacted alike. announce hands the
+// Host the settled record.
+//
+// A run that waits has not finished: the record is `waiting`, with no
+// `finished_at`, and every Step it has not reached stays pending.
+func (r *record) settle(status Status, ended map[string]any, failure error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.settleLocked(status, ended, failure)
+}
+
+// settleLocked is settle for a caller holding mu.
+func (r *record) settleLocked(status Status, ended map[string]any, failure error) {
 	r.finished = r.clock()
 	if status == StatusWaiting {
 		r.status = hatua.RunWaiting
-		r.changed()
 		return
 	}
 	r.outcome = copyMap(ended)
@@ -659,7 +672,6 @@ func (r *record) end(status Status, ended map[string]any, failure error) {
 		_, r.err = outcome(failure, r.lost(failure), r.owner)
 	}
 	r.root.skipPending()
-	r.changed()
 }
 
 // skipPending marks every entry still pending skipped, in every pass of every

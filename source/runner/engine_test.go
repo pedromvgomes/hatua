@@ -4170,3 +4170,43 @@ func TestEngineRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 		})
 	}
 }
+
+// A recorder panicking on the waiting record runs after the final commit
+// stored the run parked, so Await reports the run waiting with its record, and
+// the panic goes to the error hook alone.
+func TestARecorderPanicOnTheWaitingRecordLeavesAwaitReportingTheParkedRun(t *testing.T) {
+	store := NewMemoryStore()
+	reported := make(chan error, 4)
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}),
+		WithSchedulerClock((&manualClock{}).clock()),
+		WithRecorder(func(x hatua.Execution) {
+			if x.Status == hatua.RunWaiting {
+				panic("the recorder broke")
+			}
+		}),
+		WithErrorHook(func(_ string, err error) { reported <- err }))
+	serve(t, runner)
+
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, parkDefinition(signalPark)), runInput("recorded"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	result := awaitRun(t, runID, runner)
+	if result.Status != StatusWaiting || result.Err != nil {
+		t.Fatalf("run = %s, %v; want waiting", result.Status, result.Err)
+	}
+	if result.Execution.RunID != runID || result.Execution.Status != hatua.RunWaiting {
+		t.Fatalf("Execution = %q, %s; want run %q waiting", result.Execution.RunID, result.Execution.Status, runID)
+	}
+	select {
+	case err := <-reported:
+		if !errors.Is(err, errPanicked) {
+			t.Fatalf("error hook = %v, want errPanicked", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the error hook was not told of the panic")
+	}
+	if got := scheduleOf(t, store, runID); got != ScheduleParked {
+		t.Fatalf("Schedule = %q, want %q", got, ScheduleParked)
+	}
+}

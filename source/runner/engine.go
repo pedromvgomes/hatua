@@ -855,8 +855,10 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 			closeSession(closeCtx, persist.session, e.sessionTTL)
 		})
 	}
-	// end is what RunFinished is told; ended reports the run reached its end
-	// rather than a panic unwinding it.
+	// end is what RunFinished is told; ended reports the run's record is
+	// settled, so a panic unwinding the walk before it is recorded as the run's
+	// failure and one after it, out of the recorder handed the final record,
+	// is not.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
 	// final reports the walk has reached its final commit, which a panic out of
@@ -966,13 +968,20 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	// The Session is let go before the record ends, so a Host acting on the
 	// finished record WithRecorder hands it finds the run free.
 	release()
-	rec.end(result.Status, result.Outcome, failure)
+	// The record is settled and the Result kept again with it before the
+	// recorder is handed the final record, so a recorder that panics on it
+	// still leaves the worker a Result carrying its Execution, and the deferred
+	// recovery does not rewrite as failed a run the Store holds as ended or
+	// parked.
+	rec.settle(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
+	persist.keep(result)
 	end.Status, end.FinishedAt = result.Execution.Status, rec.finished
 	if result.Status != StatusSucceeded {
 		end.Failure = observedFailure(failure, persist)
 	}
 	ended = true
+	rec.announce()
 	return result, err
 }
 
