@@ -225,6 +225,11 @@ type ForkState struct {
 
 // TryState is how far one `core.try` has run.
 type TryState struct {
+	// Attempt is the attempt the try's body is running, counted from 1. It is
+	// stored from the second attempt on, and a resumed try that is not handling
+	// carries on at it, so a park in the body does not restart the budget of
+	// `attempts`.
+	Attempt int `json:"attempt,omitempty"`
 	// Handling reports that the try's body failed its last attempt and its
 	// handler has started. A resumed try that is handling runs its handler
 	// and never its body again.
@@ -1326,15 +1331,21 @@ func (p *persister) leaveBody(w *walk, path Path) {
 }
 
 // retry drops everything the failed attempt of the try at path, on w, entered
-// beneath it, so a re-walk during the next attempt runs its body afresh. The
-// attempt numbers stay: they count across retries.
-func (p *persister) retry(w *walk, path Path) {
+// beneath it, so a re-walk during the next attempt runs its body afresh, and
+// enters that the try is on attempt. The attempt numbers stay: they count
+// across retries.
+func (p *persister) retry(w *walk, path Path, attempt int) {
 	if p == nil {
 		return
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.prune(w, path, false)
+	if p.state.Tries == nil {
+		p.state.Tries = map[Path]TryState{}
+	}
+	p.state.Tries[path] = TryState{Attempt: attempt}
+	p.track(path)
 }
 
 // handling enters that the try step at path, on w, is running its handler,

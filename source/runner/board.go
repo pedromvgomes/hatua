@@ -1308,11 +1308,13 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 //
 // A try the Run State holds as handling at path runs its handler again with
 // the failure it stored, resolving nothing and never running its body, the
-// record holding the try and its body as the handler started. Any
-// other try runs from its first attempt, with a fresh budget of `attempts`;
-// what its body already committed is replayed rather than run.
+// record holding the try and its body as the handler started. Any other try
+// carries on at the attempt the Run State stores for it, the first when it
+// stores none, against the same budget of `attempts`; what its body already
+// committed is replayed rather than run.
 func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	if state, ok := b.persist.tryAt(path); ok && state.Handling {
+	state, stored := b.persist.tryAt(path)
+	if stored && state.Handling {
 		b.record.restore(b.walk, state.Record)
 		return b.handle(ctx, scope, step, path, state.Error)
 	}
@@ -1327,9 +1329,10 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 	b.persist.enterBody(b.walk, path)
 	defer b.persist.leaveBody(b.walk, path)
 	var failure error
-	for attempt := 1; ; attempt++ {
-		if attempt > 1 {
-			b.persist.retry(b.walk, path)
+	start := max(1, state.Attempt)
+	for attempt := start; ; attempt++ {
+		if attempt > start {
+			b.persist.retry(b.walk, path, attempt)
 		}
 		b.record.attempt(b.walk, step)
 		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path)

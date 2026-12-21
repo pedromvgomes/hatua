@@ -395,7 +395,7 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.enterLoop("s", []any{"a"})
 	p.enterBody(nil, "s")
 	p.leaveBody(nil, "s")
-	p.retry(nil, "s")
+	p.retry(nil, "s", 2)
 	p.handling(nil, nil, hatua.Step{}, "s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
 	for name, err := range map[string]error{
