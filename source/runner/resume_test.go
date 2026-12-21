@@ -2943,3 +2943,95 @@ func TestResumeCarriesOnAForkInsideABlockCallFromTheBranchItStoppedIn(t *testing
 	checkResumed(t, h, wantCalls)
 	checkCommits(t, store, "run_1")
 }
+
+func TestResumeCarriesOnATrysAttemptStoredWithoutItsBudget(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: guard
+    use: core.try@1
+    with: { attempts: 2 }
+    steps:
+      - { id: try, use: component.mail.send@1, with: { to: attempt } }
+      - { id: first, use: core.wait@1, with: { for: 1000 } }
+      - { id: second, use: core.wait@1, with: { for: 1000 } }
+      - { id: boom, use: core.fail@1, with: { message: broke } }
+    handler:
+      - { id: handled, use: component.mail.send@1, with: { to: handled } }`)
+	storeRunState(t, p.store, loadDefinition(t, def), RunState{
+		RunID: "run_attempt", Trigger: "start",
+		Payload: startInput().Payload, Run: startInput().Run, Now: startInput().Now,
+		Vars:  map[string]any{"x": "base", "items": []any{"a", "b"}},
+		Tries: map[Path]TryState{"guard": {Attempt: 2}},
+	})
+
+	wantWaiting(t, p.resume("run_attempt"), map[string]hatua.StepStatus{"first": hatua.StepWaiting})
+	p.clock.advance(time.Second)
+	wantWaiting(t, p.resume("run_attempt"), map[string]hatua.StepStatus{"first": hatua.StepSucceeded, "second": hatua.StepWaiting})
+	p.clock.advance(time.Second)
+	result := p.resume("run_attempt")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"attempt", "handled"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v: the try's second attempt is its last", got, want)
+	}
+}
+
+func TestResumeOfAConcurrentBranchWhoseTryHoldsOnlyItsBudgetIsRefusedOnlyOnceTheTryHasProgress(t *testing.T) {
+	def := loadDefinition(t, concurrentDefinition(`
+          - id: guard
+            use: core.try@1
+            steps:
+              - { id: grow, use: core.set_var@1, with: { key: x, value: "{{var.x}}+" } }
+              - { id: ping, use: component.mail.send@1, with: { to: "{{var.x}}" } }
+            handler: [{ id: warn, use: component.mail.send@1, with: { to: warn } }]`))
+	want, wantCalls := reference(t, def)
+	if want.Status != StatusSucceeded {
+		t.Fatalf("reference run = %s, %v; want succeeded", want.Status, want.Err)
+	}
+	cases := []struct {
+		name    string
+		try     TryState
+		refused bool
+	}{
+		{"its budget", TryState{Attempts: 1, Input: map[string]any{}}, false},
+		{"a later attempt", TryState{Attempt: 2, Attempts: 2, Input: map[string]any{}}, true},
+		{"its handler", TryState{Attempts: 1, Input: map[string]any{}, Handling: true, Error: map[string]any{"message": "broke"}}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The second Branch has committed its first write, and the first
+			// has entered its try and committed nothing beneath it.
+			state := concurrentRunState([]int{0, 1}, map[Path]map[string]any{
+				"lookup":       {"customer": "cust-Ada"},
+				"split.mark_y": nil,
+			})
+			state.Run = startInput().Run
+			state.Tries = map[Path]TryState{"split.guard": tc.try}
+			store := NewMemoryStore()
+			storeRunState(t, store, def, state)
+			h := newResumeHarness("")
+			engine, _ := storeEngine(t, h.handlers(), store)
+
+			result, err := engine.Resume(context.Background(), "run_1")
+			if tc.refused {
+				var unresumable *UnresumableBranchError
+				if !errors.As(err, &unresumable) || unresumable.Path != "split.guard" {
+					t.Fatalf("Resume = %s, %v; want an *UnresumableBranchError at split.guard", result.Status, err)
+				}
+				return
+			}
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+			}
+			if !reflect.DeepEqual(result.Vars, want.Vars) {
+				t.Errorf("resumed vars =\n%#v\nwant the uninterrupted run's\n%#v", result.Vars, want.Vars)
+			}
+			calls := maps.Clone(wantCalls)
+			delete(calls, "lookup")
+			if !reflect.DeepEqual(h.calls, calls) {
+				t.Errorf("handler calls by path =\n%v\nwant\n%v", h.calls, calls)
+			}
+		})
+	}
+}

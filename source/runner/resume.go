@@ -457,6 +457,11 @@ func snapshot(runID, source string) (hatua.Definition, error) {
 //     variables are a snapshot a sibling's commit may take between a write and
 //     the commit of its success, as a Branch's are.
 //
+// A `core.try` the Run State holds only its budget for is no such position: a
+// re-walk runs its body from the first attempt against that budget, which
+// re-derives every write. A try is held of its own once it is handling or
+// past its first attempt, and otherwise only through what is held beneath it.
+//
 // A container holding no `core.set_var`, and a Block call that has completed,
 // writes none of the Branch's variables, and is resumed as anywhere else.
 // Forks and positions are checked in order, outermost Step first, so the same
@@ -478,9 +483,14 @@ func rederivable(def hatua.Definition, runID string, state RunState) error {
 	held := map[Path]struct{}{}
 	for _, keys := range []iter.Seq[Path]{
 		maps.Keys(state.Outputs), maps.Keys(state.Forks), maps.Keys(state.Loops),
-		maps.Keys(state.Tries), maps.Keys(state.Frames), maps.Keys(state.Attempts),
+		maps.Keys(state.Frames), maps.Keys(state.Attempts),
 	} {
 		for path := range keys {
+			held[path] = struct{}{}
+		}
+	}
+	for path, try := range state.Tries {
+		if try.Handling || try.Attempt > 1 {
 			held[path] = struct{}{}
 		}
 	}

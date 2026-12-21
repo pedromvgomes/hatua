@@ -237,8 +237,9 @@ type TryState struct {
 	// would retry against another budget than the one it started with.
 	Attempts  int     `json:"attempts,omitempty"`
 	BackoffMS float64 `json:"backoff_ms,omitempty"`
-	// Input is the try's fields as it resolved them on entry, which a resumed
-	// try records as its resolved input.
+	// Input is the try's fields as it resolved them on entry, every secret
+	// field masked as the record masks it, which a resumed try records as its
+	// resolved input.
 	Input map[string]any `json:"input,omitempty"`
 	// Handling reports that the try's body failed its last attempt and its
 	// handler has started. A resumed try that is handling runs its handler
@@ -264,9 +265,10 @@ type WaitState struct {
 	// Signal is the name a `core.signal` waits for, as it resolved at the first
 	// wait; empty for a `core.wait`.
 	Signal string `json:"signal,omitempty"`
-	// Input is the Step's fields as it resolved them at the first wait, which a
-	// resumed wait records as its resolved input. Only a run with a Session
-	// stores it, for the reason enterLoop stores its list only then.
+	// Input is the Step's fields as it resolved them at the first wait, every
+	// secret field masked as the record masks it, which a resumed wait records
+	// as its resolved input. Only a run with a Session stores it, for the
+	// reason enterLoop stores its list only then.
 	Input map[string]any `json:"input,omitempty"`
 }
 
@@ -1359,7 +1361,9 @@ func (p *persister) leaveBody(w *walk, path Path) {
 // enterTry enters the `core.try` at path with the budget it resolved, which a
 // resume runs against as stored, and input, the fields it resolved it from.
 // Only a run with a Session stores input, for the reason enterLoop stores its
-// list only then.
+// list only then. The attempt the Run State stores for the try is kept: a try
+// is entered only when it stores no budget, and one resumed at an attempt
+// would otherwise restart its budget at the next commit.
 func (p *persister) enterTry(path Path, attempts int, backoffMS float64, input map[string]any) {
 	if p == nil {
 		return
@@ -1369,7 +1373,8 @@ func (p *persister) enterTry(path Path, attempts int, backoffMS float64, input m
 	if p.state.Tries == nil {
 		p.state.Tries = map[Path]TryState{}
 	}
-	try := TryState{Attempts: attempts, BackoffMS: backoffMS}
+	try := p.state.Tries[path]
+	try.Attempts, try.BackoffMS = attempts, backoffMS
 	if p.session != nil {
 		try.Input = copyMap(normalizeMap(input))
 	}

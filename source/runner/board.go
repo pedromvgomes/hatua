@@ -1339,7 +1339,7 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		b.record.input(b.walk, step, fields)
 		attempts = max(1, int(numberField(fields, "attempts")))
 		backoffMS = min(max(0, numberField(fields, "backoff_ms")), 1e18)
-		b.persist.enterTry(path, attempts, backoffMS, fields)
+		b.persist.enterTry(path, attempts, backoffMS, masked(fields, b.engine.byUse[step.Use]))
 	}
 	backoff := milliseconds(int64(backoffMS))
 
@@ -1586,7 +1586,7 @@ func (b *boardRun) waitUntil(ctx context.Context, scope *Scope, step hatua.Step,
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		wait = WaitState{Wake: wake, Input: fields}
+		wait = WaitState{Wake: wake, Input: masked(fields, b.engine.byUse[step.Use])}
 	} else {
 		b.record.input(b.walk, step, wait.Input)
 	}
@@ -1664,7 +1664,7 @@ func (b *boardRun) awaitSignal(ctx context.Context, scope *Scope, step hatua.Ste
 		if name == "" {
 			return flowNext, b.fail(step, errors.New("runner: the signal name is empty"))
 		}
-		wait = WaitState{Signal: name, Input: fields}
+		wait = WaitState{Signal: name, Input: masked(fields, b.engine.byUse[step.Use])}
 		if timeout := fields["timeout"]; timeout != nil {
 			if wait.Wake, err = after(now, timeout, "timeout"); err != nil {
 				return flowNext, b.fail(step, err)

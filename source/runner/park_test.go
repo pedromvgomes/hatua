@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -694,5 +695,94 @@ func TestDueScheduleReadsNoInboxForAPassedWakeTimeAndBoundsTheReadOtherwise(t *t
 	signalOnly := RunState{Waits: map[Path]WaitState{"signal": {Signal: "go"}}}
 	if due, err := e.dueSchedule(context.Background(), session, signalOnly, ScheduleParked); err == nil || due || !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("a signal-only park with a blocked Inbox: due = %v, err = %v; want a deadline error", due, err)
+	}
+}
+
+// secretCoreManifests is the core manifests of core.try, core.wait and
+// core.signal, each declaring a `key` field of kind secret, as a Host
+// replacing them may.
+func secretCoreManifests() []hatua.Manifest {
+	var out []hatua.Manifest
+	for _, m := range hatua.CoreManifests() {
+		switch m.Use {
+		case hatua.TryVerb, hatua.WaitVerb, hatua.SignalVerb:
+			m.Fields = append(slices.Clone(m.Fields), hatua.Field{Kind: "secret", K: "key", Label: "Key"})
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignalWithTheirSecretFieldsMasked(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newParkClock()
+	reg := NewRegistry()
+	rec := &recorder{}
+	for verb, h := range standardHandlers(rec) {
+		if err := reg.Register(verb, h); err != nil {
+			t.Fatalf("Register(%q): %v", verb, err)
+		}
+	}
+	runner, err := NewRunner(reg, append(loadEngineManifests(t), secretCoreManifests()...), store,
+		WithRunContext(engineContextKeys), WithSessionTTL(testTTL), WithSealer(newSecretsSealer(t)),
+		WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) }))
+	if err != nil {
+		t.Fatalf("NewRunner: %v", err)
+	}
+	serve(t, runner)
+	p := &parking{t: t, runner: runner, store: store, clock: clock, rec: rec}
+	def := parkDefinition(`
+  - id: guard
+    use: core.try@1
+    with: { attempts: 2, key: s3cr3t-try }
+    steps:
+      - { id: approve, use: core.signal@1, with: { name: approval, key: s3cr3t-signal } }
+      - { id: pause, use: core.wait@1, with: { for: 1000, key: s3cr3t-wait } }
+    handler:
+      - { id: handled, use: component.mail.send@1, with: { to: handled } }`)
+	want := map[string]map[string]any{
+		"guard":   {"attempts": float64(2), "key": SecretPlaceholder},
+		"approve": {"name": "approval", "key": SecretPlaceholder},
+		"pause":   {"for": float64(1000), "key": SecretPlaceholder},
+	}
+	stored := func() RunState {
+		store.mu.Lock()
+		defer store.mu.Unlock()
+		state := *store.runs["run_secret"].state
+		text, err := json.Marshal(state)
+		if err != nil {
+			t.Fatalf("Marshal: %v", err)
+		}
+		if strings.Contains(string(text), "s3cr3t") {
+			t.Fatalf("the Run State stores a secret:\n%s", text)
+		}
+		return state
+	}
+
+	wantWaiting(t, p.submit(def, "run_secret"), map[string]hatua.StepStatus{"approve": hatua.StepWaiting})
+	state := stored()
+	if got := state.Tries["guard"].Input; !reflect.DeepEqual(got, want["guard"]) {
+		t.Errorf("stored try input = %#v, want %#v", got, want["guard"])
+	}
+	if got := state.Waits["guard.approve"].Input; !reflect.DeepEqual(got, want["approve"]) {
+		t.Errorf("stored signal input = %#v, want %#v", got, want["approve"])
+	}
+
+	p.deliver("run_secret", "s1", "approval", nil)
+	wantWaiting(t, p.resume("run_secret"), map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+	if got := stored().Waits["guard.pause"].Input; !reflect.DeepEqual(got, want["pause"]) {
+		t.Errorf("stored wait input = %#v, want %#v", got, want["pause"])
+	}
+
+	clock.advance(time.Second)
+	result := p.resume("run_secret")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	for id, input := range want {
+		if got := stepRun(t, result.Execution.Steps, id).ResolvedInput; !reflect.DeepEqual(got, any(input)) {
+			t.Errorf("%s resolved_input = %#v, want %#v", id, got, input)
+		}
 	}
 }
