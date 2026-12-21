@@ -446,6 +446,23 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	return nil
 }
 
+// ErrNoSignalID reports a Signal sent under WithSignalID with an empty id.
+var ErrNoSignalID = errors.New("runner: signal id is empty")
+
+// SignalOption configures one Runner.Signal call.
+type SignalOption func(*signalOptions)
+
+type signalOptions struct {
+	id    string
+	named bool
+}
+
+// WithSignalID names the delivery id, the key the Store keeps a Signal once
+// under.
+func WithSignalID(id string) SignalOption {
+	return func(o *signalOptions) { o.id, o.named = id, true }
+}
+
 // Signal delivers a Signal named name, carrying payload, to the run runID, and
 // wakes a Serve running on the Runner, so a run parked on a `core.signal` of
 // that name is carried on at once. A run that is not parked keeps the Signal in
@@ -456,14 +473,28 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 //   - a run no Run State is stored for: ErrRunNotFound;
 //   - a run that succeeded: ErrRunFinished.
 //
-// Every delivery carries an id of its own, so a Signal is one entry however
-// the Store retries it, and two calls with the same name and payload are two
-// Signals.
-func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[string]any) error {
+// A delivery is named by its id. WithSignalID names it, and a call that
+// repeats an id the run was already delivered is a no-op, so a Host retries a
+// call whose outcome it did not see without the Signal being consumed twice.
+// Without WithSignalID every call carries a fresh random id, so two calls with
+// the same name and payload are two Signals and a retry is not recognised. An
+// empty id is refused with ErrNoSignalID.
+func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[string]any, opts ...SignalOption) error {
 	if runID == "" {
 		return ErrNoRunID
 	}
-	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: rand.Text(), Name: name, Payload: payload}); err != nil {
+	var o signalOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	id := rand.Text()
+	if o.named {
+		id = o.id
+	}
+	if id == "" {
+		return ErrNoSignalID
+	}
+	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: id, Name: name, Payload: payload}); err != nil {
 		return err
 	}
 	r.signalled.Store(true)
