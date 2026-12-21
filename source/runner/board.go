@@ -1310,21 +1310,38 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 // the failure it stored, resolving nothing and never running its body, the
 // record holding the try and its body as the handler started. Any other try
 // carries on at the attempt the Run State stores for it, the first when it
-// stores none, against the same budget of `attempts`; what its body already
-// committed is replayed rather than run.
+// stores none; what its body already committed is replayed rather than run.
+// `attempts` and `backoff_ms` are entered in the Run State as the try starts,
+// and a try the Run State holds them for runs against them, resolving neither:
+// a body that writes a variable either reads would otherwise retry against
+// another budget than the one the try started with.
 func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
 	state, stored := b.persist.tryAt(path)
 	if stored && state.Handling {
 		b.record.restore(b.walk, state.Record)
 		return b.handle(ctx, scope, step, path, state.Error)
 	}
-	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
-	if err != nil {
-		return flowNext, b.fail(step, err)
+	attempts, backoffMS := state.Attempts, state.BackoffMS
+	if attempts > 0 {
+		// A try resolves no fields to an empty map, which round-trips through
+		// encoding/json as none at all; without the empty map the resumed
+		// record's input differs from the uninterrupted run's.
+		input := state.Input
+		if input == nil {
+			input = map[string]any{}
+		}
+		b.record.input(b.walk, step, input)
+	} else {
+		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		b.record.input(b.walk, step, fields)
+		attempts = max(1, int(numberField(fields, "attempts")))
+		backoffMS = min(max(0, numberField(fields, "backoff_ms")), 1e18)
+		b.persist.enterTry(path, attempts, backoffMS, fields)
 	}
-	b.record.input(b.walk, step, fields)
-	attempts := max(1, int(numberField(fields, "attempts")))
-	backoff := milliseconds(int64(min(max(0, numberField(fields, "backoff_ms")), 1e18)))
+	backoff := milliseconds(int64(backoffMS))
 
 	b.persist.enterBody(b.walk, path)
 	defer b.persist.leaveBody(b.walk, path)

@@ -438,6 +438,46 @@ func TestAParkInATrysRetriedBodyCarriesOnAtItsAttemptAndReachesTheHandler(t *tes
 	}
 }
 
+func TestAParkedTryRunsAgainstTheBudgetItResolvedOnEntry(t *testing.T) {
+	p := newParking(t)
+	def := `
+id: wf_park
+name: Park
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: budget, t: number, value: 2 }
+steps:
+  - id: guard
+    use: core.try@1
+    with: { attempts: "{{var.budget}}" }
+    steps:
+      - { id: shrink, use: core.set_var@1, with: { key: budget, value: 1 } }
+      - { id: try, use: component.mail.send@1, with: { to: attempt } }
+      - { id: pause, use: core.wait@1, with: { for: 1000 } }
+      - { id: boom, use: core.fail@1, with: { message: broke } }
+    handler:
+      - { id: handled, use: component.mail.send@1, with: { to: handled } }
+`
+
+	result := p.submit(def, "run_budget")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"guard": hatua.StepWaiting, "pause": hatua.StepWaiting})
+	p.clock.advance(time.Second)
+	result = p.resume("run_budget")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"guard": hatua.StepWaiting, "pause": hatua.StepWaiting})
+	p.clock.advance(time.Second)
+	result = p.resume("run_budget")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"attempt", "attempt", "handled"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v: the try keeps the two attempts it resolved", got, want)
+	}
+}
+
 func TestAParkInATrysHandlerKeepsTheFailureItCaught(t *testing.T) {
 	p := newParking(t)
 	def := parkDefinition(`

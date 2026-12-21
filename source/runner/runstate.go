@@ -230,6 +230,16 @@ type TryState struct {
 	// carries on at it, so a park in the body does not restart the budget of
 	// `attempts`.
 	Attempt int `json:"attempt,omitempty"`
+	// Attempts and BackoffMS are the budget the try resolved on entry, its
+	// `attempts` and `backoff_ms` with their defaults and floors applied. A
+	// resumed try runs against them and resolves neither again: the body may
+	// have written a variable either reads, and a try that resolved them again
+	// would retry against another budget than the one it started with.
+	Attempts  int     `json:"attempts,omitempty"`
+	BackoffMS float64 `json:"backoff_ms,omitempty"`
+	// Input is the try's fields as it resolved them on entry, which a resumed
+	// try records as its resolved input.
+	Input map[string]any `json:"input,omitempty"`
 	// Handling reports that the try's body failed its last attempt and its
 	// handler has started. A resumed try that is handling runs its handler
 	// and never its body again.
@@ -370,6 +380,7 @@ func (s RunState) clone() RunState {
 		out.Tries = make(map[Path]TryState, len(s.Tries))
 		for path, try := range s.Tries {
 			try.Error = copyMap(try.Error)
+			try.Input = copyMap(try.Input)
 			try.Record = copyRecords(try.Record)
 			out.Tries[path] = try
 		}
@@ -1330,10 +1341,31 @@ func (p *persister) leaveBody(w *walk, path Path) {
 	p.bodies[w] = bodies[:len(bodies)-1]
 }
 
+// enterTry enters the `core.try` at path with the budget it resolved, which a
+// resume runs against as stored, and input, the fields it resolved it from.
+// Only a run with a Session stores input, for the reason enterLoop stores its
+// list only then.
+func (p *persister) enterTry(path Path, attempts int, backoffMS float64, input map[string]any) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state.Tries == nil {
+		p.state.Tries = map[Path]TryState{}
+	}
+	try := TryState{Attempts: attempts, BackoffMS: backoffMS}
+	if p.session != nil {
+		try.Input = copyMap(normalizeMap(input))
+	}
+	p.state.Tries[path] = try
+	p.track(path)
+}
+
 // retry drops everything the failed attempt of the try at path, on w, entered
 // beneath it, so a re-walk during the next attempt runs its body afresh, and
-// enters that the try is on attempt. The attempt numbers stay: they count
-// across retries.
+// enters that the try is on attempt, keeping the budget it entered with. The
+// attempt numbers stay: they count across retries.
 func (p *persister) retry(w *walk, path Path, attempt int) {
 	if p == nil {
 		return
@@ -1344,7 +1376,8 @@ func (p *persister) retry(w *walk, path Path, attempt int) {
 	if p.state.Tries == nil {
 		p.state.Tries = map[Path]TryState{}
 	}
-	p.state.Tries[path] = TryState{Attempt: attempt}
+	try := p.state.Tries[path]
+	p.state.Tries[path] = TryState{Attempt: attempt, Attempts: try.Attempts, BackoffMS: try.BackoffMS, Input: try.Input}
 	p.track(path)
 }
 
@@ -1361,7 +1394,8 @@ func (p *persister) handling(rec *record, w *walk, step hatua.Step, path Path, f
 	if p.state.Tries == nil {
 		p.state.Tries = map[Path]TryState{}
 	}
-	try := TryState{Handling: true, Error: copyMap(failure)}
+	entered := p.state.Tries[path]
+	try := TryState{Attempts: entered.Attempts, BackoffMS: entered.BackoffMS, Input: entered.Input, Handling: true, Error: copyMap(failure)}
 	if p.session != nil {
 		try.Record = rec.progress(w, step)
 	}
