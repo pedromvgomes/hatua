@@ -219,21 +219,36 @@ func TestARunStateWithoutADefinitionEndsFailedAndAwaitReturnsTheRefusal(t *testi
 }
 
 // downRunsStore is a Store whose StartSession fails, as a backend outage does,
-// for each run id down holds.
+// for each run id down holds. refused holds each run id it has failed a
+// StartSession for.
 type downRunsStore struct {
 	Store
-	mu   sync.Mutex
-	down map[string]bool
+	mu      sync.Mutex
+	down    map[string]bool
+	refused map[string]bool
 }
 
 func (s *downRunsStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
 	s.mu.Lock()
 	down := s.down[runID]
+	if down {
+		if s.refused == nil {
+			s.refused = map[string]bool{}
+		}
+		s.refused[runID] = true
+	}
 	s.mu.Unlock()
 	if down {
 		return nil, errStoreBackend
 	}
 	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+// wasRefused reports whether s has failed a StartSession for the run runID.
+func (s *downRunsStore) wasRefused(runID string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.refused[runID]
 }
 
 func (s *downRunsStore) recover(runID string) {
@@ -248,11 +263,9 @@ func (s *downRunsStore) recover(runID string) {
 // although the older one never does.
 func TestRetryPollsTakeTurnsAmongRefusedRunsSoNoneHoldsTheOnlySlot(t *testing.T) {
 	store := &downRunsStore{Store: NewMemoryStore()}
-	var reports sync.Map
 	clock := &manualClock{}
 	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithMaxConcurrentRuns(1),
-		WithSchedulerClock(clock.clock()),
-		WithErrorHook(func(runID string, _ error) { reports.Store(runID, true) }))
+		WithSchedulerClock(clock.clock()))
 	for _, runID := range []string{"older", "newer"} {
 		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput(runID)); err != nil {
 			t.Fatalf("Submit(%q): %v", runID, err)
@@ -262,11 +275,12 @@ func TestRetryPollsTakeTurnsAmongRefusedRunsSoNoneHoldsTheOnlySlot(t *testing.T)
 	serve(t, runner)
 	// Neither run has been refused when Serve starts, so the freed slot after
 	// the older run's refusal takes the newer one without a tick. A tick firing
-	// meanwhile would hand the slot back to the refused older run.
+	// meanwhile would hand the slot back to the refused older run. The refusals
+	// are read off the Store, not the error hook: with one slot the Runner
+	// holds one hook call at a time, and drops the newer run's report while the
+	// older run's call has not returned.
 	eventually(t, "both runs refused", func() bool {
-		_, older := reports.Load("older")
-		_, newer := reports.Load("newer")
-		return older && newer
+		return store.wasRefused("older") && store.wasRefused("newer")
 	})
 
 	store.recover("newer")

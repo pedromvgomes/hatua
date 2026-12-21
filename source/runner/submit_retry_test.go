@@ -3,15 +3,36 @@ package runner
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 )
 
+// doneWatchContext is a context whose first Done call closes waiting. A Submit
+// that finds a Submit of the same run id in flight on its Runner calls Done
+// first as it starts waiting on that one, so a test holding the first Submit
+// can tell when the second is committed to waiting for it.
+type doneWatchContext struct {
+	context.Context
+	once    sync.Once
+	waiting chan struct{}
+}
+
+func newDoneWatchContext() *doneWatchContext {
+	return &doneWatchContext{Context: context.Background(), waiting: make(chan struct{})}
+}
+
+func (c *doneWatchContext) Done() <-chan struct{} {
+	c.once.Do(func() { close(c.waiting) })
+	return c.Context.Done()
+}
+
 // submitRetriedDuringTheFirst submits order-7 on first and then on retry, the
 // second while the first is inside its Commit, which store holds until the
-// second has either returned or had time to start waiting, and then lets end. It
-// returns the error of the first and the outcome of the second.
+// second has returned — on another Runner — or is waiting for the first — on
+// the same Runner — and then lets end. It returns the error of the first and
+// the outcome of the second.
 func submitRetriedDuringTheFirst(t *testing.T, first, retry *Runner, store *spyStore, end error) (firstErr error, retryID string, retryErr error) {
 	t.Helper()
 	entered := make(chan struct{})
@@ -41,19 +62,21 @@ func submitRetriedDuringTheFirst(t *testing.T, first, retry *Runner, store *spyS
 		id  string
 		err error
 	}
+	retryCtx := newDoneWatchContext()
 	retryDone := make(chan outcome, 1)
 	go func() {
-		id, err := retry.Submit(ctx, loadDefinition(t, flowDefinition), in)
+		id, err := retry.Submit(retryCtx, loadDefinition(t, flowDefinition), in)
 		retryDone <- outcome{id, err}
 	}()
 
 	var got outcome
-	select {
-	case got = <-retryDone:
-		close(release)
-	case <-time.After(50 * time.Millisecond):
+	if retry == first {
+		<-retryCtx.waiting
 		close(release)
 		got = <-retryDone
+	} else {
+		got = <-retryDone
+		close(release)
 	}
 	return <-firstDone, got.id, got.err
 }
@@ -267,12 +290,13 @@ func TestASubmitWaitingOnOneThatPanicsIsContended(t *testing.T) {
 		id  string
 		err error
 	}
+	waitCtx := newDoneWatchContext()
 	waited := make(chan outcome, 1)
 	go func() {
-		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("order-7"))
+		id, err := runner.Submit(waitCtx, loadDefinition(t, flowDefinition), runInput("order-7"))
 		waited <- outcome{id, err}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-waitCtx.waiting
 	close(release)
 
 	if p := <-recovered; p == nil {
@@ -432,12 +456,13 @@ func TestASubmitWaitingOnOneRefusedBeforeItsCommitReturnsNoRunID(t *testing.T) {
 		t.Fatalf("Submit on an ended context = %q, %v; want no id and context.Canceled", id, err)
 	}
 
+	waitCtx := newDoneWatchContext()
 	waited := make(chan outcome, 1)
 	go func() {
-		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput())
+		id, err := runner.Submit(waitCtx, loadDefinition(t, flowDefinition), startInput())
 		waited <- outcome{id, err}
 	}()
-	time.Sleep(50 * time.Millisecond)
+	<-waitCtx.waiting
 	close(store.startGate)
 
 	if got := <-first; !errors.Is(got.err, errStoreBackend) || got.id != "" {
