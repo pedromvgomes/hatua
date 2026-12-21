@@ -84,7 +84,9 @@ func (r *Runner) Serve(ctx context.Context) error {
 	// only as Serve returns. Re-arming it at a wake would let wakes arriving
 	// faster than the interval postpone every retry poll indefinitely.
 	tick := make(chan struct{}, 1)
-	stop := func() bool { return false }
+	// stop is set by the first iteration's retry poll, before the loop first
+	// waits.
+	var stop func() bool
 	// pending is a retry no poll with a free slot has yet made: a tick sets it,
 	// and a poll that finds every slot busy leaves it set, so the next poll —
 	// a freed slot's or a wake's — retries in its place. Without it, a tick

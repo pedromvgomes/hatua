@@ -742,3 +742,29 @@ func TestRegisterNodeErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestNodeDecodesABoolIntoANamedBoolType(t *testing.T) {
+	type flag bool
+	type input struct {
+		On flag `hatua:"on"`
+	}
+	var got input
+	h, err := Node[input, map[string]any](func(_ context.Context, in input) (map[string]any, error) {
+		got = in
+		return nil, nil
+	}).Handler()
+	if err != nil {
+		t.Fatalf("Handler() error = %v", err)
+	}
+	if _, err := h(context.Background(), map[string]any{"on": true}); err != nil || !bool(got.On) {
+		t.Fatalf("decode = %v, %v; want on set", got.On, err)
+	}
+}
+
+func TestNodeEncodeRefusesAMapWithoutStringKeys(t *testing.T) {
+	_, err := encodeOutput(t, nodeOutput{Any: map[int]string{1: "a"}})
+	var fe *FieldError
+	if !errors.As(err, &fe) || fe.Field != "any" || !errors.Is(err, ErrFieldType) {
+		t.Fatalf("error = %v, want a *FieldError for any wrapping ErrFieldType", err)
+	}
+}

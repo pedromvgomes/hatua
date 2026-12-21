@@ -1940,3 +1940,89 @@ func TestRunWithAStoreRefusesADefinitionThatCannotBeWrittenAsYAML(t *testing.T) 
 		t.Errorf("handlers ran: %v", rec.calls)
 	}
 }
+
+// A walk refuses before it runs a Step, returning the refusal: a run with no
+// id, a definition the engine refuses, a secret it cannot seal, and a Store
+// that refuses the run's Session or its first Commit.
+func TestAWalkRefusedBeforeItsFirstStepReturnsTheRefusal(t *testing.T) {
+	ctx := context.Background()
+	t.Run("no run id", func(t *testing.T) {
+		engine, _ := storeEngine(t, standardHandlers(&recorder{}), nil)
+		if _, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), RunInput{Trigger: "start"}); !errors.Is(err, ErrNoRunID) {
+			t.Fatalf("walkRun = %v, want ErrNoRunID", err)
+		}
+		if _, err := engine.walkResume(ctx, ""); !errors.Is(err, ErrNoRunID) {
+			t.Fatalf("walkResume = %v, want ErrNoRunID", err)
+		}
+	})
+	t.Run("invalid definition", func(t *testing.T) {
+		engine, _ := storeEngine(t, standardHandlers(&recorder{}), nil)
+		def := loadDefinition(t, flowDefinition)
+		def.Steps[1].With = nil
+		var invalid *InvalidDefinitionError
+		if _, err := engine.walkRun(ctx, def, startInput()); !errors.As(err, &invalid) {
+			t.Fatalf("walkRun = %v, want an *InvalidDefinitionError", err)
+		}
+	})
+	t.Run("unsealable secret", func(t *testing.T) {
+		var tokens []any
+		engine := sealedRunEngine(t, NewMemoryStore(), &tokens)
+		if _, err := engine.walkRun(ctx, loadDefinition(t, sealedRunDefinition), startInput()); !errors.Is(err, errNoSealer) {
+			t.Fatalf("walkRun = %v, want errNoSealer", err)
+		}
+	})
+	t.Run("start session", func(t *testing.T) {
+		engine, _ := storeEngine(t, standardHandlers(&recorder{}), &faultyStore{Store: NewMemoryStore(), startErr: errStoreBackend})
+		if _, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, errStoreBackend) {
+			t.Fatalf("walkRun = %v, want the store's error", err)
+		}
+	})
+	t.Run("first commit", func(t *testing.T) {
+		inner := NewMemoryStore()
+		engine, _ := storeEngine(t, standardHandlers(&recorder{}), &faultyStore{Store: inner, commitErr: errStoreBackend})
+		if _, err := engine.walkRun(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, errStoreBackend) {
+			t.Fatalf("walkRun = %v, want the store's error", err)
+		}
+		// The Session started for the Run State it could not create is closed.
+		session, err := inner.StartSession(ctx, "run_1", testTTL)
+		if err != nil {
+			t.Fatalf("StartSession after the refused walk: %v", err)
+		}
+		_ = session.Close(ctx)
+	})
+}
+
+// A resume refuses a Run State naming another run, and returns the error of a
+// Store that refuses the Commit scheduling the run, running no Step.
+func TestAResumeRefusedBeforeItsFirstStepReturnsTheRefusal(t *testing.T) {
+	ctx := context.Background()
+	for _, tt := range []struct {
+		name  string
+		fault func(*faultyStore)
+		check func(error) bool
+	}{
+		{"run id mismatch", func(s *faultyStore) { s.loadRunID = "another" }, func(err error) bool {
+			var mismatch *RunIDMismatchError
+			return errors.As(err, &mismatch) && mismatch.Stored == "another"
+		}},
+		{"schedule commit", func(s *faultyStore) { s.commitErr = errStoreBackend }, func(err error) bool {
+			return errors.Is(err, errStoreBackend)
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &recorder{}
+			store := &faultyStore{Store: NewMemoryStore()}
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+			if _, err := engine.runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); err != nil {
+				t.Fatalf("Submit: %v", err)
+			}
+			tt.fault(store)
+			if _, err := engine.walkResume(ctx, "run_1"); !tt.check(err) {
+				t.Fatalf("walkResume = %v", err)
+			}
+			if calls := rec.verbs(); len(calls) != 0 {
+				t.Fatalf("Handlers called = %v, want none", calls)
+			}
+		})
+	}
+}

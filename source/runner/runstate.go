@@ -1039,10 +1039,11 @@ func (p *persister) abandonAttempt(path Path) {
 // handlerContext is the context the Handler of the Step at path runs its
 // attempt on: carrying its idempotency key and attempt number, its Checkpoint
 // when the run has a Store, and the Runner's Resources when it was given any.
-// What the run was not given is shadowed rather than left to the context the
-// run started on: a run started from an outer Handler's context would
-// otherwise hand its Handlers the outer Step's Checkpoint, which they would
-// overwrite, and the outer Runner's Resources.
+// Resources the run was not given are shadowed rather than left to the context
+// the run started on: a run started from an outer Handler's context would
+// otherwise hand its Handlers the outer Runner's Resources. The Checkpoint
+// needs no shadowing: a run on a Runner always has a Store, so its own
+// Checkpoint replaces the outer Step's.
 // A Checkpoint call the Session refuses as lost loses the run, and each
 // Checkpoint saved is told to saved when it is set.
 func (p *persister) handlerContext(ctx context.Context, path Path, attempt int, saved func(context.Context)) context.Context {
@@ -1052,8 +1053,6 @@ func (p *persister) handlerContext(ctx context.Context, path Path, attempt int, 
 	ctx = withAttempt(ctx, p.runID, path, attempt)
 	if p.session != nil {
 		ctx = withRunCheckpointScope(ctx, p.session, path, p.lose, saved)
-	} else {
-		ctx = context.WithValue(ctx, checkpointKey{}, nil)
 	}
 	return withResourcesContext(ctx, p.resources)
 }

@@ -81,8 +81,8 @@ func journalOf(store *MemoryStore, runID string) []JournalEntry {
 func TestMemoryStoreLoadWithoutCommitIsNoRunState(t *testing.T) {
 	store, _ := newTestStore()
 	session := startSession(t, store, "run-1")
-	if _, _, err := session.Load(context.Background()); !errors.Is(err, ErrNoRunState) {
-		t.Fatalf("Load = %v, want ErrNoRunState", err)
+	if _, schedule, err := session.Load(context.Background()); !errors.Is(err, ErrNoRunState) || schedule != "" {
+		t.Fatalf("Load = %q, %v; want no Schedule and ErrNoRunState", schedule, err)
 	}
 }
 
@@ -580,8 +580,8 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 	if _, err := store.StartSession(ctx, "run-2", testTTL); !errors.Is(err, context.Canceled) {
 		t.Fatalf("StartSession = %v, want context.Canceled", err)
 	}
-	if _, found, err := store.Lookup(ctx, "run-1"); !errors.Is(err, context.Canceled) || found {
-		t.Fatalf("Lookup = %v, %v; want nothing found and context.Canceled", found, err)
+	if schedule, found, err := store.Lookup(ctx, "run-1"); !errors.Is(err, context.Canceled) || found || schedule != "" {
+		t.Fatalf("Lookup = %q, %v, %v; want nothing found and context.Canceled", schedule, found, err)
 	}
 	commitSchedule(t, store, "queued", ScheduleQueued, true)
 	if ids, err := store.Due(ctx, time.Time{}, 10); !errors.Is(err, context.Canceled) || ids != nil {
@@ -594,8 +594,8 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 func assertSessionLost(t *testing.T, session Session) {
 	t.Helper()
 	ctx := context.Background()
-	if _, _, err := session.Load(ctx); !errors.Is(err, ErrSessionLost) {
-		t.Errorf("Load = %v, want ErrSessionLost", err)
+	if _, schedule, err := session.Load(ctx); !errors.Is(err, ErrSessionLost) || schedule != "" {
+		t.Errorf("Load = %q, %v; want no Schedule and ErrSessionLost", schedule, err)
 	}
 	if err := session.Commit(ctx, NoRunStateVersion, testState(0), running, []JournalEntry{succeeded("lost")}); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("Commit = %v, want ErrSessionLost", err)
@@ -920,8 +920,8 @@ func TestMemoryStoreDueDrainsAQueueWithoutVisitingFinishedRuns(t *testing.T) {
 		store.mu.Lock()
 		visits := store.dueVisits - before
 		store.mu.Unlock()
-		if visits > limit {
-			t.Fatalf("Due visited %d runs with %d finished; want at most %d", visits, drained, limit)
+		if visits > limit || visits < len(ids) {
+			t.Fatalf("Due visited %d runs with %d finished and returned %d; want at least as many as it returned and at most %d", visits, drained, len(ids), limit)
 		}
 		if len(ids) == 0 {
 			break

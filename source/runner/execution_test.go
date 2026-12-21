@@ -127,6 +127,21 @@ func TestEachConcurrentBranchSeesItsOwnStepAndTheRunsIdentity(t *testing.T) {
 	obs.requireClosed(t)
 }
 
+func TestAStepOfARunWalkedInPlaceSeesTheRunsIdentityAndTrigger(t *testing.T) {
+	obs := &observer{}
+	engine := newTestEngine(t, obs.handlers(standardHandlers(&recorder{})))
+
+	if result, err := engine.walkRun(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("walkRun = %s, %v", result.Status, err)
+	}
+	for _, c := range obs.calls {
+		if c.runID != "run_1" || c.workflow != "wf_flow" || c.version != "1" || c.trigger != "start" {
+			t.Errorf("step %q saw %+v, want run_1, wf_flow, version 1 and trigger start", c.step, c)
+		}
+	}
+	obs.requireClosed(t)
+}
+
 func TestAStepRunsUnderAttemptNumbersAndABlocksInnerStepsGetNodes(t *testing.T) {
 	obs := &observer{}
 	failures := 1

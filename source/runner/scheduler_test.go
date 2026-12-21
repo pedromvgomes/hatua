@@ -29,6 +29,17 @@ func panickingLookup(panics *atomic.Bool) map[string]Handler {
 	return handlers
 }
 
+// loggedPanic reports whether rec holds a record msg naming the type of a
+// string panic.
+func loggedPanic(rec *logtest.Recorder, msg string) bool {
+	for _, r := range rec.Records() {
+		if r.Message == msg && r.Attrs["panic_type"] == "string" {
+			return true
+		}
+	}
+	return false
+}
+
 // scheduleOf returns the Schedule store holds for the run runID.
 func scheduleOf(t *testing.T, store Store, runID string) Schedule {
 	t.Helper()
@@ -50,8 +61,10 @@ func TestAHandlerPanicUnderServeFailsTheRunAndFreesItsSlot(t *testing.T) {
 	panics.Store(true)
 	store := NewMemoryStore()
 	reported := make(chan error, 4)
+	rec := logtest.New()
 	runner := newStoreRunner(t, store, panickingLookup(&panics), WithMaxConcurrentRuns(1),
 		WithSchedulerClock((&manualClock{}).clock()),
+		WithLogger(logging.Wrap(rec, logging.HandlerOptions{})),
 		WithErrorHook(func(_ string, err error) { reported <- err }))
 	serve(t, runner)
 
@@ -74,6 +87,9 @@ func TestAHandlerPanicUnderServeFailsTheRunAndFreesItsSlot(t *testing.T) {
 	if got := scheduleOf(t, store, runID); got != ScheduleFailed {
 		t.Fatalf("Schedule = %q, want %q", got, ScheduleFailed)
 	}
+	if !loggedPanic(rec, "run panicked") {
+		t.Fatalf("records = %v, want the panic logged by its type", rec.Records())
+	}
 
 	panics.Store(false)
 	second, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("second"))
@@ -95,8 +111,10 @@ func TestAPanickingErrorHookLeavesTheProcessAndTheSlot(t *testing.T) {
 	var panics atomic.Bool
 	panics.Store(true)
 	var calls atomic.Int64
+	rec := logtest.New()
 	runner := newStoreRunner(t, NewMemoryStore(), panickingLookup(&panics), WithMaxConcurrentRuns(1),
 		WithSchedulerClock((&manualClock{}).clock()),
+		WithLogger(logging.Wrap(rec, logging.HandlerOptions{})),
 		WithErrorHook(func(string, error) {
 			calls.Add(1)
 			panic("the hook broke")
@@ -111,6 +129,7 @@ func TestAPanickingErrorHookLeavesTheProcessAndTheSlot(t *testing.T) {
 		t.Fatalf("run = %s, want failed", result.Status)
 	}
 	eventually(t, "the error hook called", func() bool { return calls.Load() == 1 })
+	eventually(t, "the hook's panic logged", func() bool { return loggedPanic(rec, "error hook panicked") })
 
 	panics.Store(false)
 	second, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("second"))
@@ -684,5 +703,187 @@ func TestAStalledStartSessionFreesTheWorkersSlotWithinASessionTTL(t *testing.T) 
 
 	if result := awaitRun(t, "healthy", runner); result.Status != StatusSucceeded {
 		t.Fatalf("healthy run = %q, %v; want succeeded once the stalled worker frees its slot", result.Status, result.Err)
+	}
+}
+
+// scriptedDueStore is a Store whose Due returns due, or fails with err when it
+// is set, whatever the limit.
+type scriptedDueStore struct {
+	Store
+	due []string
+	err error
+}
+
+func (s *scriptedDueStore) Due(context.Context, time.Time, int) ([]string, error) {
+	return s.due, s.err
+}
+
+// pollScheduler returns the scheduler of a Serve on a Runner over a
+// scriptedDueStore listing due, each of whose runs another Session holds, so a
+// worker poll starts ends at once without touching the scheduler's state.
+func pollScheduler(t *testing.T, maxRuns int, due []string, opts ...RunnerOption) (*scheduler, *scriptedDueStore) {
+	t.Helper()
+	inner := NewMemoryStore()
+	for _, runID := range due {
+		if _, err := inner.StartSession(context.Background(), runID, testTTL); err != nil {
+			t.Fatalf("StartSession(%q): %v", runID, err)
+		}
+	}
+	store := &scriptedDueStore{Store: inner, due: due}
+	opts = append([]RunnerOption{WithMaxConcurrentRuns(maxRuns), WithSchedulerClock((&manualClock{}).clock())}, opts...)
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), opts...)
+	return &scheduler{runner: runner, inFlight: map[string]bool{}, refused: map[string]refusal{}, ended: make(chan string, maxRuns)}, store
+}
+
+// drain waits for every worker s has started to end.
+func (s *scheduler) drain() {
+	for range s.attempts {
+		<-s.ended
+	}
+}
+
+func TestAPollStartsNoMoreWorkersThanItHasFreeSlots(t *testing.T) {
+	s, _ := pollScheduler(t, 1, []string{"a", "b"})
+
+	full, served := s.poll(context.Background(), false)
+	s.drain()
+	if !full || !served {
+		t.Fatalf("poll = full %v, served %v; want both", full, served)
+	}
+	if s.attempts != 1 || !s.inFlight["a"] || s.inFlight["b"] {
+		t.Fatalf("poll started %d workers, in flight %v; want one, for a", s.attempts, s.inFlight)
+	}
+}
+
+func TestARetryPollRecordsTheWorkerItStartsForARefusedRun(t *testing.T) {
+	s, _ := pollScheduler(t, 1, []string{"refused"})
+	s.refused["refused"] = refusal{reported: true}
+
+	s.poll(context.Background(), true)
+	s.drain()
+	if got := s.refused["refused"]; got.attempted != 1 || !got.reported {
+		t.Fatalf("refused entry = %+v, want it reported and attempted by worker 1", got)
+	}
+}
+
+// A batch as long as the limit asked of Due may be cut at the limit, so a
+// refused run it omits keeps its entry however long it has been absent.
+func TestAFullDueBatchKeepsARefusedRunItOmits(t *testing.T) {
+	s, _ := pollScheduler(t, 1, []string{"a", "b"})
+	now := s.runner.clock.Now()
+	s.refused["gone"] = refusal{missingSince: now.Add(-testTTL - time.Second)}
+
+	s.poll(context.Background(), false)
+	s.drain()
+	if _, ok := s.refused["gone"]; !ok {
+		t.Fatal("a full batch dropped the refused run it omits")
+	}
+}
+
+// A Due that fails is logged by its error type, and the poll reports it had a
+// free slot and left nothing behind, so neither a pending retry nor a freed
+// slot polls again before the next wake or interval.
+func TestAPollWhoseDueFailsLogsItAndLeavesNothingBehind(t *testing.T) {
+	rec := logtest.New()
+	s, store := pollScheduler(t, 1, nil, WithLogger(logging.Wrap(rec, logging.HandlerOptions{})))
+	store.err = errStoreBackend
+
+	full, served := s.poll(context.Background(), true)
+	if full || !served {
+		t.Fatalf("poll = full %v, served %v; want not full and served", full, served)
+	}
+	var logged bool
+	for _, r := range rec.Records() {
+		if r.Message == "due runs not listed" {
+			logged = r.Attrs["error_type"] == fmt.Sprintf("%T", errStoreBackend)
+		}
+	}
+	if !logged {
+		t.Fatalf("records = %v, want the failed Due logged with its error type", rec.Records())
+	}
+}
+
+// refusedThenEnded refuses the run "refused" once, through a Store whose
+// StartSession of it fails, then lets the retry poll carry it on with handlers
+// and returns the Runner's Store, its clock and the run's Result once it is
+// kept. queue puts the run on the Store before Serve starts.
+func refusedThenEnded(t *testing.T, handlers map[string]Handler, queue func(*Runner, Store)) (*limitStore, *manualClock, Result) {
+	t.Helper()
+	inner := NewMemoryStore()
+	down := &downStore{Store: inner, runID: "refused"}
+	store := &limitStore{Store: down}
+	clock := &manualClock{}
+	reported := make(chan struct{}, 1)
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock(clock.clock()),
+		WithErrorHook(func(string, error) { signal(reported) }))
+	queue(runner, inner)
+	down.down.Store(true)
+	serve(t, runner)
+	<-reported
+	down.down.Store(false)
+	clock.fire(t)
+	return store, clock, awaitRun(t, "refused", runner)
+}
+
+// A refused run whose retry ends it — succeeded, failed by a panic, or stopped
+// as unresumable — leaves the refusals Serve holds, so the limit asked of Due
+// falls back to WithMaxConcurrentRuns rather than counting it while it stays
+// absent.
+func TestARefusedRunThatEndsLeavesTheRefusals(t *testing.T) {
+	submit := func(runner *Runner, _ Store) {
+		if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), runInput("refused")); err != nil {
+			t.Fatalf("Submit: %v", err)
+		}
+	}
+	var panics atomic.Bool
+	panics.Store(true)
+	for _, tt := range []struct {
+		name     string
+		handlers map[string]Handler
+		queue    func(*Runner, Store)
+		want     Status
+	}{
+		{"succeeded", standardHandlers(&recorder{}), submit, StatusSucceeded},
+		{"panicked", panickingLookup(&panics), submit, StatusFailed},
+		{"stopped", standardHandlers(&recorder{}), func(_ *Runner, store Store) { queueEmptyRun(t, store, "refused") }, StatusFailed},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			store, clock, result := refusedThenEnded(t, tt.handlers, tt.queue)
+			if result.Status != tt.want {
+				t.Fatalf("run = %q, %v; want %q", result.Status, result.Err, tt.want)
+			}
+			eventually(t, "the Due limit back to WithMaxConcurrentRuns", func() bool {
+				if store.last() == DefaultMaxConcurrentRuns {
+					return true
+				}
+				clock.fire(t)
+				return false
+			})
+		})
+	}
+}
+
+// A walk cut short by Serve's shutdown keeps no Result and leaves the Runner
+// holding no mark for it.
+func TestAWalkCutShortByShutdownLeavesNoMark(t *testing.T) {
+	entered := make(chan struct{})
+	handlers := standardHandlers(&recorder{})
+	handlers["component.mail.send@1"] = func(ctx context.Context, _ map[string]any) (map[string]any, error) {
+		close(entered)
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	runner := newStoreRunner(t, NewMemoryStore(), handlers, WithSchedulerClock((&manualClock{}).clock()))
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	stop := serve(t, runner)
+	<-entered
+	stop()
+
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.marks) != 0 || len(runner.results) != 0 {
+		t.Fatalf("marks = %v, results = %v; want neither for a walk that did not end", runner.marks, runner.results)
 	}
 }

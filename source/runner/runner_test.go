@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -144,6 +145,36 @@ func TestSubmitOfAnExistingRunIDReturnsThatRunUnchanged(t *testing.T) {
 	}
 	if got := len(store.accepted()); got != 1 {
 		t.Fatalf("commits = %d, want 1", got)
+	}
+}
+
+// identityStore is a Store that notes the run and workflow each StartSession's
+// execution context names.
+type identityStore struct {
+	Store
+	mu   sync.Mutex
+	seen []string
+}
+
+func (s *identityStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	run, _ := runIDKey.Get(ctx)
+	workflow, _ := workflowKey.Get(ctx)
+	version, _ := workflowVersionKey.Get(ctx)
+	s.mu.Lock()
+	s.seen = append(s.seen, run+" "+workflow+" "+version)
+	s.mu.Unlock()
+	return s.Store.StartSession(ctx, runID, ttl)
+}
+
+func TestSubmitCallsTheStoreUnderTheRunsIdentity(t *testing.T) {
+	store := &identityStore{Store: NewMemoryStore()}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}))
+
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, flowDefinition), startInput()); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if want := []string{"run_1 wf_flow 1"}; !reflect.DeepEqual(store.seen, want) {
+		t.Fatalf("StartSession saw %q, want %q", store.seen, want)
 	}
 }
 
@@ -476,6 +507,65 @@ func TestAResultRetainedAfterTheRunIsQueuedAgainIsDiscarded(t *testing.T) {
 		t.Fatal("a walk begun before the Resume kept its Result")
 	}
 	awaitsNothing(t, runner, runID)
+}
+
+// Only the latest walk of a run keeps a Result: one begun before a forget is
+// overtaken by the walk begun after it, and settling the overtaken walk leaves
+// the current one's mark in place.
+func TestOnlyTheLatestWalkOfARunKeepsItsResult(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	stale := runner.begin("run")
+	runner.forget("run")
+	current := runner.begin("run")
+	if stale == current {
+		t.Fatalf("two walks drew the same mark %d", stale)
+	}
+	runner.abandon("run", stale)
+	runner.retain("run", stale, Result{Status: StatusFailed})
+	runner.retain("run", current, Result{Status: StatusSucceeded})
+	if result := awaitRun(t, "run", runner); result.Status != StatusSucceeded {
+		t.Fatalf("Await = %q, want the current walk's success", result.Status)
+	}
+}
+
+// A walk is settled once, by keeping its Result or abandoning it: a Result
+// offered for it afterwards is discarded, and the Runner holds no mark for it.
+func TestASettledWalkKeepsNoLaterResultAndLeavesNoMark(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}))
+	kept := runner.begin("kept")
+	runner.retain("kept", kept, Result{Status: StatusSucceeded})
+	runner.retain("kept", kept, Result{Status: StatusFailed})
+	if result := awaitRun(t, "kept", runner); result.Status != StatusSucceeded {
+		t.Fatalf("Await = %q, want the Result kept first", result.Status)
+	}
+
+	abandoned := runner.begin("abandoned")
+	runner.abandon("abandoned", abandoned)
+	runner.retain("abandoned", abandoned, Result{Status: StatusSucceeded})
+	if retained(runner, "abandoned") {
+		t.Fatal("an abandoned walk kept a Result")
+	}
+	runner.mu.Lock()
+	defer runner.mu.Unlock()
+	if len(runner.marks) != 0 {
+		t.Fatalf("marks = %v, want none once every walk is settled", runner.marks)
+	}
+}
+
+// Forgetting one run leaves the others' places in the retention order, so the
+// oldest of them is still the first evicted.
+func TestForgettingARunKeepsTheOthersInTheRetentionOrder(t *testing.T) {
+	runner, _ := newTestRunner(t, standardHandlers(&recorder{}), WithAwaitRetention(2))
+	for _, id := range []string{"a", "b"} {
+		runner.retain(id, runner.begin(id), Result{Status: StatusSucceeded})
+	}
+	runner.forget("a")
+	for _, id := range []string{"c", "d"} {
+		runner.retain(id, runner.begin(id), Result{Status: StatusSucceeded})
+	}
+	if retained(runner, "b") || !retained(runner, "c") || !retained(runner, "d") {
+		t.Fatalf("results = %v, want c and d, the two runs that ended last", slices.Sorted(maps.Keys(runner.results)))
+	}
 }
 
 // newStoreRunner returns a Runner over store, with the engine tests'
@@ -1421,6 +1511,7 @@ func TestAwaitReturnsEachCallerItsOwnCopyOfTheResult(t *testing.T) {
 		Execution: hatua.Execution{
 			Trigger: &hatua.TriggerFired{ID: "t", Payload: map[string]any{"p": "secret"}},
 			Steps:   []hatua.StepRun{{ID: "a", Output: map[string]any{"o": "x"}}},
+			Log:     []hatua.LogEntry{{Step: "a", Message: "m"}},
 		},
 	}
 	runner.retain("run", runner.begin("run"), kept)
@@ -1435,6 +1526,7 @@ func TestAwaitReturnsEachCallerItsOwnCopyOfTheResult(t *testing.T) {
 	first.Execution.Trigger.Payload["p"] = "[redacted]"
 	first.Execution.Trigger.ID = "other"
 	first.Execution.Steps[0].Output.(map[string]any)["o"] = "changed"
+	first.Execution.Log[0].Message = "changed"
 
 	second, err := runner.Await(ctx, "run")
 	if err != nil {
@@ -1442,7 +1534,7 @@ func TestAwaitReturnsEachCallerItsOwnCopyOfTheResult(t *testing.T) {
 	}
 	if second.Outcome["k"] != "v" || second.Vars["n"] != 1.0 || second.Steps[0].Output["o"] != "x" ||
 		second.Execution.Trigger.Payload["p"] != "secret" || second.Execution.Trigger.ID != "t" ||
-		second.Execution.Steps[0].Output.(map[string]any)["o"] != "x" {
+		second.Execution.Steps[0].Output.(map[string]any)["o"] != "x" || second.Execution.Log[0].Message != "m" {
 		t.Fatalf("a second Await saw the first caller's changes: %+v", second)
 	}
 }

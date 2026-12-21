@@ -283,3 +283,170 @@ func TestASubmitWaitingOnOneThatPanicsIsContended(t *testing.T) {
 		t.Fatalf("waiting Submit = %q, %v; want ErrSubmitContended and the run id", got.id, got.err)
 	}
 }
+
+// faultyStore is a Store whose calls fail as a backend's do: StartSession with
+// startErr, after waiting for startGate when it is set, Lookup with lookupErr,
+// a Session's Load with loadErr, and a Session's Commit with commitErr, after
+// storing the Commit when commitLands is set. Each is left to the Store it
+// wraps while unset. A Load names the run loadRunID in the Run State it
+// returns, when that is set. starts counts the StartSession calls.
+type faultyStore struct {
+	Store
+	startGate   chan struct{}
+	startErr    error
+	lookupErr   error
+	loadErr     error
+	commitErr   error
+	commitLands bool
+	loadRunID   string
+	starts      atomic.Int64
+}
+
+func (s *faultyStore) StartSession(ctx context.Context, runID string, ttl time.Duration) (Session, error) {
+	if s.starts.Add(1) == 1 && s.startGate != nil {
+		<-s.startGate
+	}
+	if s.startErr != nil {
+		return nil, s.startErr
+	}
+	session, err := s.Store.StartSession(ctx, runID, ttl)
+	if err != nil {
+		return nil, err
+	}
+	return &faultySession{Session: session, store: s}, nil
+}
+
+func (s *faultyStore) Lookup(ctx context.Context, runID string) (Schedule, bool, error) {
+	if s.lookupErr != nil {
+		return "", false, s.lookupErr
+	}
+	return s.Store.Lookup(ctx, runID)
+}
+
+type faultySession struct {
+	Session
+	store *faultyStore
+}
+
+func (s *faultySession) Load(ctx context.Context) (RunState, Schedule, error) {
+	if s.store.loadErr != nil {
+		return RunState{}, "", s.store.loadErr
+	}
+	state, schedule, err := s.Session.Load(ctx)
+	if s.store.loadRunID != "" {
+		state.RunID = s.store.loadRunID
+	}
+	return state, schedule, err
+}
+
+func (s *faultySession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {
+	if s.store.commitErr == nil {
+		return s.Session.Commit(ctx, expected, state, change, entries)
+	}
+	if s.store.commitLands {
+		if err := s.Session.Commit(ctx, expected, state, change, entries); err != nil {
+			return err
+		}
+	}
+	return s.store.commitErr
+}
+
+// A Submit refused before its creating Commit certainly stored nothing, so it
+// returns no run id, whatever refused it.
+func TestASubmitRefusedBeforeItsCommitReturnsNoRunID(t *testing.T) {
+	ctx := context.Background()
+	t.Run("start session", func(t *testing.T) {
+		runner := newStoreRunner(t, &faultyStore{Store: NewMemoryStore(), startErr: errStoreBackend}, standardHandlers(&recorder{}))
+		if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, errStoreBackend) || id != "" {
+			t.Fatalf("Submit = %q, %v; want no id and the store's error", id, err)
+		}
+	})
+	t.Run("lookup of a held run", func(t *testing.T) {
+		inner := NewMemoryStore()
+		if _, err := inner.StartSession(ctx, "run_1", testTTL); err != nil {
+			t.Fatalf("StartSession: %v", err)
+		}
+		runner := newStoreRunner(t, &faultyStore{Store: inner, lookupErr: errStoreBackend}, standardHandlers(&recorder{}))
+		if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, errStoreBackend) || id != "" {
+			t.Fatalf("Submit = %q, %v; want no id and the store's error", id, err)
+		}
+	})
+	t.Run("load", func(t *testing.T) {
+		runner := newStoreRunner(t, &faultyStore{Store: NewMemoryStore(), loadErr: errStoreBackend}, standardHandlers(&recorder{}))
+		if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, errStoreBackend) || id != "" {
+			t.Fatalf("Submit = %q, %v; want no id and the store's error", id, err)
+		}
+	})
+	t.Run("unsealable secret", func(t *testing.T) {
+		var tokens []any
+		runner := sealedRunEngine(t, NewMemoryStore(), &tokens).runner
+		if id, err := runner.Submit(ctx, loadDefinition(t, sealedRunDefinition), startInput()); !errors.Is(err, errNoSealer) || id != "" {
+			t.Fatalf("Submit = %q, %v; want no id and errNoSealer", id, err)
+		}
+	})
+}
+
+// A creating Commit refused as a version conflict means another writer
+// committed the run meanwhile: Submit returns the run when a Load finds it,
+// and otherwise the run id with the conflict, since the run may yet be stored.
+func TestASubmitWhoseCommitConflictsReturnsTheRunOnlyWhenALoadFindsIt(t *testing.T) {
+	ctx := context.Background()
+	t.Run("stored", func(t *testing.T) {
+		store := &faultyStore{Store: NewMemoryStore(), commitErr: ErrVersionConflict, commitLands: true}
+		runner := newStoreRunner(t, store, standardHandlers(&recorder{}))
+		if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); err != nil || id != "run_1" {
+			t.Fatalf("Submit = %q, %v; want run_1 and no error", id, err)
+		}
+	})
+	t.Run("not stored", func(t *testing.T) {
+		store := &faultyStore{Store: NewMemoryStore(), commitErr: ErrVersionConflict}
+		runner := newStoreRunner(t, store, standardHandlers(&recorder{}))
+		if id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, ErrVersionConflict) || id != "run_1" {
+			t.Fatalf("Submit = %q, %v; want run_1 and the conflict", id, err)
+		}
+	})
+}
+
+// A Submit waiting on one of the same id that fails before its Commit returns
+// that failure without a run id, and makes no call of its own; one whose
+// context ends first returns the context's error.
+func TestASubmitWaitingOnOneRefusedBeforeItsCommitReturnsNoRunID(t *testing.T) {
+	store := &faultyStore{Store: NewMemoryStore(), startGate: make(chan struct{}), startErr: errStoreBackend}
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}))
+	ctx := context.Background()
+
+	type outcome struct {
+		id  string
+		err error
+	}
+	first := make(chan outcome, 1)
+	go func() {
+		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput())
+		first <- outcome{id, err}
+	}()
+	eventually(t, "the first Submit inside StartSession", func() bool { return store.starts.Load() == 1 })
+
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if id, err := runner.Submit(cancelled, loadDefinition(t, flowDefinition), startInput()); !errors.Is(err, context.Canceled) || id != "" {
+		t.Fatalf("Submit on an ended context = %q, %v; want no id and context.Canceled", id, err)
+	}
+
+	waited := make(chan outcome, 1)
+	go func() {
+		id, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), startInput())
+		waited <- outcome{id, err}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(store.startGate)
+
+	if got := <-first; !errors.Is(got.err, errStoreBackend) || got.id != "" {
+		t.Fatalf("first Submit = %q, %v; want no id and the store's error", got.id, got.err)
+	}
+	if got := <-waited; !errors.Is(got.err, errStoreBackend) || got.id != "" {
+		t.Fatalf("waiting Submit = %q, %v; want no id and the first's error", got.id, got.err)
+	}
+	if got := store.starts.Load(); got != 1 {
+		t.Fatalf("StartSession called %d times, want once: the waiting Submit makes no call of its own", got)
+	}
+}
