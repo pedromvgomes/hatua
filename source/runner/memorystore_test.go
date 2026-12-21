@@ -1145,7 +1145,7 @@ func TestMemoryStoreAFailedRunKeepsWhatIsDeliveredForAResume(t *testing.T) {
 	}
 }
 
-func TestMemoryStoreInboxIsInDeliveryOrderAndSharesNothing(t *testing.T) {
+func TestMemoryStoreInboxIsInDeliveryOrderAndANewSlice(t *testing.T) {
 	store, _ := newTestStore()
 	commitSchedule(t, store, "run-1", ScheduleRunning, true)
 	if got := inboxOf(t, store, "run-1"); got != nil {
@@ -1161,9 +1161,30 @@ func TestMemoryStoreInboxIsInDeliveryOrderAndSharesNothing(t *testing.T) {
 	if got := entryIDs(inbox); !slices.Equal(got, []string{"s2", "s1", "s3"}) {
 		t.Fatalf("inbox = %v, want delivery order [s2 s1 s3]", got)
 	}
-	inbox[0].Payload["id"] = "changed"
+	inbox[0] = SignalEntry{}
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s2", "s1", "s3"}) {
+		t.Fatalf("inbox after changing a returned slice = %v, want it unchanged", got)
+	}
 	if got := inboxOf(t, store, "run-1")[0].Payload["id"]; got != "s2" {
-		t.Fatalf("stored payload = %v, want s2: the store shares a map with a caller", got)
+		t.Fatalf("stored payload = %v, want s2: the store shares a map with the sender", got)
+	}
+}
+
+func TestMemoryStoreADeliveryIDIsScopedToTheStoredRun(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox = %v, want s1 once within one life", got)
+	}
+	if err := store.Forget("run-1"); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox = %v, want s1 accepted by the run stored again", got)
 	}
 }
 

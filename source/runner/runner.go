@@ -458,7 +458,12 @@ type signalOptions struct {
 }
 
 // WithSignalID names the delivery id, the key the Store keeps a Signal once
-// under.
+// under. The id is scoped to the run id for as long as the run is stored:
+// Forget, or any removal of the run's state, ends that scope. A Host that
+// reuses a run id makes its delivery ids unique across the reuse, for example
+// by including an instance number, and does not retry a delivery to a run id
+// after the run was forgotten, since a replacement run accepts it. Ids Signal
+// generates are unique per call.
 func WithSignalID(id string) SignalOption {
 	return func(o *signalOptions) { o.id, o.named = id, true }
 }
@@ -478,7 +483,13 @@ func WithSignalID(id string) SignalOption {
 // call whose outcome it did not see without the Signal being consumed twice.
 // Without WithSignalID every call carries a fresh random id, so two calls with
 // the same name and payload are two Signals and a retry is not recognised. An
-// empty id is refused with ErrNoSignalID.
+// empty id is refused with ErrNoSignalID. An id is scoped to the run id only
+// while the run is stored; see WithSignalID.
+//
+// The Store copies payload as copyValue does: every map and slice is new, and
+// a value behind a pointer or inside a struct is shared, so a payload is
+// immutable once sent. Signal first brings its values into the expression
+// value space, where every number is a float64.
 func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[string]any, opts ...SignalOption) error {
 	if runID == "" {
 		return ErrNoRunID
@@ -494,7 +505,7 @@ func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[str
 	if id == "" {
 		return ErrNoSignalID
 	}
-	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: id, Name: name, Payload: payload}); err != nil {
+	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: id, Name: name, Payload: normalizeMap(payload)}); err != nil {
 		return err
 	}
 	r.signalled.Store(true)

@@ -106,7 +106,16 @@ type Store interface {
 	// inbox is dropped. A ScheduleFailed run keeps what is delivered, so a
 	// Resume of it finds the Signal.
 	//
-	// The Store keeps a copy of signal.
+	// A delivery id is scoped to runID for as long as the Store holds the
+	// run. Whatever removes the run's state, such as a Forget, ends that scope:
+	// a Deliver of the same id to a run stored again under runID is accepted.
+	// A Host that reuses a run id makes its delivery ids unique across the
+	// reuse, and does not retry a Deliver to a run id after the run was
+	// removed.
+	//
+	// The Store keeps a copy of signal made as copyValue does: every map and
+	// slice of the payload is new, and a value behind a pointer or inside a
+	// struct is shared. A payload is immutable once delivered.
 	Deliver(ctx context.Context, runID string, signal SignalEntry) error
 }
 
@@ -114,15 +123,19 @@ type Store interface {
 // run, kept until a Commit consumes it or the run succeeds.
 type SignalEntry struct {
 	// ID identifies the delivery, and is what makes Deliver idempotent: a
-	// second Deliver of the same ID to the same run is ignored.
+	// second Deliver of the same ID to the same run is ignored for as long as
+	// the Store holds the run.
 	ID string `json:"id"`
 	// Name is what a `core.signal` Step waits on.
 	Name string `json:"name"`
-	// Payload becomes the output of the Step that consumes the Signal.
+	// Payload becomes the output of the Step that consumes the Signal. It is
+	// immutable once delivered: a Store copies its maps and slices, and shares
+	// a value behind a pointer or inside a struct.
 	Payload map[string]any `json:"payload,omitempty"`
 }
 
-// clone is a deep copy of e, sharing no map with it.
+// clone copies e's Payload as copyValue does: every map and slice is new, and
+// a value behind a pointer or inside a struct is shared.
 func (e SignalEntry) clone() SignalEntry {
 	e.Payload = copyMap(e.Payload)
 	return e
@@ -272,7 +285,9 @@ type Session interface {
 	// run with nothing delivered, and a Deliver may add an entry the instant
 	// it returns.
 	//
-	// The returned entries share nothing with the Store.
+	// The Runner treats the entries as read-only: a Payload may be the map the
+	// Store holds, which Deliver made immutable, and the Runner copies the one
+	// it consumes.
 	Inbox(ctx context.Context) ([]SignalEntry, error)
 
 	// SaveCheckpoint stores data as the Checkpoint of the step at path,

@@ -332,11 +332,10 @@ func (m *memorySession) Inbox(ctx context.Context) ([]SignalEntry, error) {
 	if run == nil || len(run.inbox) == 0 {
 		return nil, nil
 	}
-	inbox := make([]SignalEntry, len(run.inbox))
-	for i, entry := range run.inbox {
-		inbox[i] = entry.clone()
-	}
-	return inbox, nil
+	// The slice is new and the Payload maps are shared: a payload is immutable
+	// once delivered, and copying every one on each read makes draining N
+	// signals copy O(N^2) payloads under the Store's lock.
+	return slices.Clone(run.inbox), nil
 }
 
 // SaveCheckpoint implements Session.
