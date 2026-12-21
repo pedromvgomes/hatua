@@ -72,6 +72,10 @@ var (
 	// ErrDuplicateManifest reports two of the Host's manifests declaring the
 	// same use. The error names it.
 	ErrDuplicateManifest = errors.New("runner: more than one manifest declares the use")
+	// ErrSecretControlField reports a Host manifest under a core verb that
+	// declares `kind: secret` on a field the runner keeps in plaintext as
+	// routing or scheduling state. The error names the use and the field.
+	ErrSecretControlField = errors.New("runner: a core verb's control field cannot be secret")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -403,6 +407,30 @@ type engine struct {
 	nilObserver bool
 }
 
+// controlFields are the fields of a core verb the runner keeps in plaintext
+// as routing and scheduling state: a signal's name is compared with the
+// names of inbox entries, a wait's time and a try's attempts are stored as
+// the Step's parked or retrying state. Sealing one would leave the runner
+// unable to read it.
+var controlFields = map[string][]string{
+	hatua.SignalVerb: {"name", "timeout"},
+	hatua.WaitVerb:   {"until", "for"},
+	hatua.TryVerb:    {"attempts", "backoff_ms"},
+}
+
+// checkControlFields refuses a manifest under a core verb that declares one
+// of the verb's control fields `kind: secret`.
+func checkControlFields(manifest hatua.Manifest) error {
+	for _, key := range controlFields[manifest.Use] {
+		for _, f := range manifest.Fields {
+			if f.K == key && f.Kind == "secret" {
+				return fmt.Errorf("%w: %q field %q", ErrSecretControlField, manifest.Use, key)
+			}
+		}
+	}
+	return nil
+}
+
 // newEngine returns an engine that executes Steps with reg's Handlers and
 // validates every definition against manifests, the Host's own, which must
 // declare every non-core verb a definition uses. The core verbs resolve
@@ -420,7 +448,9 @@ type engine struct {
 // given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
 // with a core function. It returns an error wrapping ErrDuplicateManifest
 // when two of manifests declare the same use: the later would silently replace
-// the earlier, and with it the earlier's `secret` annotations.
+// the earlier, and with it the earlier's `secret` annotations. It returns an
+// error wrapping ErrSecretControlField when a Host manifest under a core verb
+// declares one of that verb's control fields `kind: secret`.
 func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
@@ -449,6 +479,9 @@ func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engi
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateManifest, manifest.Use)
 		}
 		host[manifest.Use] = true
+		if err := checkControlFields(manifest); err != nil {
+			return nil, err
+		}
 		e.byUse[manifest.Use] = manifest
 	}
 	for _, opt := range opts {
