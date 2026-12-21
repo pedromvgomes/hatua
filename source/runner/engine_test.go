@@ -1030,13 +1030,13 @@ func TestNewRunnerRejectsANilRegistry(t *testing.T) {
 	}
 }
 
-func TestNewRunnerRefusesASecretControlField(t *testing.T) {
-	cases := map[string][]string{
-		hatua.SignalVerb: {"name", "timeout"},
-		hatua.WaitVerb:   {"until", "for"},
-		hatua.TryVerb:    {"attempts", "backoff_ms"},
-	}
-	for use, keys := range cases {
+func TestNewRunnerRefusesASecretFieldOnACoreVerb(t *testing.T) {
+	for _, core := range hatua.CoreManifests() {
+		use := core.Use
+		keys := []string{"token"}
+		for _, f := range core.Fields {
+			keys = append(keys, f.K)
+		}
 		for _, key := range keys {
 			manifest := hatua.Manifest{Use: use, Fields: []hatua.Field{{K: key, Kind: "secret"}}}
 			_, err := NewRunner(NewRegistry(), []hatua.Manifest{manifest}, NewMemoryStore())
@@ -1044,9 +1044,9 @@ func TestNewRunnerRefusesASecretControlField(t *testing.T) {
 				t.Errorf("%s.%s: err = %v, want ErrSecretControlField naming the use and field", use, key, err)
 			}
 		}
-		extra := hatua.Manifest{Use: use, Fields: []hatua.Field{{K: "token", Kind: "secret"}}}
-		if _, err := NewRunner(NewRegistry(), []hatua.Manifest{extra}, NewMemoryStore()); err != nil {
-			t.Errorf("%s: extra secret field refused: %v", use, err)
+		plain := hatua.Manifest{Use: use, Fields: []hatua.Field{{K: "token"}}}
+		if _, err := NewRunner(NewRegistry(), []hatua.Manifest{plain}, NewMemoryStore()); err != nil {
+			t.Errorf("%s: manifest without a secret field refused: %v", use, err)
 		}
 	}
 }

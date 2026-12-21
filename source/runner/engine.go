@@ -73,9 +73,10 @@ var (
 	// same use. The error names it.
 	ErrDuplicateManifest = errors.New("runner: more than one manifest declares the use")
 	// ErrSecretControlField reports a Host manifest under a core verb that
-	// declares `kind: secret` on a field the runner keeps in plaintext as
-	// routing or scheduling state. The error names the use and the field.
-	ErrSecretControlField = errors.New("runner: a core verb's control field cannot be secret")
+	// declares `kind: secret` on a field. The runner interprets every core
+	// verb itself and uses or persists its fields directly, so none can stay
+	// sealed. The error names the use and the field.
+	ErrSecretControlField = errors.New("runner: a core verb's field cannot be secret")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -407,25 +408,17 @@ type engine struct {
 	nilObserver bool
 }
 
-// controlFields are the fields of a core verb the runner keeps in plaintext
-// as routing and scheduling state: a signal's name is compared with the
-// names of inbox entries, a wait's time and a try's attempts are stored as
-// the Step's parked or retrying state. Sealing one would leave the runner
-// unable to read it.
-var controlFields = map[string][]string{
-	hatua.SignalVerb: {"name", "timeout"},
-	hatua.WaitVerb:   {"until", "for"},
-	hatua.TryVerb:    {"attempts", "backoff_ms"},
-}
-
-// checkControlFields refuses a manifest under a core verb that declares one
-// of the verb's control fields `kind: secret`.
+// checkControlFields refuses a manifest under a core verb that declares any
+// field `kind: secret`: the runner is the verb's Handler, so it uses or
+// persists the opened value directly as routing, scheduling, loop items,
+// variables, outputs or errors.
 func checkControlFields(manifest hatua.Manifest) error {
-	for _, key := range controlFields[manifest.Use] {
-		for _, f := range manifest.Fields {
-			if f.K == key && f.Kind == "secret" {
-				return fmt.Errorf("%w: %q field %q", ErrSecretControlField, manifest.Use, key)
-			}
+	if !strings.HasPrefix(manifest.Use, corePrefix) {
+		return nil
+	}
+	for _, f := range manifest.Fields {
+		if f.Kind == "secret" {
+			return fmt.Errorf("%w: %q field %q", ErrSecretControlField, manifest.Use, f.K)
 		}
 	}
 	return nil
@@ -450,7 +443,7 @@ func checkControlFields(manifest hatua.Manifest) error {
 // when two of manifests declare the same use: the later would silently replace
 // the earlier, and with it the earlier's `secret` annotations. It returns an
 // error wrapping ErrSecretControlField when a Host manifest under a core verb
-// declares one of that verb's control fields `kind: secret`.
+// declares any field `kind: secret`.
 func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry

@@ -2,7 +2,6 @@ package runner
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"slices"
@@ -698,22 +697,7 @@ func TestDueScheduleReadsNoInboxForAPassedWakeTimeAndBoundsTheReadOtherwise(t *t
 	}
 }
 
-// secretCoreManifests is the core manifests of core.try, core.wait and
-// core.signal, each declaring a `key` field of kind secret, as a Host
-// replacing them may.
-func secretCoreManifests() []hatua.Manifest {
-	var out []hatua.Manifest
-	for _, m := range hatua.CoreManifests() {
-		switch m.Use {
-		case hatua.TryVerb, hatua.WaitVerb, hatua.SignalVerb:
-			m.Fields = append(slices.Clone(m.Fields), hatua.Field{Kind: "secret", K: "key", Label: "Key"})
-			out = append(out, m)
-		}
-	}
-	return out
-}
-
-func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignalWithTheirSecretFieldsMasked(t *testing.T) {
+func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignal(t *testing.T) {
 	store := NewMemoryStore()
 	clock := newParkClock()
 	reg := NewRegistry()
@@ -723,7 +707,7 @@ func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignalWithTheirSecretFieldsM
 			t.Fatalf("Register(%q): %v", verb, err)
 		}
 	}
-	runner, err := NewRunner(reg, append(loadEngineManifests(t), secretCoreManifests()...), store,
+	runner, err := NewRunner(reg, loadEngineManifests(t), store,
 		WithRunContext(engineContextKeys), WithSessionTTL(testTTL), WithSealer(newSecretsSealer(t)),
 		WithSchedulerClock(clock.clock()),
 		WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) }))
@@ -735,28 +719,21 @@ func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignalWithTheirSecretFieldsM
 	def := parkDefinition(`
   - id: guard
     use: core.try@1
-    with: { attempts: 2, key: s3cr3t-try }
+    with: { attempts: 2 }
     steps:
-      - { id: approve, use: core.signal@1, with: { name: approval, key: s3cr3t-signal } }
-      - { id: pause, use: core.wait@1, with: { for: 1000, key: s3cr3t-wait } }
+      - { id: approve, use: core.signal@1, with: { name: approval } }
+      - { id: pause, use: core.wait@1, with: { for: 1000 } }
     handler:
       - { id: handled, use: component.mail.send@1, with: { to: handled } }`)
 	want := map[string]map[string]any{
-		"guard":   {"attempts": float64(2), "key": SecretPlaceholder},
-		"approve": {"name": "approval", "key": SecretPlaceholder},
-		"pause":   {"for": float64(1000), "key": SecretPlaceholder},
+		"guard":   {"attempts": float64(2)},
+		"approve": {"name": "approval"},
+		"pause":   {"for": float64(1000)},
 	}
 	stored := func() RunState {
 		store.mu.Lock()
 		defer store.mu.Unlock()
 		state := *store.runs["run_secret"].state
-		text, err := json.Marshal(state)
-		if err != nil {
-			t.Fatalf("Marshal: %v", err)
-		}
-		if strings.Contains(string(text), "s3cr3t") {
-			t.Fatalf("the Run State stores a secret:\n%s", text)
-		}
 		return state
 	}
 
