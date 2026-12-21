@@ -264,6 +264,10 @@ type WaitState struct {
 	// Signal is the name a `core.signal` waits for, as it resolved at the first
 	// wait; empty for a `core.wait`.
 	Signal string `json:"signal,omitempty"`
+	// Input is the Step's fields as it resolved them at the first wait, which a
+	// resumed wait records as its resolved input. Only a run with a Session
+	// stores it, for the reason enterLoop stores its list only then.
+	Input map[string]any `json:"input,omitempty"`
 }
 
 // StepRecord is one Step's account in a run's record, as a Run State keeps
@@ -393,7 +397,13 @@ func (s RunState) clone() RunState {
 			out.Frames[path] = frame
 		}
 	}
-	out.Waits = maps.Clone(s.Waits)
+	if s.Waits != nil {
+		out.Waits = make(map[Path]WaitState, len(s.Waits))
+		for path, wait := range s.Waits {
+			wait.Input = copyMap(wait.Input)
+			out.Waits[path] = wait
+		}
+	}
 	return out
 }
 
@@ -793,6 +803,11 @@ func (p *persister) parkAt(path Path, wait WaitState) {
 	defer p.mu.Unlock()
 	if p.state.Waits == nil {
 		p.state.Waits = map[Path]WaitState{}
+	}
+	if p.session != nil {
+		wait.Input = copyMap(normalizeMap(wait.Input))
+	} else {
+		wait.Input = nil
 	}
 	p.state.Waits[path] = wait
 	p.park = Park{Wake: wait.Wake, Signal: wait.Signal}

@@ -3,7 +3,9 @@ package runner
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -609,5 +611,57 @@ func TestAParkInABlockCallLeavesTheCallInProgress(t *testing.T) {
 	}
 	if got, want := p.sent(), []string{"ask Ada", "Ada by Grace"}; !slices.Equal(got, want) {
 		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestAResumedWaitAndSignalKeepTheInputTheyResolvedAtTheFirstWait(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 60000 } }
+  - { id: pause, use: core.wait@1, with: { for: 1000 } }`)
+	p.submit(def, "run_input")
+	p.deliver("run_input", "s1", "approval", nil)
+	wantWaiting(t, p.resume("run_input"), map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+
+	p.clock.advance(time.Second)
+	result := p.resume("run_input")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	want := map[string]map[string]any{
+		"approve": {"name": "approval", "timeout": float64(60000)},
+		"pause":   {"for": float64(1000)},
+	}
+	for _, step := range result.Execution.Steps {
+		if got := step.ResolvedInput; !reflect.DeepEqual(got, any(want[step.ID])) {
+			t.Errorf("%s resolved_input = %#v, want %#v", step.ID, got, want[step.ID])
+		}
+	}
+}
+
+func TestAWaitCountsAFractionOfAMillisecondUpToNanosecondPrecision(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		with string
+		want time.Duration
+	}{
+		{"half a millisecond", "for: 0.5", 500 * time.Microsecond},
+		{"a millisecond and a half", "for: 1.5", 1500 * time.Microsecond},
+		{"a fraction of a nanosecond", "for: 0.0000001", time.Nanosecond},
+		{"a signal's half-millisecond timeout", "timeout: 0.5", 500 * time.Microsecond},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParking(t)
+			use, name := "core.wait@1", ""
+			if strings.HasPrefix(tc.with, "timeout") {
+				use, name = "core.signal@1", "name: approval, "
+			}
+			result := p.submit(parkDefinition(`
+  - { id: hold, use: `+use+`, with: { `+name+tc.with+` } }`), "run_fraction")
+			wantWaiting(t, result, map[string]hatua.StepStatus{"hold": hatua.StepWaiting})
+			if _, park, _ := p.stored("run_fraction"); !park.Wake.Equal(p.clock.Now().Add(tc.want)) {
+				t.Fatalf("wake = %s, want %s after the clock", park.Wake, tc.want)
+			}
+		})
 	}
 }

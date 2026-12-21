@@ -1586,7 +1586,9 @@ func (b *boardRun) waitUntil(ctx context.Context, scope *Scope, step hatua.Step,
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		wait = WaitState{Wake: wake}
+		wait = WaitState{Wake: wake, Input: fields}
+	} else {
+		b.record.input(b.walk, step, wait.Input)
 	}
 	if wait.Wake.After(now) {
 		b.persist.parkAt(path, wait)
@@ -1622,9 +1624,11 @@ func after(now time.Time, value any, field string) (time.Time, error) {
 	if !ok || !(ms > 0) {
 		return time.Time{}, fmt.Errorf("runner: %s is %s, not a number of milliseconds above zero", field, expressions.TypeOf(value))
 	}
-	// The floor keeps the conversion to int64 defined; milliseconds saturates
-	// what lies past it.
-	return now.Add(milliseconds(int64(min(ms, 1e18)))), nil
+	// Nanosecond precision rounded up: a fractional millisecond is a wait of
+	// that length, never none. The clamp, the largest float64 below 2^63,
+	// saturates at the longest Duration and keeps the conversion defined.
+	d := time.Duration(math.Ceil(min(ms*float64(time.Millisecond), math.Nextafter(float64(math.MaxInt64), 0))))
+	return now.Add(d), nil
 }
 
 // awaitSignal runs a `core.signal`: it consumes the oldest Signal in the run's
@@ -1660,12 +1664,14 @@ func (b *boardRun) awaitSignal(ctx context.Context, scope *Scope, step hatua.Ste
 		if name == "" {
 			return flowNext, b.fail(step, errors.New("runner: the signal name is empty"))
 		}
-		wait = WaitState{Signal: name}
+		wait = WaitState{Signal: name, Input: fields}
 		if timeout := fields["timeout"]; timeout != nil {
 			if wait.Wake, err = after(now, timeout, "timeout"); err != nil {
 				return flowNext, b.fail(step, err)
 			}
 		}
+	} else {
+		b.record.input(b.walk, step, wait.Input)
 	}
 	inbox, err := b.persist.inbox(ctx)
 	if err != nil {
