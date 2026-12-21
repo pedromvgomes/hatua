@@ -30,6 +30,9 @@ const (
 	// ErrorTypeTimeout is the type of a Handler call that failed once the
 	// deadline its Step's Policy sets had passed: a *TimeoutError.
 	ErrorTypeTimeout = "timeout"
+	// ErrorTypeSignalTimeout is the type of a `core.signal` whose `timeout`
+	// passed before the Signal it waits for arrived: a *SignalTimeoutError.
+	ErrorTypeSignalTimeout = "signal_timeout"
 )
 
 // The codes a run's record gives the failures no `core.try` catches, in place
@@ -349,6 +352,22 @@ func (e *TimeoutError) Unwrap() error { return e.Err }
 
 // ErrorType is ErrorTypeTimeout.
 func (e *TimeoutError) ErrorType() string { return ErrorTypeTimeout }
+
+// SignalTimeoutError reports a `core.signal` whose deadline, its `timeout`
+// counted from when the Step first waited, passed with no Signal named Signal
+// in the run's inbox. It is an ordinary failure: a `core.try` around the Step
+// catches it, its handler reading the type ErrorTypeSignalTimeout.
+type SignalTimeoutError struct {
+	Signal string
+}
+
+// Error names the Signal that did not arrive.
+func (e *SignalTimeoutError) Error() string {
+	return fmt.Sprintf("The signal %q did not arrive in time.", e.Signal)
+}
+
+// ErrorType is ErrorTypeSignalTimeout.
+func (e *SignalTimeoutError) ErrorType() string { return ErrorTypeSignalTimeout }
 
 // NonRetryableError marks a Handler's error as one its Step's Policy does not
 // retry: the Step fails at once, whatever attempts remain. It changes nothing

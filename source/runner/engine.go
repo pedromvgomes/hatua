@@ -346,7 +346,8 @@ func WithResources(r *Resources) Option {
 // root Board and on every Block it reaches, however deeply nested, must be one
 // the engine interprets — `core.fork`, `core.repeat`,
 // `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`,
-// `core.fail`, `core.stop`, a Block call or, inside a Block, `core.return` — or
+// `core.fail`, `core.stop`, `core.wait`, `core.signal`, a Block call or, inside
+// a Block, `core.return` — or
 // a Host Step whose verb has a Handler; a definition holding any other Step
 // there is refused before anything runs, so a run never stops halfway because
 // it reached something it cannot execute.
@@ -377,6 +378,10 @@ type engine struct {
 	emit func(hatua.Execution)
 	// clock is the wall clock a run's record and journal read.
 	clock func() time.Time
+	// wakeClock is the Runner's Clock, which a `core.wait`'s wake time and a
+	// `core.signal`'s deadline are counted from and judged against, as Store.Due
+	// judges a parked run's.
+	wakeClock func() time.Time
 	// store is where each run persists, as WithStore gave it, or nil.
 	store Store
 	// sealer is the Sealer WithSealer gave, or nil, and nilSealer records
@@ -429,6 +434,7 @@ func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engi
 		maxRunBranches:        DefaultMaxRunBranches,
 		sessionTTL:            DefaultSessionTTL,
 		sessionClock:          systemClock{},
+		wakeClock:             time.Now,
 		logger:                logging.Discard(),
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
@@ -623,6 +629,18 @@ type RunInput struct {
 // ran out of Steps without one, recorded under `steps.<call id>`. A Step in a
 // Block that fails fails the call with the inner Step's own *StepError.
 //
+// A `core.wait` or `core.signal`, at any depth and on any Board, parks the run
+// when its wake time is still ahead or the Signal it waits for is not in the
+// run's inbox (see boardRun.waitUntil and boardRun.awaitSignal). The park ends
+// the walk without an error and without a failure: no `core.try` around it
+// catches or retries it, no loop runs another pass, a fork merges nothing and
+// a Block call records no output. The run's final commit schedules it parked
+// on the Step's condition, and it is StatusWaiting, its record `waiting` on
+// the run, on the parked Step and on every container above it, with every Step
+// it has not reached still pending and no `finished_at`. A resume re-walks to
+// the parked Step through the progress the Run State holds — a loop's pass, a
+// try's handling, a fork's cursor, a Block call's frame — and carries on.
+//
 // A Step reads exactly its ancestors and the Steps that completed before it
 // beside one of them: a container's children run in a Scope nested in the
 // container's, so what they record is not readable after it. Each pass of a
@@ -631,8 +649,9 @@ type RunInput struct {
 // it is read everywhere after, by later passes of a loop included.
 //
 // Once Steps have started, Run always returns a Result, and returns its Err
-// as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
-// the error of a `core.stop`, or an error matching ErrSessionLost, for
+// as the error: nil for StatusSucceeded and StatusWaiting; a *StepError, a
+// *RepeatCeilingError, the error of a `core.stop`, or an error matching
+// ErrSessionLost, for
 // StatusFailed — a lost Execution Session fails the run even when it stopped
 // the run by cancelling its context; and for StatusCancelled an error that
 // wraps context.Cause(ctx), which is ctx.Err() unless the caller cancelled with
@@ -645,8 +664,8 @@ type RunInput struct {
 // with in.Payload. Its `started_at`, `finished_at` and every `duration_ms`
 // read the clock WithClock gives, time.Now otherwise — never in.Now. Its
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
-// run that failed or was cancelled. A run a `core.end` stopped carries that
-// Step's entries as its `outcome`. A run that did not succeed carries an
+// run that failed or was cancelled, or `waiting` once it parks. A run a
+// `core.end` stopped carries that Step's entries as its `outcome`. A run that did not succeed carries an
 // `error`, the error recorded on the Step that stopped it: for a `core.fail` or
 // `core.stop` its `message`, the code `fail` or `stop`, and its entries as the
 // `payload`; for any other Step failure the error's text and its type as
@@ -895,6 +914,8 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	var stepErr *StepError
 	var ceiling *RepeatCeilingError
 	switch {
+	case err == nil && next == flowPark:
+		result.Status = StatusWaiting
 	case err == nil:
 		result.Status = StatusSucceeded
 	case persist.ownsLoss(err):
@@ -1169,8 +1190,8 @@ func reachableBoards(def hatua.Definition) []hatua.Board {
 // holding only Branches, whether it runs them concurrently or not, a
 // `core.repeat` or `core.for_each` holding only a body, a `core.try` holding
 // only a body and a handler, or a leaf that is a `core.end`, `core.fail`,
-// `core.stop`, `core.set_var`, `core.map`, a Block call, a `core.return` on a
-// Block's Board, or a Host verb.
+// `core.stop`, `core.set_var`, `core.map`, `core.wait`, `core.signal`, a Block
+// call, a `core.return` on a Block's Board, or a Host verb.
 //
 // A `core.return` on the root Board has no Block call to end.
 func executable(board hatua.BoardID, step hatua.Step) bool {
@@ -1187,7 +1208,7 @@ func executable(board hatua.BoardID, step hatua.Step) bool {
 		return false
 	}
 	switch step.Use {
-	case EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.SetVarVerb, hatua.MappingVerb:
+	case EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.SetVarVerb, hatua.MappingVerb, hatua.WaitVerb, hatua.SignalVerb:
 		return true
 	case hatua.ReturnVerb:
 		return board != hatua.RootBoard

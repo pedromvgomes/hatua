@@ -158,7 +158,11 @@ var errRunStopped = errors.New("runner: run has stopped")
 //     runs its body from its first attempt, with a fresh budget of
 //     `attempts`;
 //   - a Block call in progress is re-entered with the params and variables it
-//     stored.
+//     stored;
+//   - a `core.wait` or `core.signal` that parked the run reads its wake time,
+//     deadline and Signal name as stored: it completes, consuming the Signal,
+//     or fails with a *SignalTimeoutError, or parks the run again on the same
+//     condition when neither holds yet.
 //
 // What is resumable inside a concurrent fork's Branch is what a re-walk from
 // the fork's starting variables re-derives. By the construct the Run State

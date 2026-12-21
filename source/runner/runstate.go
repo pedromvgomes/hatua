@@ -148,6 +148,11 @@ type RunState struct {
 	Tries map[Path]TryState `json:"tries,omitempty"`
 	// Frames is each Block call in progress, by the call's Path.
 	Frames map[Path]Frame `json:"frames,omitempty"`
+	// Waits is the condition of each `core.wait` and `core.signal` that has
+	// parked the run and not yet ended, by Path. A resumed one reads it as
+	// stored, so its wake time or deadline is fixed when it first waits and a
+	// spurious resume does not move it.
+	Waits map[Path]WaitState `json:"waits,omitempty"`
 	// Attempts is the number of attempts started at each Path, across
 	// retries and resumes; the next attempt there is numbered one more.
 	Attempts map[Path]int `json:"attempts,omitempty"`
@@ -232,6 +237,18 @@ type TryState struct {
 	// accounts are of the attempt that failed last, which the Run State keeps
 	// nothing else of. A resumed try that is handling restores it.
 	Record []StepRecord `json:"record,omitempty"`
+}
+
+// WaitState is when one parked `core.wait` or `core.signal` ends.
+type WaitState struct {
+	// Wake is a `core.wait`'s wake time, or a `core.signal`'s deadline, zero
+	// for a `core.signal` with no `timeout`. It is absolute, the Runner's clock
+	// at the first wait plus the Step's duration, so it means the same to every
+	// worker and across a restart.
+	Wake time.Time `json:"wake"`
+	// Signal is the name a `core.signal` waits for, as it resolved at the first
+	// wait; empty for a `core.wait`.
+	Signal string `json:"signal,omitempty"`
 }
 
 // StepRecord is one Step's account in a run's record, as a Run State keeps
@@ -360,6 +377,7 @@ func (s RunState) clone() RunState {
 			out.Frames[path] = frame
 		}
 	}
+	out.Waits = maps.Clone(s.Waits)
 	return out
 }
 
@@ -481,6 +499,12 @@ type persister struct {
 	// schedule is the Schedule every commit records: running until finish sets
 	// how the run ended.
 	schedule Schedule
+	// park is the wake condition of the Step that parked the run, which the
+	// commit scheduling it parked records; zero until a Step parks it.
+	park Park
+	// consumed is the ids of the inbox entries the next commit consumes: the
+	// Signal a `core.signal` read, consumed by the commit of its success.
+	consumed []string
 	// committed is the Schedule the last Commit the Store accepted recorded,
 	// "" before the first.
 	committed Schedule
@@ -636,6 +660,9 @@ func resumedPersister(e *engine, state RunState, session Session, scope *Scope, 
 	for path := range state.Attempts {
 		p.track(path)
 	}
+	for path := range state.Waits {
+		p.track(path)
+	}
 	return p
 }
 
@@ -728,6 +755,73 @@ func (p *persister) frameAt(path Path) (Frame, bool) {
 	return frame, ok
 }
 
+// waitAt is the condition the `core.wait` or `core.signal` at path parked the
+// run on, and whether it has parked it.
+func (p *persister) waitAt(path Path) (WaitState, bool) {
+	if p == nil {
+		return WaitState{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	wait, ok := p.state.Waits[path]
+	return wait, ok
+}
+
+// parkAt enters wait as the condition of the Step at path and parks the run on
+// it, for the commit that schedules the run parked.
+func (p *persister) parkAt(path Path, wait WaitState) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state.Waits == nil {
+		p.state.Waits = map[Path]WaitState{}
+	}
+	p.state.Waits[path] = wait
+	p.park = Park{Wake: wait.Wake, Signal: wait.Signal}
+	p.track(path)
+}
+
+// dropWait forgets the condition of the Step at path, which failed, so a walk
+// that runs it again waits afresh.
+func (p *persister) dropWait(path Path) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.state.Waits, path)
+}
+
+// inbox is the run's inbox as its Session reads it, oldest delivery first, and
+// none without a Session. The read is bounded by the Session's ttl and not by
+// the run's cancellation, as a Commit is. A read that fails loses the Session:
+// the run cannot tell whether a Signal is waiting for it.
+func (p *persister) inbox(ctx context.Context) ([]SignalEntry, error) {
+	if p == nil || p.session == nil {
+		return nil, nil
+	}
+	readCtx, cancel := detached(ctx, p.ttl)
+	defer cancel()
+	entries, err := p.session.Inbox(readCtx)
+	if err != nil {
+		return nil, p.lose(err)
+	}
+	return entries, nil
+}
+
+// consume names the inbox entry id for the next commit to consume, the commit
+// of the success of the `core.signal` that read it.
+func (p *persister) consume(id string) {
+	if p == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.consumed = append(p.consumed, id)
+}
+
 // write commits the Run State as it stands, with the journal entries pending,
 // through the Session, returning the Session's error as it reported it. With
 // no Session it only drops the pending entries, and reads no variables.
@@ -756,13 +850,18 @@ func (p *persister) writeLocked(ctx context.Context) error {
 		entries[i].Seq = next.JournalSeq + int64(i) + 1
 	}
 	next.JournalSeq += int64(len(entries))
+	change := Change{Schedule: p.schedule, Consumed: p.consumed}
+	if p.schedule == ScheduleParked {
+		change.Park = p.park
+	}
 	commitCtx, cancel := detached(ctx, p.ttl)
 	defer cancel()
-	if err := p.session.Commit(commitCtx, p.state.Version, next, Change{Schedule: p.schedule}, entries); err != nil {
+	if err := p.session.Commit(commitCtx, p.state.Version, next, change, entries); err != nil {
 		return err
 	}
 	p.state = next
 	p.pending = nil
+	p.consumed = nil
 	p.committed = p.schedule
 	return nil
 }
@@ -943,6 +1042,7 @@ func (p *persister) succeeded(rec *record, w *walk, step hatua.Step, path Path, 
 		}
 		p.track(path)
 	}
+	delete(p.state.Waits, path)
 	if holdsSteps(step) {
 		p.prune(w, path, true)
 		delete(p.state.Forks, path)
@@ -1308,7 +1408,8 @@ func (p *persister) endedWith() map[string]any {
 
 // finish ends the run's persistence with its final commit, flushing the
 // journal. A run that succeeded is marked so and scheduled succeeded, and is
-// never resumed; one that failed is scheduled failed; a cancelled one stays
+// never resumed; one that failed is scheduled failed; one that waits is
+// scheduled parked on the condition its parked Step set; a cancelled one stays
 // running, so it is due again.
 func (p *persister) finish(ctx context.Context, status Status) error {
 	if p == nil {
@@ -1322,6 +1423,8 @@ func (p *persister) finish(ctx context.Context, status Status) error {
 		p.schedule = ScheduleSucceeded
 	case StatusFailed:
 		p.schedule = ScheduleFailed
+	case StatusWaiting:
+		p.schedule = ScheduleParked
 	}
 	return p.commitLocked(ctx)
 }
@@ -1356,6 +1459,7 @@ func (p *persister) dropBeneath(path Path, attempts bool) (kept bool) {
 	delete(p.state.Loops, path)
 	delete(p.state.Tries, path)
 	delete(p.state.Frames, path)
+	delete(p.state.Waits, path)
 	p.dropFrameVars(path)
 	p.dropForkVars(path)
 	if attempts {

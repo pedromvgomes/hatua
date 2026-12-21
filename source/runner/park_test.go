@@ -1,0 +1,546 @@
+package runner
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	hatua "hatua.dev/go"
+)
+
+// parkClock is a Runner Clock whose time moves only when advance is called and
+// whose timers never fire, so a Serve on it polls only when it starts and when
+// it is woken, and a parked run wakes only when a test resumes it.
+type parkClock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func newParkClock() *parkClock {
+	return &parkClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+}
+
+func (c *parkClock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *parkClock) advance(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.now = c.now.Add(d)
+}
+
+func (c *parkClock) clock() Clock {
+	return Clock{
+		Now:       c.Now,
+		AfterFunc: func(time.Duration, func()) func() bool { return func() bool { return true } },
+	}
+}
+
+// parking is a served Runner on a MemoryStore and a parkClock, whose Handlers
+// record every call.
+type parking struct {
+	t      *testing.T
+	runner *Runner
+	store  *MemoryStore
+	clock  *parkClock
+	rec    *recorder
+}
+
+func newParking(t *testing.T) *parking {
+	t.Helper()
+	p := &parking{t: t, store: NewMemoryStore(), clock: newParkClock(), rec: &recorder{}}
+	hook := WithErrorHook(func(runID string, err error) { t.Errorf("error hook: run %q: %v", runID, err) })
+	p.runner = newStoreRunner(t, p.store, standardHandlers(p.rec), WithSchedulerClock(p.clock.clock()), hook)
+	serve(t, p.runner)
+	return p
+}
+
+// submit submits def as the run runID and returns the Result it ended or
+// parked with.
+func (p *parking) submit(def, runID string) Result {
+	p.t.Helper()
+	if _, err := p.runner.Submit(context.Background(), loadDefinition(p.t, def), runInput(runID)); err != nil {
+		p.t.Fatalf("Submit: %v", err)
+	}
+	return awaitRun(p.t, runID, p.runner)
+}
+
+// resume queues the run runID again and returns the Result it ended or parked
+// with once more.
+func (p *parking) resume(runID string) Result {
+	p.t.Helper()
+	if err := p.runner.Resume(context.Background(), runID); err != nil {
+		p.t.Fatalf("Resume: %v", err)
+	}
+	return awaitRun(p.t, runID, p.runner)
+}
+
+func (p *parking) deliver(runID, id, name string, payload map[string]any) {
+	p.t.Helper()
+	if err := p.store.Deliver(context.Background(), runID, SignalEntry{ID: id, Name: name, Payload: payload}); err != nil {
+		p.t.Fatalf("Deliver: %v", err)
+	}
+}
+
+// stored is the Schedule, the Park and the inbox the store holds for runID.
+func (p *parking) stored(runID string) (Schedule, Park, []SignalEntry) {
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	run := p.store.runs[runID]
+	return run.schedule, run.park, slices.Clone(run.inbox)
+}
+
+// sent is the `to` of every mail sent, in order.
+func (p *parking) sent() []string {
+	p.rec.mu.Lock()
+	defer p.rec.mu.Unlock()
+	var out []string
+	for _, c := range p.rec.calls {
+		if c.verb == "component.mail.send@1" {
+			out = append(out, c.fields["to"].(string))
+		}
+	}
+	return out
+}
+
+// lookups is the `name` of every lookup made, in order.
+func (p *parking) lookups() []string {
+	p.rec.mu.Lock()
+	defer p.rec.mu.Unlock()
+	var out []string
+	for _, c := range p.rec.calls {
+		if c.verb == "component.crm.lookup@1" {
+			out = append(out, c.fields["name"].(string))
+		}
+	}
+	return out
+}
+
+// statusOf is the status of the Step id in steps, failing the test when the
+// list holds none.
+func statusOf(t *testing.T, steps []hatua.StepRun, id string) hatua.StepStatus {
+	t.Helper()
+	for _, step := range steps {
+		if step.ID == id {
+			return step.Status
+		}
+	}
+	t.Fatalf("no step %q in the record", id)
+	return ""
+}
+
+// wantWaiting fails the test unless result is a parked run's: waiting, with no
+// error, a `waiting` record with no `finished_at`, and each of steps holding
+// the status it maps to.
+func wantWaiting(t *testing.T, result Result, steps map[string]hatua.StepStatus) {
+	t.Helper()
+	if result.Status != StatusWaiting || result.Err != nil || result.FailedStep != "" {
+		t.Fatalf("result = %s, err %v, failed step %q; want waiting with no error", result.Status, result.Err, result.FailedStep)
+	}
+	if got := result.Execution.Status; got != hatua.RunWaiting {
+		t.Fatalf("record status = %s, want waiting", got)
+	}
+	if got := result.Execution.FinishedAt; got != "" {
+		t.Fatalf("record finished_at = %q, want none", got)
+	}
+	for id, want := range steps {
+		if got := statusOf(t, result.Execution.Steps, id); got != want {
+			t.Errorf("step %q = %s, want %s", id, got, want)
+		}
+	}
+}
+
+func parkDefinition(steps string) string {
+	return `
+id: wf_park
+name: Park
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+vars:
+  - { key: x, t: text, value: base }
+  - { key: items, t: list, value: [a, b] }
+steps:` + steps + `
+`
+}
+
+func TestAWaitParksTheRunUntilItsWakeTimeAndASpuriousResumeParksItAgain(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
+  - { id: pause, use: core.wait@1, with: { for: 60000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: after } }`)
+	wake := p.clock.Now().Add(time.Minute)
+
+	result := p.submit(def, "run_wait")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"lookup": hatua.StepSucceeded, "pause": hatua.StepWaiting, "notify": hatua.StepPending})
+	schedule, park, _ := p.stored("run_wait")
+	if schedule != ScheduleParked || !park.Wake.Equal(wake) || park.Signal != "" {
+		t.Fatalf("stored = %s %+v, want parked until %s", schedule, park, wake)
+	}
+
+	p.clock.advance(30 * time.Second)
+	result = p.resume("run_wait")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"lookup": hatua.StepSucceeded, "pause": hatua.StepWaiting, "notify": hatua.StepPending})
+	if _, again, _ := p.stored("run_wait"); !again.Wake.Equal(wake) {
+		t.Fatalf("park after a spurious resume = %+v, want the wake time %s unmoved", again, wake)
+	}
+
+	p.clock.advance(30 * time.Second)
+	result = p.resume("run_wait")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got := statusOf(t, result.Execution.Steps, "pause"); got != hatua.StepSucceeded {
+		t.Errorf("pause = %s, want succeeded", got)
+	}
+	if got, want := p.lookups(), []string{"Ada"}; !slices.Equal(got, want) {
+		t.Errorf("lookups = %v, want %v: a step before the wait ran again", got, want)
+	}
+	if got, want := p.sent(), []string{"after"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestAWaitWhoseWakeTimeHasPassedContinues(t *testing.T) {
+	p := newParking(t)
+	result := p.submit(parkDefinition(`
+  - { id: pause, use: core.wait@1, with: { until: "2020-01-01T00:00:00Z" } }
+  - { id: notify, use: component.mail.send@1, with: { to: after } }`), "run_past")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"after"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestASignalConsumesTheOldestOfItsNameOrParksTheRun(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }`)
+
+	result := p.submit(def, "run_signal")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepWaiting, "notify": hatua.StepPending})
+	if schedule, park, _ := p.stored("run_signal"); schedule != ScheduleParked || park != (Park{Signal: "approval"}) {
+		t.Fatalf("stored = %s %+v, want parked on the signal approval", schedule, park)
+	}
+
+	p.deliver("run_signal", "s1", "other", map[string]any{"by": "nobody"})
+	result = p.resume("run_signal")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepWaiting})
+
+	p.deliver("run_signal", "s2", "approval", map[string]any{"by": "Grace"})
+	p.deliver("run_signal", "s3", "approval", map[string]any{"by": "Linus"})
+	result = p.resume("run_signal")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"Grace"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v: the oldest approval is consumed", got, want)
+	}
+	for _, step := range result.Execution.Steps {
+		if step.ID == "approve" {
+			if got, ok := step.Output.(map[string]any); !ok || got["payload"].(map[string]any)["by"] != "Grace" {
+				t.Errorf("approve output = %#v, want the payload of s2", step.Output)
+			}
+		}
+	}
+}
+
+func TestASignalAlreadyInTheInboxIsConsumedWithoutParking(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: first, use: core.signal@1, with: { name: go } }
+  - { id: second, use: core.signal@1, with: { name: go } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.second.payload.n}}" } }`)
+
+	result := p.submit(def, "run_queued")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"first": hatua.StepWaiting})
+	p.deliver("run_queued", "g1", "go", map[string]any{"n": "one"})
+	p.deliver("run_queued", "g2", "go", map[string]any{"n": "two"})
+	p.deliver("run_queued", "k1", "keep", nil)
+
+	result = p.resume("run_queued")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"two"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestASignalLeavesTheInboxEntriesItDidNotConsume(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval } }
+  - { id: pause, use: core.wait@1, with: { for: 1000 } }`)
+
+	p.submit(def, "run_inbox")
+	p.deliver("run_inbox", "a1", "approval", nil)
+	p.deliver("run_inbox", "a2", "approval", nil)
+	p.deliver("run_inbox", "o1", "other", nil)
+	result := p.resume("run_inbox")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+	_, _, inbox := p.stored("run_inbox")
+	var ids []string
+	for _, entry := range inbox {
+		ids = append(ids, entry.ID)
+	}
+	if want := []string{"a2", "o1"}; !slices.Equal(ids, want) {
+		t.Fatalf("inbox = %v, want %v: the commit of the signal's success consumes exactly the one it read", ids, want)
+	}
+	if got := result.Execution.Steps[0].Output; got == nil || got.(map[string]any)["payload"] == nil {
+		t.Errorf("approve output = %#v, want an empty payload object", got)
+	}
+}
+
+func TestASignalWhoseTimeoutPassesFailsTheRunWithSignalTimeout(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: after } }`)
+
+	result := p.submit(def, "run_timeout")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepWaiting})
+	deadline := p.clock.Now().Add(time.Second)
+	if _, park, _ := p.stored("run_timeout"); park != (Park{Wake: deadline, Signal: "approval"}) {
+		t.Fatalf("park = %+v, want the signal approval with the deadline %s", park, deadline)
+	}
+
+	p.clock.advance(2 * time.Second)
+	result = p.resume("run_timeout")
+	if result.Status != StatusFailed || result.FailedStep != "approve" {
+		t.Fatalf("result = %s, failed step %q (%v); want failed at approve", result.Status, result.FailedStep, result.Err)
+	}
+	var timeout *SignalTimeoutError
+	if !errors.As(result.Err, &timeout) || timeout.Signal != "approval" {
+		t.Fatalf("err = %v, want a *SignalTimeoutError naming approval", result.Err)
+	}
+	if got := result.Execution.Error; got == nil || got.Code != ErrorTypeSignalTimeout {
+		t.Fatalf("record error = %+v, want code %s", got, ErrorTypeSignalTimeout)
+	}
+	if got := statusOf(t, result.Execution.Steps, "approve"); got != hatua.StepFailed {
+		t.Errorf("approve = %s, want failed", got)
+	}
+	if got := p.sent(); len(got) != 0 {
+		t.Errorf("mails = %v, want none", got)
+	}
+	if schedule, _, _ := p.stored("run_timeout"); schedule != ScheduleFailed {
+		t.Errorf("schedule = %s, want failed", schedule)
+	}
+}
+
+func TestACaughtSignalTimeoutRunsTheTrysHandler(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: guard
+    use: core.try@1
+    steps:
+      - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+    handler:
+      - { id: warn, use: component.mail.send@1, with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" } }`)
+
+	result := p.submit(def, "run_caught")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"guard": hatua.StepWaiting, "approve": hatua.StepWaiting, "warn": hatua.StepPending})
+	p.clock.advance(time.Second)
+	result = p.resume("run_caught")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"signal_timeout|approve"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestASignalWinsOverADeadlineReachedAtTheSameResume(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }`)
+
+	p.submit(def, "run_race")
+	p.clock.advance(time.Hour)
+	p.deliver("run_race", "a1", "approval", map[string]any{"by": "Grace"})
+	result := p.resume("run_race")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"Grace"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestAParkIsNotCaughtByATryAndItsBodyCarriesOnAfterTheResume(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: guard
+    use: core.try@1
+    with: { attempts: 3 }
+    steps:
+      - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
+      - { id: approve, use: core.signal@1, with: { name: approval } }
+      - { id: body, use: component.mail.send@1, with: { to: body } }
+    handler:
+      - { id: handled, use: component.mail.send@1, with: { to: handled } }`)
+
+	result := p.submit(def, "run_try")
+	wantWaiting(t, result, map[string]hatua.StepStatus{
+		"guard": hatua.StepWaiting, "lookup": hatua.StepSucceeded, "approve": hatua.StepWaiting,
+		"body": hatua.StepPending, "handled": hatua.StepPending,
+	})
+	p.deliver("run_try", "a1", "approval", nil)
+	result = p.resume("run_try")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"body"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v: the park is neither retried nor handled", got, want)
+	}
+	if got, want := p.lookups(), []string{"Ada"}; !slices.Equal(got, want) {
+		t.Errorf("lookups = %v, want %v", got, want)
+	}
+}
+
+func TestAParkInATrysHandlerKeepsTheFailureItCaught(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: guard
+    use: core.try@1
+    steps:
+      - { id: lookup, use: component.crm.lookup@1, with: { name: Ada } }
+      - { id: boom, use: core.fail@1, with: { message: broke } }
+    handler:
+      - { id: approve, use: core.signal@1, with: { name: approval } }
+      - { id: report, use: component.mail.send@1, with: { to: "{{steps.guard.error.message}}" } }`)
+
+	result := p.submit(def, "run_handler")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"guard": hatua.StepWaiting, "boom": hatua.StepFailed, "approve": hatua.StepWaiting})
+	p.deliver("run_handler", "a1", "approval", nil)
+	result = p.resume("run_handler")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"broke"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+	if got, want := p.lookups(), []string{"Ada"}; !slices.Equal(got, want) {
+		t.Errorf("lookups = %v, want %v: the body ran again after the park", got, want)
+	}
+}
+
+func TestAParkInALoopKeepsItsPassCounter(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: each
+    use: core.for_each@1
+    with: { list: "{{var.items}}" }
+    steps:
+      - { id: lookup, use: component.crm.lookup@1, with: { name: "{{steps.each.item}}" } }
+      - { id: approve, use: core.signal@1, with: { name: next } }
+  - { id: notify, use: component.mail.send@1, with: { to: done } }`)
+
+	result := p.submit(def, "run_loop")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"each": hatua.StepWaiting, "notify": hatua.StepPending})
+	passes := result.Execution.Steps[0].Iterations
+	if len(passes) != 1 || passes[0].Status != hatua.StepWaiting || statusOf(t, passes[0].Steps, "approve") != hatua.StepWaiting {
+		t.Fatalf("passes = %+v, want one waiting pass parked at approve", passes)
+	}
+
+	p.deliver("run_loop", "n1", "next", nil)
+	result = p.resume("run_loop")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"each": hatua.StepWaiting})
+	passes = result.Execution.Steps[0].Iterations
+	if len(passes) != 2 || passes[0].Status != hatua.StepSucceeded || passes[1].Status != hatua.StepWaiting || passes[1].Index != 1 {
+		t.Fatalf("passes = %+v, want the first succeeded and the second waiting", passes)
+	}
+
+	p.deliver("run_loop", "n2", "next", nil)
+	result = p.resume("run_loop")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.lookups(), []string{"a", "b"}; !slices.Equal(got, want) {
+		t.Errorf("lookups = %v, want %v: a pass ran again after the park", got, want)
+	}
+	if got, want := p.sent(), []string{"done"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestAParkInASequentialForkKeepsItsCursorAndTheBranchsVariables(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - id: split
+    use: core.fork@1
+    concurrent: false
+    branches:
+      - steps:
+          - { id: first, use: component.mail.send@1, with: { to: first } }
+      - steps:
+          - { id: write, use: core.set_var@1, with: { key: x, value: second } }
+          - { id: approve, use: core.signal@1, with: { name: approval } }
+          - { id: read, use: component.mail.send@1, with: { to: "{{var.x}}" } }
+  - { id: after, use: component.mail.send@1, with: { to: "after {{var.x}}" } }`)
+
+	result := p.submit(def, "run_fork")
+	wantWaiting(t, result, map[string]hatua.StepStatus{
+		"split": hatua.StepWaiting, "first": hatua.StepSucceeded, "write": hatua.StepSucceeded,
+		"approve": hatua.StepWaiting, "read": hatua.StepPending, "after": hatua.StepPending,
+	})
+	if got := result.Vars["x"]; got != "base" {
+		t.Errorf("vars.x while parked = %v, want base: a parked branch merges nothing", got)
+	}
+
+	p.deliver("run_fork", "a1", "approval", nil)
+	result = p.resume("run_fork")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"first", "second", "after second"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
+func TestAParkInABlockCallLeavesTheCallInProgress(t *testing.T) {
+	p := newParking(t)
+	def := blockDefinition(`
+  - id: approval
+    name: Approval
+    params:
+      - { k: who, label: Who, t: text }
+    outputs:
+      - { k: line, label: Line, t: text }
+    vars:
+      - { key: seen, t: text, value: "{{params.who}}" }
+    steps:
+      - { id: ask, use: component.mail.send@1, with: { to: "ask {{var.seen}}" } }
+      - { id: approve, use: core.signal@1, with: { name: approval } }
+      - id: ret
+        use: core.return@1
+        with: { line: "{{var.seen}} by {{steps.approve.payload.by}}" }`, `
+  - id: call
+    use: block.approval
+    with: { who: "{{triggers.start.name}}" }
+  - { id: after, use: component.mail.send@1, with: { to: "{{steps.call.line}}" } }`)
+
+	result := p.submit(def, "run_block")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"call": hatua.StepWaiting, "after": hatua.StepPending})
+	p.deliver("run_block", "a1", "approval", map[string]any{"by": "Grace"})
+	result = p.resume("run_block")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"ask Ada", "Ada by Grace"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}

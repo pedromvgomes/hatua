@@ -133,8 +133,9 @@ func WithAwaitRetention(n int) RunnerOption {
 	return runnerOption(func(c *runnerConfig) { c.awaitRetention = n })
 }
 
-// WithSchedulerClock gives the Runner the Clock its timers and wake times read; the
-// wall clock when not given. NewRunner refuses a Clock missing either function
+// WithSchedulerClock gives the Runner the Clock its timers and wake times read,
+// a `core.wait`'s wake time and a `core.signal`'s deadline included; the wall
+// clock when not given. NewRunner refuses a Clock missing either function
 // with ErrNilClock.
 func WithSchedulerClock(clock Clock) RunnerOption {
 	return runnerOption(func(c *runnerConfig) { c.clock = clock })
@@ -234,6 +235,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 	if err != nil {
 		return nil, err
 	}
+	engine.wakeClock = cfg.clock.Now
 	return &Runner{
 		engine:         engine,
 		store:          store,
@@ -475,9 +477,9 @@ func (r *Runner) queue(ctx context.Context, runID string) error {
 	return nil
 }
 
-// Await returns the Result of the run runID once this Runner has ended it,
-// whether that was before or after the call. It returns ctx's error when ctx
-// ends first. A Result is kept for the WithAwaitRetention most recent runs the
+// Await returns the Result of the run runID once this Runner has ended or
+// parked it, whether that was before or after the call: a parked run's Status
+// is StatusWaiting. It returns ctx's error when ctx ends first. A Result is kept for the WithAwaitRetention most recent runs the
 // Runner ended, so a run another Runner ended, one the Runner has not ended
 // yet, and one older than the retention wait until ctx ends. A run this Runner
 // queues again, by Resume or by a Submit that creates it anew, has its kept
