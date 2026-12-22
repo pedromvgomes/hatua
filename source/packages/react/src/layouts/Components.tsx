@@ -10,7 +10,13 @@ import {
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
-import type { Block, Manifest, ManifestEntry, WorkflowDefinition } from '@hatua/schema'
+import {
+  type Block,
+  entryKind,
+  type Manifest,
+  type ManifestEntry,
+  type WorkflowDefinition,
+} from '@hatua/schema'
 import {
   addBlock,
   type EditingState,
@@ -216,11 +222,16 @@ export function Components({
   )
 
   const manifests = state.status === 'ready' ? state.manifests : NONE
+  /*
+   * The store checks the outer array and not each entry, so an entry may be
+   * `null` or junk. Reading it through `entryKind` keeps that from throwing out
+   * of render, which takes down the Host's tree.
+   */
   const components = useMemo(
     () =>
       latestVersions(
         manifests
-          .filter((entry): entry is Manifest => kindOf(entry) === 'component')
+          .filter((entry): entry is Manifest => entryKind(entry) === 'component')
           // A core verb the runner does not implement is no Component, and a higher
           // version of one must not hide the implemented version beneath it.
           .filter(
@@ -233,6 +244,15 @@ export function Components({
     [manifests],
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])
+  /*
+   * Entries declaring no readable `kind`, and no Component of the Host's among
+   * the rest. Without saying so the panel lists the core group alone, which is
+   * also what a Host that declares nothing gets.
+   */
+  const undeclared =
+    state.status === 'ready' &&
+    manifests.some((entry) => entryKind(entry) === null) &&
+    components.every((manifest) => parseUse(textOf(manifest.use) ?? '')?.root === 'core')
 
   /*
    * The Blocks this document declares — absent until it projects, because a
@@ -373,6 +393,14 @@ export function Components({
                 Try again
               </Button>
             </div>
+          ) : null}
+
+          {/* Integrator copy: only a catalogue wired up wrongly reaches it. */}
+          {undeclared ? (
+            <p className={styles.note}>
+              The catalogue loaded, but nothing in it is a Component. A manifest declares which with{' '}
+              <code className={styles.code}>kind</code>.
+            </p>
           ) : null}
 
           {/*
@@ -659,21 +687,6 @@ const NONE: ManifestEntry[] = []
 const NO_PROBLEMS: ReadonlyMap<string, Diagnostic[]> = new Map()
 /** The same, for the Blocks a card may report as unable to run. */
 const NO_TROUBLE: ReadonlySet<string> = new Set()
-/**
- * An entry's `kind`, or undefined when the entry is not even an object.
- *
- * The store validates the outer array and deliberately not each entry —
- * `manifests.ts` argues that validating every one "would turn one malformed
- * entry into an empty catalogue". The cost of that decision lands here: this
- * region is handed whatever the Host resolved, so `entry.kind` may be reading a
- * property of `null`. A TypeError from render takes down the Host's tree, which
- * is the outcome the `failed` state exists to avoid — so a junk entry is
- * something this region files under "not a Component", never something it
- * dereferences.
- */
-const kindOf = (entry: ManifestEntry): string | undefined =>
-  entry && typeof entry === 'object' && typeof entry.kind === 'string' ? entry.kind : undefined
-
 /** The card's text, only where the Host actually supplied a string. */
 const textOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined

@@ -398,11 +398,43 @@ describe('Components', () => {
     expect(await screen.findByText('Built-in')).toBeDefined()
   })
 
+  const NOTE = /nothing in it is a Component/
+
+  it('says why a catalogue of entries with no kind lists only Built-in', async () => {
+    mount(<Components />, {
+      loadManifests: async () =>
+        [{ use: 'component.email.send@1', name: 'Send email' }] as unknown as Manifest[],
+    })
+
+    expect(await screen.findByText(NOTE)).toBeDefined()
+    expect(screen.getByRole('heading', { name: 'Built-in' })).toBeDefined()
+  })
+
+  it.each([
+    ['is empty', []],
+    [
+      'holds only other kinds',
+      [
+        CATALOGUE[1],
+        { kind: 'context', keys: [] },
+        { kind: 'function', namespace: 'crm', functions: [] },
+      ],
+    ],
+    ['has a readable Component beside a junk entry', [null, CATALOGUE[0]]],
+  ])('says nothing about kind when the catalogue %s', async (_, entries) => {
+    mount(<Components />, { loadManifests: async () => entries as unknown as Manifest[] })
+
+    // The live region empties once the catalogue has arrived.
+    await waitFor(() => expect(screen.getByRole('status').textContent).toBe(''))
+    expect(screen.getByRole('heading', { name: 'Built-in' })).toBeDefined()
+    expect(screen.queryByText(NOTE)).toBeNull()
+  })
+
   /*
    * One array level off is a payload-shaped mistake, not an entry-shaped one,
-   * and the store rejects it: a Components tab that loads successfully and
-   * shows nothing reads as "this Host has declared nothing" and sends the
-   * integrator looking in the wrong place. Every other reader of the same array
+   * and the store rejects it: a Components tab that loads successfully without
+   * the Host's Components sends the integrator looking in the wrong place.
+   * Every other reader of the same array
    * — the Triggers section, the checker, scope — gets the same answer for free.
    */
   it('reports a catalogue served one array too shallow as a failed load', async () => {

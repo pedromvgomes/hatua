@@ -103,9 +103,8 @@ const received = (entries: ManifestEntry[]): ManifestState => {
   // one level down — `[{ components: [...] }]` — is what the widened element
   // type now refuses at the seam and what an endpoint can still send. Caught
   // here it is a sentence with a Retry beside it; missed here it is a
-  // Components tab that loaded successfully and shows only the core Components,
-  // which reads as "this Host has declared nothing" and sends the integrator
-  // looking in the wrong place entirely.
+  // Components tab that loaded successfully with only the core Components and
+  // a note about `kind`, which sends the integrator looking in the wrong place.
   if (
     entries.some((entry) => entry !== null && typeof entry === 'object' && 'components' in entry)
   ) {
