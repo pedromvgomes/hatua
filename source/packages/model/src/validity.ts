@@ -9,6 +9,8 @@ import {
   type Slot,
   sourceReference,
   type TypeNode,
+  typeOf,
+  type Value,
   validate,
 } from '@hatua/expressions'
 import type {
@@ -968,6 +970,26 @@ export function expressionRules(
     }
 
     for (const slot of slotsForStep(doc, board, step, manifests.get(step.use))) check(slot)
+
+    // A `core.try` retry field's text is a Template, checked above; any other
+    // literal has no Slot and has to be a number as written.
+    for (const key of step.use === TRY_VERB ? ['attempts', 'backoff_ms'] : []) {
+      const value = step.with?.[key]
+      if (value === undefined || value === null) continue
+      if (typeof value === 'number' || typeof value === 'string') continue
+      const found = diagnostic('EXPR_TYPE_MISMATCH', 0, {
+        name: key,
+        expected: 'number',
+        actual: typeOf(value as Value),
+      })
+      out.push({
+        code: found.code,
+        message: found.message,
+        blocks: 'publish',
+        fieldKey: key,
+        ...subject,
+      })
+    }
 
     // A Branch's condition and a loop's termination test sit beside `steps:`
     // rather than under `with:`, which is what lets them be boolean at all —

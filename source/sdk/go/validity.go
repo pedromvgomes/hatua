@@ -1063,6 +1063,30 @@ func ExpressionRules(
 			check(slot)
 		}
 
+		// A `core.try` retry field's text is a Template, checked above; any
+		// other literal has no Slot and has to be a number as written.
+		if step.Use == TryVerb {
+			for _, key := range []string{"attempts", "backoff_ms"} {
+				value := step.With[key]
+				if _, template := value.(string); template || value == nil {
+					continue
+				}
+				if actual := expressions.TypeOf(value); actual != expressions.TypeNumber {
+					found := expressions.NewDiagnostic(expressions.CodeExprTypeMismatch, 0, map[string]string{
+						"name": key, "expected": string(expressions.TypeNumber), "actual": string(actual),
+					})
+					out = append(out, Diagnostic{
+						Code:     DefinitionCode(found.Code),
+						Message:  found.Message,
+						Blocks:   BlocksPublish,
+						StepID:   step.ID,
+						BlockID:  ref.Board,
+						FieldKey: key,
+					})
+				}
+			}
+		}
+
 		// A branch's condition and a loop's termination test sit beside Steps
 		// rather than under With, which is what lets them be boolean at all —
 		// FieldKindTypes has no mappable boolean. So no manifest names them and

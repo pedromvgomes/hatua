@@ -534,3 +534,21 @@ scenarios:
               use: component.email.send@1
               with: { to: "{{ steps.each.item }}" }
     expect: []
+
+  - name: a literal that is not a number in a retry field is a type mismatch
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      steps:
+        - id: guard
+          use: core.try@1
+          with: { attempts: true, backoff_ms: [1] }
+          steps:
+            - { id: send, use: component.email.send@1, with: { to: "me@dane.dev" } }
+          handler:
+            - { id: tell, use: component.email.send@1, with: { to: "ops@dane.dev" } }
+    expect:
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: guard, fieldKey: attempts }
+      - { code: EXPR_TYPE_MISMATCH, blocks: publish, stepId: guard, fieldKey: backoff_ms }
