@@ -17,8 +17,7 @@ import { Components } from './Components'
  *
  * All of them are real. A Host fetching its catalogue over the network shows
  * loading and can show a failure; a Host on a fresh install, with no manifests
- * declared yet, shows the empty one — and that is the state most likely to be
- * mistaken for a bug, which is why it says what it says.
+ * declared yet, shows the core Components alone.
  *
  * The source is set through `parameters.ports`, which the preview decorator
  * hands to <HatuaProvider>. The region takes no manifests prop in any of these
@@ -118,7 +117,7 @@ const serving = (manifests: Manifest[]): ManifestSource => ({
 
 /**
  * Set per story rather than once on `meta`: Storybook merges parameters, so a
- * story cannot un-set an inherited one — an unconfigured story that tried would
+ * story cannot un-set an inherited one — a story that wires no source would
  * silently inherit the catalogue and show the populated state instead.
  */
 const READY = { ports: { manifests: serving(CATALOGUE) } }
@@ -237,14 +236,14 @@ export const NothingMatches: Story = {
   args: { defaultQuery: 'nothing here' },
 }
 
-/** A Host on a fresh install. Not a fault, and it must not read as one. */
-export const Empty: Story = {
+/** A Host on a fresh install, which declares nothing: the core Components alone. */
+export const CoreOnly: Story = {
   parameters: { ports: { manifests: serving([]) } },
 }
 
 /**
- * A catalogue with plenty in it, none of which belongs on this tab. It reads as
- * the empty state, because that is the same answer to the same question.
+ * A catalogue with plenty in it, none of which belongs on this tab. The core
+ * Components are listed, as they are when the Host declares nothing.
  */
 export const TriggersOnly: Story = {
   parameters: {
@@ -271,7 +270,7 @@ export const Failed: Story = {
   },
 }
 
-/** No ManifestSource at all — a wiring mistake, told apart from an empty one. */
+/** No ManifestSource at all, which reads as a Host that declares nothing. */
 export const Unconfigured: Story = {}
 
 /**

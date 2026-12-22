@@ -112,15 +112,13 @@ import css from './Workflow.module.css?inline'
  * including this one. The top bar DISPLAYS identity and version; this tab EDITS
  * the name and slug. One surface each.
  *
- * ## Two stores, and either may be absent
+ * ## Two stores
  *
  * The first region other than validation to need both. The document supplies
  * the Triggers a workflow declares; the catalogue supplies what a Trigger's
  * fields *are*, and which types can be added. A Host that wired a
  * `WorkflowStore` and no `ManifestSource` is a real case — every field on
- * `HostPorts` is optional — so the Triggers section degrades to its own empty
- * state rather than throwing, and "the Host wired nothing" stays distinct from
- * "the Host declared nothing".
+ * `HostPorts` is optional — and its catalogue holds the core Triggers.
  *
  * ## Which Board, and where the document comes from
  *
@@ -164,7 +162,6 @@ type PanelState = EditingState | { status: 'unconfigured' }
 
 const UNCONFIGURED = { status: 'unconfigured' } as const
 const OPENING = { status: 'opening' } as const
-const CATALOGUE_UNCONFIGURED = { status: 'unconfigured' } as const
 const CATALOGUE_LOADING = { status: 'loading' } as const
 const NO_ENTRIES: ManifestEntry[] = []
 const NO_SCOPE: readonly ScopeEntry[] = []
@@ -175,10 +172,7 @@ const NO_PROBLEMS: ReadonlyMap<string, Diagnostic[]> = new Map()
 const subscribeToNothing = () => () => {}
 const readUnconfigured = (): PanelState => UNCONFIGURED
 const readOpening = (): PanelState => OPENING
-const readCatalogueUnconfigured = (): CatalogueState => CATALOGUE_UNCONFIGURED
-const readCatalogueLoading = (): CatalogueState => CATALOGUE_LOADING
-
-type CatalogueState = ManifestState | { status: 'unconfigured' }
+const readCatalogueLoading = (): ManifestState => CATALOGUE_LOADING
 
 export function Workflow({ className, board = null, onBoardRename, ...rest }: WorkflowProps) {
   const store = useEditingStore()
@@ -190,7 +184,7 @@ export function Workflow({ className, board = null, onBoardRename, ...rest }: Wo
   // opens the Draft or fetches the catalogue.
   useEffect(() => {
     store?.open()
-    manifests?.load()
+    manifests.load()
   }, [store, manifests])
 
   const state = useSyncExternalStore<PanelState>(
@@ -202,10 +196,10 @@ export function Workflow({ className, board = null, onBoardRename, ...rest }: Wo
     store ? readOpening : readUnconfigured,
   )
 
-  const catalogue = useSyncExternalStore<CatalogueState>(
-    manifests ? manifests.subscribe : subscribeToNothing,
-    manifests ? manifests.getSnapshot : readCatalogueUnconfigured,
-    manifests ? readCatalogueLoading : readCatalogueUnconfigured,
+  const catalogue = useSyncExternalStore<ManifestState>(
+    manifests.subscribe,
+    manifests.getSnapshot,
+    readCatalogueLoading,
   )
 
   const checks = useSyncExternalStore<ValidationState>(
@@ -795,7 +789,7 @@ function Triggers({
   onDeclareConnection,
 }: {
   triggers: readonly Trigger[]
-  catalogue: CatalogueState
+  catalogue: ManifestState
   manifests: readonly Manifest[]
   /** Diagnostics per Trigger id; a Trigger with none is absent. */
   problems: ReadonlyMap<string, Diagnostic[]>
@@ -867,33 +861,23 @@ const triggerLabel = (manifest: Manifest): string =>
   declaredName(manifest) ?? displayVerb(manifest.use)
 
 /**
- * Adding one needs the catalogue, so this control has three states the list
- * above it does not: no catalogue was wired, one was and holds no Trigger, and
- * one that does. A Host supplying a `WorkflowStore` and no `ManifestSource`
- * lands in the first and still edits every Trigger the document declares.
+ * Adding one needs the catalogue, so this control has two states the list above
+ * it does not: the catalogue is loading, and it failed. Either way every Trigger
+ * the document declares stays editable. A loaded catalogue always offers one,
+ * because the core Triggers are in it.
  */
 function AddTrigger({
   catalogue,
   addable,
   onAdd,
 }: {
-  catalogue: CatalogueState
+  catalogue: ManifestState
   addable: readonly Manifest[]
   onAdd: (manifest: Manifest) => void
 }) {
   const readOnly = useReadOnly()
   const [use, setUse] = useState('')
   const pickerId = useId()
-
-  if (catalogue.status === 'unconfigured') {
-    return (
-      <p className={styles.note}>
-        No Component Manifests are wired up, so there are no Trigger types to choose from. A Host
-        supplies them through{' '}
-        <code className={styles.code}>{'<HatuaProvider ports={{ manifests }}>'}</code>.
-      </p>
-    )
-  }
 
   if (catalogue.status === 'failed') {
     return (
@@ -904,10 +888,6 @@ function AddTrigger({
   }
 
   if (catalogue.status === 'loading') return <p className={styles.empty}>Loading Trigger types…</p>
-
-  if (addable.length === 0) {
-    return <p className={styles.empty}>No Trigger types are available yet.</p>
-  }
 
   const chosen = addable.find((manifest) => manifest.use === use) ?? addable[0]
 
@@ -1034,8 +1014,8 @@ function TriggerCard({
           onDeclareConnection={(key, name, ref) => onDeclareConnection(trigger.id, key, name, ref)}
         />
       ) : (
-        // Only when the checker has not already said it. Without a catalogue
-        // wired there is no checker at all, and the card would otherwise be a
+        // Only when the checker has not already said it. Until the catalogue
+        // loads there are no diagnostics, and the card would otherwise be a
         // name box with no account of why it has nothing else on it.
         !aboutTheTrigger.some(
           (problem) =>

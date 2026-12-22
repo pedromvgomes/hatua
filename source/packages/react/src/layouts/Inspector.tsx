@@ -105,11 +105,9 @@ export interface InspectorProps extends ComponentPropsWithRef<'aside'> {
 
 /** "The Host wired nothing" is not a phase of the load, so it is not the store's to report. */
 type EditorState = EditingState | { status: 'unconfigured' }
-type CatalogueState = ManifestState | { status: 'unconfigured' }
 
 const UNCONFIGURED = { status: 'unconfigured' } as const
 const OPENING = { status: 'opening' } as const
-const CATALOGUE_UNCONFIGURED = { status: 'unconfigured' } as const
 const CATALOGUE_LOADING = { status: 'loading' } as const
 const NO_ENTRIES: ManifestEntry[] = []
 const NO_SCOPE: readonly ScopeEntry[] = []
@@ -121,8 +119,7 @@ const NO_KEYS: ReadonlySet<string> = new Set()
 const subscribeToNothing = () => () => {}
 const readUnconfigured = (): EditorState => UNCONFIGURED
 const readOpening = (): EditorState => OPENING
-const readCatalogueUnconfigured = (): CatalogueState => CATALOGUE_UNCONFIGURED
-const readCatalogueLoading = (): CatalogueState => CATALOGUE_LOADING
+const readCatalogueLoading = (): ManifestState => CATALOGUE_LOADING
 
 export function Inspector({
   className,
@@ -144,7 +141,7 @@ export function Inspector({
   // opens the Draft or fetches the catalogue.
   useEffect(() => {
     store?.open()
-    manifests?.load()
+    manifests.load()
   }, [store, manifests])
 
   const state = useSyncExternalStore<EditorState>(
@@ -155,10 +152,10 @@ export function Inspector({
     // claiming the edit is a client concern, so that is what hydration matches.
     store ? readOpening : readUnconfigured,
   )
-  const catalogue = useSyncExternalStore<CatalogueState>(
-    manifests ? manifests.subscribe : subscribeToNothing,
-    manifests ? manifests.getSnapshot : readCatalogueUnconfigured,
-    manifests ? readCatalogueLoading : readCatalogueUnconfigured,
+  const catalogue = useSyncExternalStore<ManifestState>(
+    manifests.subscribe,
+    manifests.getSnapshot,
+    readCatalogueLoading,
   )
   const checks = useSyncExternalStore<ValidationState>(
     validation ? validation.subscribe : subscribeToNothing,
@@ -481,9 +478,9 @@ export function Inspector({
               ) : (
                 // Only when the checker has not already said something. It
                 // names the verb, or the Block a call cannot find, better than
-                // this can — and without a catalogue wired there is no checker
-                // at all, which is when a Step would otherwise be a name box
-                // with no account of why it has nothing else on it.
+                // this can — and until the catalogue loads there are no
+                // diagnostics, which is when a Step would otherwise be a name
+                // box with no account of why it has nothing else on it.
                 problems.length === 0 &&
                 step.use !== FORK_VERB && (
                   <p className={styles.note}>

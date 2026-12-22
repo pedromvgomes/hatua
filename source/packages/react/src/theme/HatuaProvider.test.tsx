@@ -6,7 +6,7 @@ import { HatuaProvider, useManifestStore, usePortalContainer } from './HatuaProv
 
 function StoreProbe() {
   const store = useManifestStore()
-  return <span data-testid="store">{store ? store.getSnapshot().status : 'none'}</span>
+  return <span data-testid="store">{store.getSnapshot().status}</span>
 }
 
 function PortalProbe() {
@@ -71,15 +71,15 @@ describe('HatuaProvider', () => {
    * no props in either embedding, so the ports are the only seam the Host path
    * and the <Hatua> path share.
    */
-  it('holds no manifest store until a Host supplies a source', () => {
+  it('holds a ready manifest store when a Host supplies no source', () => {
     render(
       <HatuaProvider>
         <StoreProbe />
       </HatuaProvider>,
     )
-    // Null rather than an empty store: "nothing wired" is a state a region
-    // renders differently from "nothing declared".
-    expect(screen.getByTestId('store').textContent).toBe('none')
+    // A Host that wires nothing declares nothing, and the core manifests need
+    // no fetch.
+    expect(screen.getByTestId('store').textContent).toBe('ready')
   })
 
   it('wires a ManifestSource to a store, without reading it itself', () => {
@@ -122,7 +122,18 @@ describe('HatuaProvider', () => {
     seen = []
   })
 
-  it('says why a schedule stops Publish when no catalogue is wired', async () => {
+  it.each([
+    [
+      'a schedule nothing can read',
+      'triggers:\n  - { id: nightly, use: core.schedule@1, with: { cron: "@daily" } }\nsteps: []\n',
+      /cron|schedule/i,
+    ],
+    [
+      'a core Step that is not filled in',
+      'steps:\n  - { id: stop, use: core.fail@1 }\n',
+      /Message is required/,
+    ],
+  ])('stops Publish and says why when no catalogue is wired: %s', async (_, body, why) => {
     const token = 'tok' as EditToken
     const lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }
     const publish = vi.fn(async () => ({ version: 2, publishedAt: '2026-01-01T00:00:00.000Z' }))
@@ -135,10 +146,7 @@ describe('HatuaProvider', () => {
 name: Nightly
 version: 1
 status: draft
-triggers:
-  - { id: nightly, use: core.schedule@1, with: { cron: "@daily" } }
-steps: []
-`,
+${body}`,
       }),
       saveDraft: async () => {},
       renewLease: async () => lease,
@@ -157,7 +165,7 @@ steps: []
 
     const problems = await screen.findByRole('dialog', { name: 'Problems' })
     expect(problems.querySelectorAll('li')).toHaveLength(1)
-    expect(problems.textContent).toMatch(/cron|schedule/i)
+    expect(problems.textContent).toMatch(why)
     expect(publish).not.toHaveBeenCalled()
   })
 })

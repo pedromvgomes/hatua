@@ -23,7 +23,7 @@ import { Workflow } from './Workflow'
  * ports explicitly allow — every field on `HostPorts` is optional — so the
  * story that wires a workflow and no catalogue is the one worth looking at
  * hardest: the Triggers a document declares are still listed and still
- * editable, and only the type picker is missing.
+ * editable, and the type picker offers the core Triggers.
  *
  * The ports are set through `parameters.ports` and `parameters.workflowId`,
  * which the preview decorator hands to <HatuaProvider>. The region takes no
@@ -297,17 +297,14 @@ export const Bare: Story = { parameters: wired(serving(BARE)) }
 
 /**
  * A Host that wired storage and no catalogue. Every Trigger the document
- * declares is still here and still editable, because the document is what
- * declares them; what is missing is the list of types to add, and that is the
- * only thing that says so.
+ * declares is still here, because the document is what declares them; one whose
+ * type only the Host could declare is reported as unknown, and the types to add
+ * are the core ones.
  */
 export const NoCatalogue: Story = { parameters: wired(serving(FULL), null) }
 
-/**
- * A catalogue with no Trigger in it. Told apart from the one above: "the Host
- * wired nothing" and "the Host declared nothing" have different fixes.
- */
-export const NoTriggerTypes: Story = {
+/** A catalogue with no Trigger in it, which offers the core Triggers alone. */
+export const CoreTriggersOnly: Story = {
   parameters: wired(serving(FULL), [CATALOGUE[2] as Manifest]),
 }
 

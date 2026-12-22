@@ -25,9 +25,8 @@ import { boardTabLabel, Workflow } from './Workflow'
  * none: Hatua has no storage and no idea where a workflow lives, so the ports
  * go into <HatuaProvider> and the region subscribes to what comes out.
  *
- * It is the first region other than validation to read two stores, and either
- * may be absent — so a fair share of what follows is about a Host that wired
- * one and not the other.
+ * It is the first region other than validation to read two stores, so a fair
+ * share of what follows is about a Host that wired one port and not the other.
  */
 
 const SOURCE = `# Runs before anyone is awake.
@@ -221,25 +220,37 @@ describe('the ports it needs', () => {
     expect(screen.getByRole('region', { name: 'Variables' })).toBeDefined()
   })
 
-  it('edits a workflow with no catalogue wired, and says why nothing can be added', async () => {
-    // A Host supplying a WorkflowStore and no ManifestSource is a real case:
-    // every field on HostPorts is optional. The document still says which
-    // Triggers exist, so they are still listed and still editable — only the
-    // type picker needs the catalogue, and only the type picker says so.
-    mount(host(), null)
+  it.each([
+    ['no source', null],
+    ['a source returning nothing', []],
+    ['a catalogue of nothing but junk', [null, 42, { kind: 'trigger' }] as unknown as Manifest[]],
+  ])('offers the core Triggers and edits the rest, given %s', async (_, manifests) => {
+    const source = host()
+    mount(source, manifests)
 
     expect(await screen.findByDisplayValue('Every morning')).toBeDefined()
-    expect(screen.getByText(/No Component Manifests are wired up/)).toBeDefined()
-    expect(screen.queryByRole('button', { name: 'Add trigger' })).toBeNull()
-    // The variables have nothing to do with the catalogue and are untouched.
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'Run manually',
+      'On a schedule',
+    ])
     expect(screen.getByDisplayValue('digest_to')).toBeDefined()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add trigger' }))
+    await waitFor(() => expect(source.writes).toHaveLength(1), AUTOSAVED)
+    expect(source.writes[0]).toContain('use: core.manual@1')
   })
 
-  it('tells a catalogue with no Triggers in it apart from no catalogue at all', async () => {
-    mount(host(), [CATALOGUE[2] as Manifest])
+  it('offers a core Trigger the Host declares once, as the Host declares it', async () => {
+    mount(host(), [
+      { kind: 'trigger', use: 'core.manual@1', name: 'Press play', fields: [], outputs: [] },
+    ])
 
-    expect(await screen.findByText('No Trigger types are available yet.')).toBeDefined()
-    expect(screen.queryByText(/ManifestSource|ports=/)).toBeNull()
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'Press play',
+      'On a schedule',
+    ])
   })
 
   it('reports a failure to open and offers a retry', async () => {
@@ -263,9 +274,9 @@ describe('the ports it needs', () => {
 })
 
 describe('what it says while the catalogue is still arriving', () => {
-  it('says the Trigger types are loading rather than that there are none', async () => {
-    // "Not here yet" and "there are none" are different answers, and only one
-    // of them is worth acting on.
+  it('says the Trigger types are loading rather than offering a partial list', async () => {
+    // The core Triggers are known before the Host answers, and offering them
+    // alone would read as the whole list.
     render(
       <HatuaProvider
         ports={{
@@ -279,7 +290,7 @@ describe('what it says while the catalogue is still arriving', () => {
     )
 
     expect(await screen.findByText('Loading Trigger types…')).toBeDefined()
-    expect(screen.queryByText('No Trigger types are available yet.')).toBeNull()
+    expect(screen.queryByRole('combobox', { name: 'Trigger type' })).toBeNull()
   })
 
   it('reports a catalogue that failed to load, where the type picker would be', async () => {
@@ -429,6 +440,8 @@ describe('triggers', () => {
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'On a schedule',
       'When mail arrives',
+      'Run manually',
+      'On a schedule',
     ])
 
     fireEvent.change(picker, { target: { value: 'component.email.received@1' } })
@@ -449,6 +462,8 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
       'component.email.received@2',
+      'core.manual@1',
+      'core.schedule@1',
     ])
   })
 
@@ -473,6 +488,8 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
       'component.mail.watch@1',
+      'core.manual@1',
+      'core.schedule@1',
     ])
   })
 
@@ -490,6 +507,7 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
       'core.manual@1',
+      'core.schedule@1',
     ])
 
     fireEvent.change(picker, { target: { value: 'core.manual@1' } })
@@ -506,6 +524,8 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.getAttribute('value'))).toEqual([
       'component.email.received@1',
+      'core.manual@1',
+      'core.schedule@1',
     ])
   })
 
@@ -524,6 +544,8 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'component.mail.received',
+      'Run manually',
+      'On a schedule',
     ])
 
     fireEvent.change(picker, { target: { value: 'component.mail.received@1' } })
@@ -584,11 +606,28 @@ describe('triggers', () => {
     expect(screen.queryByText(/Nothing declares this trigger type/)).toBeNull()
   })
 
-  it('accounts for an undeclared type even when there is no checker', async () => {
-    // With no catalogue wired there is no validation store at all, so the
-    // region says it itself — otherwise the card is a name box with no account
-    // of why it has nothing else on it.
+  it('leaves the checker to report an undeclared type when no catalogue is wired', async () => {
     mount(host(), null)
+
+    expect(await screen.findByText(/component\.schedule\.cron is not available/)).toBeDefined()
+    expect(screen.queryByText(/Nothing declares this trigger type/)).toBeNull()
+  })
+
+  it('accounts for an undeclared type while there are no diagnostics to do it', async () => {
+    // Nothing is checked until the catalogue loads, so the region says it itself
+    // — otherwise the card is a name box with no account of why it has nothing
+    // else on it.
+    render(
+      <HatuaProvider
+        ports={{
+          workflows: host().port,
+          manifests: { loadManifests: () => new Promise<Manifest[]>(() => {}) },
+        }}
+        workflowId="wf_morning"
+      >
+        <Workflow />
+      </HatuaProvider>,
+    )
 
     expect(await screen.findByDisplayValue('Every morning')).toBeDefined()
     expect(screen.getByText(/Nothing declares this trigger type/)).toBeDefined()

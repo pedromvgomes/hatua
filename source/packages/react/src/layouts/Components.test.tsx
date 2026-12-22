@@ -1,4 +1,4 @@
-import type { Manifest } from '@hatua/schema'
+import { coreManifests, type Manifest } from '@hatua/schema'
 import type {
   Cursor,
   DraftSession,
@@ -73,12 +73,31 @@ const mount = (element: ReactElement, manifests?: ManifestSource) =>
 const cardNames = () => screen.queryAllByRole('listitem').map((item) => item.textContent ?? '')
 
 describe('Components', () => {
-  it('says so when the Host wired no ManifestSource', async () => {
-    // Not the empty state. "Nothing is wired up" and "nothing is declared" have
-    // different fixes, and showing the second for the first sends whoever
-    // embedded Hatua looking for a manifest file that was never the problem.
-    mount(<Components />)
-    expect(await screen.findByText(/no Component Manifests are wired up/i)).toBeDefined()
+  it.each([
+    ['no source', undefined],
+    ['a source returning nothing', { loadManifests: async () => [] }],
+  ])('lists every core Component under Built-in, given %s', async (_, source) => {
+    mount(<Components />, source)
+
+    const heading = await screen.findByRole('heading', { name: 'Built-in' })
+    const group = within(heading.parentElement as HTMLElement)
+    const core = coreManifests.filter((manifest) => manifest.kind === 'component')
+    expect(group.getAllByRole('listitem')).toHaveLength(core.length)
+    for (const manifest of core) expect(group.getByText(manifest.name)).toBeDefined()
+
+    // The core Triggers are in the same catalogue and belong to the Workflow tab.
+    expect(screen.queryByText('Run manually')).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('searchbox')).toBeDefined()
+  })
+
+  it('lists a core Component the Host declares once, as the Host declares it', async () => {
+    mount(<Components onSelect={vi.fn()} />, {
+      loadManifests: async () => [component({ use: 'core.end@1', name: 'Finish', group: 'Ours' })],
+    })
+
+    expect(await screen.findByText('Finish')).toBeDefined()
+    expect(screen.queryByText('End')).toBeNull()
   })
 
   it('shows loading until the Host answers', async () => {
@@ -110,18 +129,6 @@ describe('Components', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 
-  it('treats an empty catalogue as a legitimate state, not a fault', async () => {
-    // Said to the person looking at it, who has never heard of a manifest and
-    // could not act on one. See
-    // .agents/rules/rendered-copy-is-written-for-the-hosts-users.md.
-    mount(<Components />, { loadManifests: async () => [] })
-
-    expect(await screen.findByText('No components are available yet.')).toBeDefined()
-    expect(screen.queryByRole('alert')).toBeNull()
-    // Nothing to narrow, so nothing to narrow it with.
-    expect(screen.queryByRole('searchbox')).toBeNull()
-  })
-
   it('groups by the manifest group, keeping the Host’s order and filing the rest last', async () => {
     mount(<Components />, { loadManifests: async () => CATALOGUE })
 
@@ -129,6 +136,7 @@ describe('Components', () => {
     expect(screen.getAllByRole('heading', { level: 2 }).map((h) => h.textContent)).toEqual([
       'Email',
       'Intelligence',
+      'Built-in',
       // "Other" is not a section the Host chose, so it cannot sit above one it did.
       'Other',
     ])
@@ -235,15 +243,6 @@ describe('Components', () => {
     expect(screen.queryByText('Repeat v2')).toBeNull()
   })
 
-  it('reads a catalogue of Triggers alone as no components, not as a fault', async () => {
-    // The Host declared plenty; none of it belongs on this tab. Same answer as
-    // an empty catalogue, because it is the same question.
-    mount(<Components />, { loadManifests: async () => [CATALOGUE[1] as Manifest] })
-
-    expect(await screen.findByText('No components are available yet.')).toBeDefined()
-    expect(screen.queryByRole('alert')).toBeNull()
-  })
-
   it('renders name, blurb and the icon the Host serves', async () => {
     const { container } = mount(<Components />, {
       loadManifests: async () => [CATALOGUE[0] as Manifest],
@@ -265,13 +264,13 @@ describe('Components', () => {
   it('draws a neutral placeholder when a manifest declares no icon', async () => {
     // Artwork must never block declaring a component, and a guessed-at glyph is
     // worse than an honest blank — it carries no more than the name beside it.
-    const { container } = mount(<Components />, {
-      loadManifests: async () => [component({ use: 'core.stop@1', name: 'Wait' })],
+    mount(<Components />, {
+      loadManifests: async () => [component({ use: 'component.pause@1', name: 'Hold on' })],
     })
 
-    await screen.findByText('Wait')
-    expect(container.querySelector('img')).toBeNull()
-    expect(container.querySelector('svg')).not.toBeNull()
+    const card = (await screen.findByText('Hold on')).closest('li') as HTMLElement
+    expect(card.querySelector('img')).toBeNull()
+    expect(card.querySelector('svg')).not.toBeNull()
   })
 
   it('falls back to the placeholder when the icon URL fails to load', async () => {
@@ -331,31 +330,25 @@ describe('Components', () => {
     expect(screen.queryByText('component.agent.act')).toBeNull()
   })
 
-  it('distinguishes "nothing matches" from "nothing declared"', async () => {
+  it('says when nothing matches, and keeps the box', async () => {
     mount(<Components />, { loadManifests: async () => CATALOGUE })
     await screen.findByText('Send email')
 
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'zzz' } })
     expect(screen.getByText(/nothing matches/i)).toBeDefined()
-    expect(screen.queryByText('No components are available yet.')).toBeNull()
     // The box stays: a filter you cannot clear is a dead end.
     expect(screen.getByRole('searchbox')).toBeDefined()
   })
 
   it('does not report an empty query as a failed search', async () => {
-    // Reachable without anyone typing: an entry whose `kind` this region cannot
-    // render files into no section, which would otherwise read as
-    // `Nothing matches “”.`
     mount(<Components />, {
       loadManifests: async () =>
         [{ kind: 'gadget', use: 'component.x@1', name: 'X' }] as unknown as Manifest[],
     })
 
-    expect(await screen.findByText(/nothing in it is a Component/i)).toBeDefined()
+    expect(await screen.findByText('Built-in')).toBeDefined()
+    expect(screen.queryByText('X')).toBeNull()
     expect(screen.queryByText(/nothing matches/i)).toBeNull()
-    // A malformed catalogue is a wiring mistake, not an empty one, and the two
-    // have different fixes.
-    expect(screen.queryByText('No components are available yet.')).toBeNull()
   })
 
   /*
@@ -380,12 +373,12 @@ describe('Components', () => {
     expect(await screen.findByText('Send email')).toBeDefined()
   })
 
-  it('reports a catalogue of nothing but junk rather than crashing on it', async () => {
+  it('lists the core Components beside a catalogue of nothing but junk', async () => {
     mount(<Components />, {
       loadManifests: async () => [null, 'nope'] as unknown as Manifest[],
     })
 
-    expect(await screen.findByText(/nothing in it is a Component/i)).toBeDefined()
+    expect(await screen.findByText('Built-in')).toBeDefined()
   })
 
   /*
@@ -401,7 +394,7 @@ describe('Components', () => {
     })
 
     expect(await screen.findByText(/flat array of entries/i)).toBeDefined()
-    expect(screen.queryByText('No components are available yet.')).toBeNull()
+    expect(screen.queryByText('Built-in')).toBeNull()
   })
 
   it('names a component the Host left unnamed, rather than drawing a blank row', async () => {
@@ -455,9 +448,9 @@ describe('Components', () => {
       ],
     })
 
-    await screen.findByText('Unversioned send')
+    const card = (await screen.findByText('Unversioned send')).closest('li') as HTMLElement
     expect(screen.queryByRole('button', { name: /Unversioned send/ })).toBeNull()
-    expect(document.querySelector('[draggable]')).toBeNull()
+    expect(card.querySelector('[draggable]')).toBeNull()
   })
 
   it('leaves an entry with no verb a row to read rather than a button that does nothing', async () => {
@@ -653,29 +646,14 @@ describe('the Blocks a document declares', () => {
    * return, a cycle, a repeated key. A Block whose Steps are broken has none of
    * those, so its card drew clean while the workflow could not run.
    *
-   * Its own catalogue, declaring the structural verbs the shared one leaves
-   * out: with `core.return` unknown, every Block holding one is already
-   * troubled and the assertion would pass without the rule under test.
+   * The structural verbs come from the core manifests: with `core.return`
+   * unknown, every Block holding one would already be troubled and the assertion
+   * would pass without the rule under test.
    */
-  const whole = [
-    ...CATALOGUE,
-    component({ use: 'core.return@1', name: 'Return' }),
-    component({ use: 'core.fork@1', name: 'Branch' }),
-  ]
-
-  const withWholeCatalogue = (yaml: string) =>
-    render(
-      <HatuaProvider
-        ports={{ manifests: { loadManifests: async () => whole }, workflows: storing(yaml).port }}
-        workflowId="wf_blocks"
-      >
-        <Components />
-      </HatuaProvider>,
-    )
-
   it('marks a Block whose own Board will not run', async () => {
-    withWholeCatalogue(
-      DOCUMENT.replace('url: "https://archive.example.com/x"', 'url: "{{ var.nope }}"'),
+    withDocument(
+      <Components />,
+      storing(DOCUMENT.replace('url: "https://archive.example.com/x"', 'url: "{{ var.nope }}"')),
     )
 
     const group = await blocksGroup()
@@ -683,7 +661,7 @@ describe('the Blocks a document declares', () => {
   })
 
   it('says nothing about a Block whose Board is fine', async () => {
-    withWholeCatalogue(DOCUMENT)
+    withDocument(<Components />)
 
     const group = await blocksGroup()
     // Waited for, so this is "checked and clean" rather than "not checked yet".
