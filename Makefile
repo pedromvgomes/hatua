@@ -53,7 +53,7 @@ endif
 endif
 
 # The Go modules, each built from its own go.mod: toleo releases them as modules of their own.
-GO_MODULES := source/sdk/go source/runner
+GO_MODULES := source/sdk/go source/runner source/runner/otel
 go_selected := $(if $(MODULE),$(MODULE),$(GO_MODULES))
 
 # The npm packages, each released by toleo as a module of its own.

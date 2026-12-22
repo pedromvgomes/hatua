@@ -93,7 +93,8 @@
 // the Step or the attempt and carries its status, timing and, for a failure, a
 // Failure; a Started method returns the context its work runs under, so an
 // Observer can open a span around it. Observers are called off the runner's
-// locks, and a panic in one is recovered.
+// locks, and a panic in one is recovered. The module hatua.dev/runner-otel
+// (source/runner/otel) is an Observer that reports runs as OpenTelemetry traces.
 //
 // A run executes under an execution context (go.vipengele.org/commons/execctx)
 // carrying run_id, workflow, workflow_version and trigger, and each Step runs
