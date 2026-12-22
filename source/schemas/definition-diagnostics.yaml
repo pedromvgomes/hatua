@@ -364,6 +364,35 @@ codes:
       reading it is not also told the reference names nothing — one gap is
       reported once.
 
+  # `core.schedule` is judged by the grammar and zone list Hatua ships, so a
+  # Runner can read the schedule of every Published Version (ADR-0044).
+
+  - code: TRIGGER_SCHEDULE_CRON_INVALID
+    blocks: publish
+    message: "This schedule cannot be read. Write five parts — minute, hour, day of month, month and day of week — such as 0 7 * * 1-5."
+    summary: >-
+      A `core.schedule` whose `cron` is not five fields separated by spaces or
+      tabs, each a comma list of `*`, `a`, `a-b`, `*/n` or `a-b/n` within the
+      field's bounds. Months may be named JAN to DEC and weekdays SUN to SAT, in
+      any case. Macros, `L`, `W`, `#`, `?`, `a/n` and `{{ }}` Templates are
+      refused, and so is any value that is not text. A date that never occurs is
+      accepted. Carries the field as `fieldKey`.
+
+      An absent, null or blank `cron` is FIELD_REQUIRED's. Publish-blocking
+      rather than edit-blocking: a half-typed schedule is ordinary building.
+
+  - code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN
+    blocks: publish
+    message: "This time zone is not known. Use a name such as Europe/Lisbon, or leave it empty for UTC."
+    summary: >-
+      A `core.schedule` whose `timezone` is not, letter for letter, a name in
+      `timezones.yaml`: another case, surrounding space and any value that is not
+      text are all unknown. An absent, null or empty `timezone` means UTC and is
+      not reported. Carries the field as `fieldKey`.
+
+      Publish-blocking rather than edit-blocking: a half-typed name is ordinary
+      building.
+
   # ---- connections ----------------------------------------------------------
   #
   # The only family whose answer is not in the document. A connection stores an

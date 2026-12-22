@@ -17,39 +17,41 @@ const (
 type DefinitionCode string
 
 const (
-	CodeFieldRequired            DefinitionCode = "FIELD_REQUIRED"
-	CodeComponentUnknown         DefinitionCode = "COMPONENT_UNKNOWN"
-	CodeComponentMalformed       DefinitionCode = "COMPONENT_MALFORMED"
-	CodeForkHasNoBranches        DefinitionCode = "FORK_HAS_NO_BRANCHES"
-	CodeForkNeedsTwoBranches     DefinitionCode = "FORK_NEEDS_TWO_BRANCHES"
-	CodeLoopHasNoBody            DefinitionCode = "LOOP_HAS_NO_BODY"
-	CodeTryHasNoBody             DefinitionCode = "TRY_HAS_NO_BODY"
-	CodeTryHasNoHandler          DefinitionCode = "TRY_HAS_NO_HANDLER"
-	CodeLoopListNotAList         DefinitionCode = "LOOP_LIST_NOT_A_LIST"
-	CodeRepeatHasNoCondition     DefinitionCode = "REPEAT_HAS_NO_CONDITION"
-	CodeVarUnknown               DefinitionCode = "VAR_UNKNOWN"
-	CodePolicyNotAllowed         DefinitionCode = "POLICY_NOT_ALLOWED"
-	CodeConcurrentOnNonFork      DefinitionCode = "CONCURRENT_ON_NON_FORK"
-	CodeReturnInConcurrentBranch DefinitionCode = "RETURN_IN_CONCURRENT_BRANCH"
-	CodeWaitInConcurrentBranch   DefinitionCode = "WAIT_IN_CONCURRENT_BRANCH"
-	CodeWaitDurationAmbiguous    DefinitionCode = "WAIT_DURATION_AMBIGUOUS"
-	CodeWaitValueInvalid         DefinitionCode = "WAIT_VALUE_INVALID"
-	CodeBlockUnknown             DefinitionCode = "BLOCK_UNKNOWN"
-	CodeBlockRecursion           DefinitionCode = "BLOCK_RECURSION"
-	CodeReturnOutsideBlock       DefinitionCode = "RETURN_OUTSIDE_BLOCK"
-	CodeBlockPathWithoutReturn   DefinitionCode = "BLOCK_PATH_WITHOUT_RETURN"
-	CodeStepAfterReturn          DefinitionCode = "STEP_AFTER_RETURN"
-	CodeStepAfterEnd             DefinitionCode = "STEP_AFTER_END"
-	CodeBlockIdDuplicate         DefinitionCode = "BLOCK_ID_DUPLICATE"
-	CodeDeclarationKeyDuplicate  DefinitionCode = "DECLARATION_KEY_DUPLICATE"
-	CodeStepIdDuplicate          DefinitionCode = "STEP_ID_DUPLICATE"
-	CodeTriggerInputKeyMissing   DefinitionCode = "TRIGGER_INPUT_KEY_MISSING"
-	CodeTriggerInputKeyDuplicate DefinitionCode = "TRIGGER_INPUT_KEY_DUPLICATE"
-	CodeTriggerInputTypeInvalid  DefinitionCode = "TRIGGER_INPUT_TYPE_INVALID"
-	CodeConnectionNotEstablished DefinitionCode = "CONNECTION_NOT_ESTABLISHED"
-	CodeConnectionUnknown        DefinitionCode = "CONNECTION_UNKNOWN"
-	CodeConnectionUnresolvable   DefinitionCode = "CONNECTION_UNRESOLVABLE"
-	CodeConnectionTypeMismatch   DefinitionCode = "CONNECTION_TYPE_MISMATCH"
+	CodeFieldRequired                  DefinitionCode = "FIELD_REQUIRED"
+	CodeComponentUnknown               DefinitionCode = "COMPONENT_UNKNOWN"
+	CodeComponentMalformed             DefinitionCode = "COMPONENT_MALFORMED"
+	CodeForkHasNoBranches              DefinitionCode = "FORK_HAS_NO_BRANCHES"
+	CodeForkNeedsTwoBranches           DefinitionCode = "FORK_NEEDS_TWO_BRANCHES"
+	CodeLoopHasNoBody                  DefinitionCode = "LOOP_HAS_NO_BODY"
+	CodeTryHasNoBody                   DefinitionCode = "TRY_HAS_NO_BODY"
+	CodeTryHasNoHandler                DefinitionCode = "TRY_HAS_NO_HANDLER"
+	CodeLoopListNotAList               DefinitionCode = "LOOP_LIST_NOT_A_LIST"
+	CodeRepeatHasNoCondition           DefinitionCode = "REPEAT_HAS_NO_CONDITION"
+	CodeVarUnknown                     DefinitionCode = "VAR_UNKNOWN"
+	CodePolicyNotAllowed               DefinitionCode = "POLICY_NOT_ALLOWED"
+	CodeConcurrentOnNonFork            DefinitionCode = "CONCURRENT_ON_NON_FORK"
+	CodeReturnInConcurrentBranch       DefinitionCode = "RETURN_IN_CONCURRENT_BRANCH"
+	CodeWaitInConcurrentBranch         DefinitionCode = "WAIT_IN_CONCURRENT_BRANCH"
+	CodeWaitDurationAmbiguous          DefinitionCode = "WAIT_DURATION_AMBIGUOUS"
+	CodeWaitValueInvalid               DefinitionCode = "WAIT_VALUE_INVALID"
+	CodeBlockUnknown                   DefinitionCode = "BLOCK_UNKNOWN"
+	CodeBlockRecursion                 DefinitionCode = "BLOCK_RECURSION"
+	CodeReturnOutsideBlock             DefinitionCode = "RETURN_OUTSIDE_BLOCK"
+	CodeBlockPathWithoutReturn         DefinitionCode = "BLOCK_PATH_WITHOUT_RETURN"
+	CodeStepAfterReturn                DefinitionCode = "STEP_AFTER_RETURN"
+	CodeStepAfterEnd                   DefinitionCode = "STEP_AFTER_END"
+	CodeBlockIdDuplicate               DefinitionCode = "BLOCK_ID_DUPLICATE"
+	CodeDeclarationKeyDuplicate        DefinitionCode = "DECLARATION_KEY_DUPLICATE"
+	CodeStepIdDuplicate                DefinitionCode = "STEP_ID_DUPLICATE"
+	CodeTriggerInputKeyMissing         DefinitionCode = "TRIGGER_INPUT_KEY_MISSING"
+	CodeTriggerInputKeyDuplicate       DefinitionCode = "TRIGGER_INPUT_KEY_DUPLICATE"
+	CodeTriggerInputTypeInvalid        DefinitionCode = "TRIGGER_INPUT_TYPE_INVALID"
+	CodeTriggerScheduleCronInvalid     DefinitionCode = "TRIGGER_SCHEDULE_CRON_INVALID"
+	CodeTriggerScheduleTimezoneUnknown DefinitionCode = "TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN"
+	CodeConnectionNotEstablished       DefinitionCode = "CONNECTION_NOT_ESTABLISHED"
+	CodeConnectionUnknown              DefinitionCode = "CONNECTION_UNKNOWN"
+	CodeConnectionUnresolvable         DefinitionCode = "CONNECTION_UNRESOLVABLE"
+	CodeConnectionTypeMismatch         DefinitionCode = "CONNECTION_TYPE_MISMATCH"
 )
 
 // DefinitionDiagnosticSpec is one declared code.
@@ -64,37 +66,39 @@ type DefinitionDiagnosticSpec struct {
 // contract: a code that stopped Publish in TypeScript and merely informed
 // here would let a workflow publish from one builder and not another.
 var DefinitionDiagnostics = map[DefinitionCode]DefinitionDiagnosticSpec{
-	CodeFieldRequired:            {Code: CodeFieldRequired, Blocks: BlocksPublish, Message: "{label} is required."},
-	CodeComponentUnknown:         {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "This version of {name} is not available."},
-	CodeComponentMalformed:       {Code: CodeComponentMalformed, Blocks: BlocksEdit, Message: "\"{use}\" is not a valid component reference."},
-	CodeForkHasNoBranches:        {Code: CodeForkHasNoBranches, Blocks: BlocksPublish, Message: "This fork has no branches. Add the two paths it chooses between."},
-	CodeForkNeedsTwoBranches:     {Code: CodeForkNeedsTwoBranches, Blocks: BlocksPublish, Message: "A fork needs at least two branches — add the other path."},
-	CodeLoopHasNoBody:            {Code: CodeLoopHasNoBody, Blocks: BlocksPublish, Message: "This loop repeats nothing. Add at least one Step inside it."},
-	CodeTryHasNoBody:             {Code: CodeTryHasNoBody, Blocks: BlocksPublish, Message: "This try protects nothing. Add at least one Step to its body."},
-	CodeTryHasNoHandler:          {Code: CodeTryHasNoHandler, Blocks: BlocksPublish, Message: "This try has no handler, so a failure has nowhere to go. Add a Step to `handler:`."},
-	CodeLoopListNotAList:         {Code: CodeLoopListNotAList, Blocks: BlocksPublish, Message: "\"{name}\" is {actual}, not a list, so there is nothing to iterate."},
-	CodeRepeatHasNoCondition:     {Code: CodeRepeatHasNoCondition, Blocks: BlocksPublish, Message: "This repeat has no condition, so nothing ever ends it. Give it an `until`."},
-	CodeVarUnknown:               {Code: CodeVarUnknown, Blocks: BlocksPublish, Message: "No variable called \"{name}\" is declared on this board."},
-	CodePolicyNotAllowed:         {Code: CodePolicyNotAllowed, Blocks: BlocksPublish, Message: "This step cannot retry or time out on its own. Remove its policy, or put it inside a try."},
-	CodeConcurrentOnNonFork:      {Code: CodeConcurrentOnNonFork, Blocks: BlocksPublish, Message: "`concurrent` only applies to a fork. Remove it from this step."},
-	CodeReturnInConcurrentBranch: {Code: CodeReturnInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."},
-	CodeWaitInConcurrentBranch:   {Code: CodeWaitInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.wait` and `core.signal` cannot run inside a branch that runs at the same time as others. Set `concurrent: false` on the fork."},
-	CodeWaitDurationAmbiguous:    {Code: CodeWaitDurationAmbiguous, Blocks: BlocksPublish, Message: "`core.wait` takes either a duration or a time to wait until. Fill in one of them."},
-	CodeWaitValueInvalid:         {Code: CodeWaitValueInvalid, Blocks: BlocksPublish, Message: "This needs {expected}."},
-	CodeBlockUnknown:             {Code: CodeBlockUnknown, Blocks: BlocksPublish, Message: "No block called \"{name}\" is declared in this workflow."},
-	CodeBlockRecursion:           {Code: CodeBlockRecursion, Blocks: BlocksPublish, Message: "\"{name}\" calls itself, directly or through another block."},
-	CodeReturnOutsideBlock:       {Code: CodeReturnOutsideBlock, Blocks: BlocksPublish, Message: "`core.return` publishes a block's outputs, and this is not inside a block."},
-	CodeBlockPathWithoutReturn:   {Code: CodeBlockPathWithoutReturn, Blocks: BlocksPublish, Message: "\"{name}\" declares outputs, but a path through it can finish without returning."},
-	CodeStepAfterReturn:          {Code: CodeStepAfterReturn, Blocks: BlocksPublish, Message: "Nothing after `core.return` can run."},
-	CodeStepAfterEnd:             {Code: CodeStepAfterEnd, Blocks: BlocksPublish, Message: "Nothing after this step can run, because it finishes the workflow."},
-	CodeBlockIdDuplicate:         {Code: CodeBlockIdDuplicate, Blocks: BlocksPublish, Message: "More than one block is called \"{name}\"."},
-	CodeDeclarationKeyDuplicate:  {Code: CodeDeclarationKeyDuplicate, Blocks: BlocksPublish, Message: "More than one {side} of \"{block}\" is called \"{name}\"."},
-	CodeStepIdDuplicate:          {Code: CodeStepIdDuplicate, Blocks: BlocksPublish, Message: "More than one step on this board is called \"{name}\"."},
-	CodeTriggerInputKeyMissing:   {Code: CodeTriggerInputKeyMissing, Blocks: BlocksPublish, Message: "An input has no name, so nothing can read it."},
-	CodeTriggerInputKeyDuplicate: {Code: CodeTriggerInputKeyDuplicate, Blocks: BlocksPublish, Message: "More than one input is called \"{name}\"."},
-	CodeTriggerInputTypeInvalid:  {Code: CodeTriggerInputTypeInvalid, Blocks: BlocksPublish, Message: "Choose what kind of value \"{name}\" takes: text, number, boolean, datetime, object or list."},
-	CodeConnectionNotEstablished: {Code: CodeConnectionNotEstablished, Blocks: BlocksPublish, Message: "\"{name}\" is not connected yet. Connect it before publishing."},
-	CodeConnectionUnknown:        {Code: CodeConnectionUnknown, Blocks: BlocksEdit, Message: "\"{name}\" is not declared in this workflow."},
-	CodeConnectionUnresolvable:   {Code: CodeConnectionUnresolvable, Blocks: BlocksPublish, Message: "\"{name}\" no longer resolves. Reconnect it or pick another."},
-	CodeConnectionTypeMismatch:   {Code: CodeConnectionTypeMismatch, Blocks: BlocksEdit, Message: "{label} needs a {wanted} connection, but \"{name}\" is {actual}."},
+	CodeFieldRequired:                  {Code: CodeFieldRequired, Blocks: BlocksPublish, Message: "{label} is required."},
+	CodeComponentUnknown:               {Code: CodeComponentUnknown, Blocks: BlocksEdit, Message: "This version of {name} is not available."},
+	CodeComponentMalformed:             {Code: CodeComponentMalformed, Blocks: BlocksEdit, Message: "\"{use}\" is not a valid component reference."},
+	CodeForkHasNoBranches:              {Code: CodeForkHasNoBranches, Blocks: BlocksPublish, Message: "This fork has no branches. Add the two paths it chooses between."},
+	CodeForkNeedsTwoBranches:           {Code: CodeForkNeedsTwoBranches, Blocks: BlocksPublish, Message: "A fork needs at least two branches — add the other path."},
+	CodeLoopHasNoBody:                  {Code: CodeLoopHasNoBody, Blocks: BlocksPublish, Message: "This loop repeats nothing. Add at least one Step inside it."},
+	CodeTryHasNoBody:                   {Code: CodeTryHasNoBody, Blocks: BlocksPublish, Message: "This try protects nothing. Add at least one Step to its body."},
+	CodeTryHasNoHandler:                {Code: CodeTryHasNoHandler, Blocks: BlocksPublish, Message: "This try has no handler, so a failure has nowhere to go. Add a Step to `handler:`."},
+	CodeLoopListNotAList:               {Code: CodeLoopListNotAList, Blocks: BlocksPublish, Message: "\"{name}\" is {actual}, not a list, so there is nothing to iterate."},
+	CodeRepeatHasNoCondition:           {Code: CodeRepeatHasNoCondition, Blocks: BlocksPublish, Message: "This repeat has no condition, so nothing ever ends it. Give it an `until`."},
+	CodeVarUnknown:                     {Code: CodeVarUnknown, Blocks: BlocksPublish, Message: "No variable called \"{name}\" is declared on this board."},
+	CodePolicyNotAllowed:               {Code: CodePolicyNotAllowed, Blocks: BlocksPublish, Message: "This step cannot retry or time out on its own. Remove its policy, or put it inside a try."},
+	CodeConcurrentOnNonFork:            {Code: CodeConcurrentOnNonFork, Blocks: BlocksPublish, Message: "`concurrent` only applies to a fork. Remove it from this step."},
+	CodeReturnInConcurrentBranch:       {Code: CodeReturnInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.return` and `core.end` cannot run inside a branch that runs at the same time as others."},
+	CodeWaitInConcurrentBranch:         {Code: CodeWaitInConcurrentBranch, Blocks: BlocksPublish, Message: "`core.wait` and `core.signal` cannot run inside a branch that runs at the same time as others. Set `concurrent: false` on the fork."},
+	CodeWaitDurationAmbiguous:          {Code: CodeWaitDurationAmbiguous, Blocks: BlocksPublish, Message: "`core.wait` takes either a duration or a time to wait until. Fill in one of them."},
+	CodeWaitValueInvalid:               {Code: CodeWaitValueInvalid, Blocks: BlocksPublish, Message: "This needs {expected}."},
+	CodeBlockUnknown:                   {Code: CodeBlockUnknown, Blocks: BlocksPublish, Message: "No block called \"{name}\" is declared in this workflow."},
+	CodeBlockRecursion:                 {Code: CodeBlockRecursion, Blocks: BlocksPublish, Message: "\"{name}\" calls itself, directly or through another block."},
+	CodeReturnOutsideBlock:             {Code: CodeReturnOutsideBlock, Blocks: BlocksPublish, Message: "`core.return` publishes a block's outputs, and this is not inside a block."},
+	CodeBlockPathWithoutReturn:         {Code: CodeBlockPathWithoutReturn, Blocks: BlocksPublish, Message: "\"{name}\" declares outputs, but a path through it can finish without returning."},
+	CodeStepAfterReturn:                {Code: CodeStepAfterReturn, Blocks: BlocksPublish, Message: "Nothing after `core.return` can run."},
+	CodeStepAfterEnd:                   {Code: CodeStepAfterEnd, Blocks: BlocksPublish, Message: "Nothing after this step can run, because it finishes the workflow."},
+	CodeBlockIdDuplicate:               {Code: CodeBlockIdDuplicate, Blocks: BlocksPublish, Message: "More than one block is called \"{name}\"."},
+	CodeDeclarationKeyDuplicate:        {Code: CodeDeclarationKeyDuplicate, Blocks: BlocksPublish, Message: "More than one {side} of \"{block}\" is called \"{name}\"."},
+	CodeStepIdDuplicate:                {Code: CodeStepIdDuplicate, Blocks: BlocksPublish, Message: "More than one step on this board is called \"{name}\"."},
+	CodeTriggerInputKeyMissing:         {Code: CodeTriggerInputKeyMissing, Blocks: BlocksPublish, Message: "An input has no name, so nothing can read it."},
+	CodeTriggerInputKeyDuplicate:       {Code: CodeTriggerInputKeyDuplicate, Blocks: BlocksPublish, Message: "More than one input is called \"{name}\"."},
+	CodeTriggerInputTypeInvalid:        {Code: CodeTriggerInputTypeInvalid, Blocks: BlocksPublish, Message: "Choose what kind of value \"{name}\" takes: text, number, boolean, datetime, object or list."},
+	CodeTriggerScheduleCronInvalid:     {Code: CodeTriggerScheduleCronInvalid, Blocks: BlocksPublish, Message: "This schedule cannot be read. Write five parts — minute, hour, day of month, month and day of week — such as 0 7 * * 1-5."},
+	CodeTriggerScheduleTimezoneUnknown: {Code: CodeTriggerScheduleTimezoneUnknown, Blocks: BlocksPublish, Message: "This time zone is not known. Use a name such as Europe/Lisbon, or leave it empty for UTC."},
+	CodeConnectionNotEstablished:       {Code: CodeConnectionNotEstablished, Blocks: BlocksPublish, Message: "\"{name}\" is not connected yet. Connect it before publishing."},
+	CodeConnectionUnknown:              {Code: CodeConnectionUnknown, Blocks: BlocksEdit, Message: "\"{name}\" is not declared in this workflow."},
+	CodeConnectionUnresolvable:         {Code: CodeConnectionUnresolvable, Blocks: BlocksPublish, Message: "\"{name}\" no longer resolves. Reconnect it or pick another."},
+	CodeConnectionTypeMismatch:         {Code: CodeConnectionTypeMismatch, Blocks: BlocksEdit, Message: "{label} needs a {wanted} connection, but \"{name}\" is {actual}."},
 }

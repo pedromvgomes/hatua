@@ -13,13 +13,14 @@ import {
   type Value,
   validate,
 } from '@hatua/expressions'
-import type {
-  Block,
-  ContextKey,
-  Declaration,
-  Manifest,
-  Step,
-  WorkflowDefinition,
+import {
+  type Block,
+  type ContextKey,
+  type Declaration,
+  type Manifest,
+  type Step,
+  timeZones,
+  type WorkflowDefinition,
 } from '@hatua/schema'
 import {
   blockIdOf,
@@ -39,6 +40,7 @@ import {
   withCoreManifests,
 } from './connections'
 import { type Diagnostic, raise } from './diagnostic'
+import { validCron } from './schedule'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
   asMapping,
@@ -51,6 +53,7 @@ import {
   MANUAL_INPUTS_FIELD,
   MANUAL_VERB,
   repeatSlot,
+  SCHEDULE_VERB,
   SET_VAR_VERB,
   SIGNAL_VERB,
   slotsForStep,
@@ -135,9 +138,9 @@ const unfilled = (value: unknown): boolean => {
 }
 
 /**
- * Scalar absence for the waiting verbs' resume fields: absent, null, or a
- * whitespace-only string. Any other value, an empty list included, is supplied
- * and has to be a valid instant or duration.
+ * Scalar absence for the waiting verbs' resume fields and a schedule's cron:
+ * absent, null, or a whitespace-only string. Any other value, an empty list
+ * included, is supplied and has to be valid.
  */
 const resumeAbsent = (value: unknown): boolean =>
   value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
@@ -808,6 +811,33 @@ function malformedInputs(
 }
 
 /**
+ * A `core.schedule` Trigger whose cron cannot be read or whose time zone is not
+ * one Hatua knows (ADR-0044).
+ *
+ * An absent cron is FIELD_REQUIRED's to report, and an absent or empty time zone
+ * means UTC. A zone of nothing but whitespace is not empty: a runner looks the
+ * name up as written. The Go SDK's `MalformedSchedules` raises the same sequence.
+ */
+export function malformedSchedules(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  for (const trigger of doc.triggers ?? []) {
+    if (trigger.use !== SCHEDULE_VERB) continue
+    const values = (trigger.with ?? {}) as Record<string, unknown>
+    const cron = own(values, 'cron')
+    if (!resumeAbsent(cron) && (typeof cron !== 'string' || !validCron(cron))) {
+      out.push(raise('TRIGGER_SCHEDULE_CRON_INVALID', { triggerId: trigger.id, fieldKey: 'cron' }))
+    }
+    const zone = own(values, 'timezone') ?? ''
+    if (zone !== '' && (typeof zone !== 'string' || !timeZones.includes(zone))) {
+      out.push(
+        raise('TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN', { triggerId: trigger.id, fieldKey: 'timezone' }),
+      )
+    }
+  }
+  return out
+}
+
+/**
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *
@@ -1069,6 +1099,7 @@ export function validateDefinition(
     ...misplacedPolicies(doc),
     ...blockRules(doc),
     ...malformedTriggerInputs(doc),
+    ...malformedSchedules(doc),
     ...expressionRules(doc, manifests, inputs.context, inputs.functions),
     ...unresolvedConnections(doc),
     ...mismatchedConnections(doc, manifests, inputs.connections),
