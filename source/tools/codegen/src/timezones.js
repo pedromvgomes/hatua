@@ -19,7 +19,8 @@ const NAME = /^[A-Za-z][A-Za-z0-9_+-]*(\/[A-Za-z0-9_+-]+)*$/
 export const RELEASE = /^\d{4}[a-z]$/
 
 const checked = (name) => {
-  if (!NAME.test(name)) throw new Error(`not a zone name: ${JSON.stringify(name)}`)
+  if (typeof name !== 'string' || !NAME.test(name))
+    throw new Error(`not a zone name: ${JSON.stringify(name)}`)
   return name
 }
 

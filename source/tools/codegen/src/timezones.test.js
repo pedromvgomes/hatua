@@ -36,6 +36,11 @@ describe('the zone list', () => {
     expect(() => tzdataZones('', "Link\tEtc/UTC\tx'", '')).toThrow('not a zone name')
   })
 
+  it('refuses a zone.tab row with no name column', () => {
+    const row = ['AD', '+4230+00131'].join('\t')
+    expect(() => tzdataZones(row, '', '')).toThrow('not a zone name')
+  })
+
   it('is written the way the refresh script writes it', () => {
     const source = fs.readFileSync(path.join(SCHEMAS, 'timezones.yaml'), 'utf8')
     const { release } = parse(source)
