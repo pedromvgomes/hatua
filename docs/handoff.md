@@ -479,8 +479,9 @@ written with its verb. One payload for both gestures and every root: the verb, a
 **The core entries need no Host.** The catalogue holds the core manifest for every `core.*` verb the
 Host does not declare itself, so a Host that wires no `ManifestSource`, or declares nothing, still
 offers them. They sit in their own group, after the Host's. The tab offers the core verbs a
-definition may use (Branch, Repeat, For each, Attempt, End, Fail, Stop, Map values, Set variable and
-Return), and the designer draws a glyph for each core verb that names no `icon`.
+definition may use (Branch, Repeat, For each, Attempt, End, Fail, Stop, Map values, Set variable,
+Return, Wait and Wait for a signal), and the designer draws a glyph for each core verb that names no
+`icon`.
 
 Renamed from "Library". **Component** is the glossary term; "Library" appears nowhere in the domain
 language, and the region is `<Components>` so the label and the region name are the same word. That

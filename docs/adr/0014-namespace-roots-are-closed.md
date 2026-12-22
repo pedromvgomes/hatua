@@ -74,7 +74,7 @@ The builder reads the same set. Its catalogue is the Host's manifests plus the S
 core verb the Host does not declare, merged in one place so the Components tab, the Inspector, the
 reference tree and the Workflow tab cannot disagree with each other or with the validators. A Host
 declares nothing to have the core steps and triggers offered. The builder offers only the core verbs
-a definition may use, which leaves out `core.wait` and `core.signal`.
+a definition may use.
 
 ## Why the Host's verbs are prefixed too, which is the expensive half
 
