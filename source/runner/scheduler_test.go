@@ -387,6 +387,33 @@ func TestARecorderPanicAfterTheSucceededCommitLeavesAwaitReportingSuccess(t *tes
 	}
 }
 
+// A panic after the run's parking commit leaves the run parked, so its wake
+// timer is armed as for any other park.
+func TestARecorderPanicAfterTheParkingCommitArmsTheRunsWakeTimer(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newSteppingClock()
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}),
+		WithSchedulerClock(clock.clock()),
+		WithRecorder(func(x hatua.Execution) {
+			if x.Status == hatua.RunWaiting {
+				panic("the recorder broke")
+			}
+		}))
+	serve(t, runner)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval, timeout: 60000 } }`)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, def), runInput("run")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, "run", runner); result.Status != StatusWaiting {
+		t.Fatalf("result = %s (%v), want waiting", result.Status, result.Err)
+	}
+	wake := storedPark(store, "run").park.Wake
+	if !slices.ContainsFunc(armedClockTimers(clock), func(timer *steppingTimer) bool { return timer.at.Equal(wake) }) {
+		t.Fatalf("no timer is armed for the wake time %s", wake)
+	}
+}
+
 // panickingOpenSealer is a Sealer whose Open panics for the run panicRun.
 type panickingOpenSealer struct {
 	Sealer
@@ -1302,5 +1329,11 @@ func TestArmReplacesAndClearsARunsWakeTimer(t *testing.T) {
 	s.disarm("run")
 	if got := armedTimers(s); len(got) != 0 || len(clock.pending()) != 0 {
 		t.Fatalf("timers after disarm = %q, %d armed; want none", got, len(clock.pending()))
+	}
+
+	s.arm("run", wake)
+	clock.fire(t)
+	if got := armedTimers(s); len(got) != 0 {
+		t.Fatalf("timers after the armed one fired = %q, want none", got)
 	}
 }

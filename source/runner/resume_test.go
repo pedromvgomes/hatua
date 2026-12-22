@@ -3032,6 +3032,7 @@ func TestResumeOfAConcurrentBranchWhoseTryHoldsOnlyItsBudgetIsRefusedOnlyOnceThe
 		refused bool
 	}{
 		{"its budget", TryState{Attempts: 1, Input: map[string]any{}}, false},
+		{"its first attempt", TryState{Attempt: 1, Attempts: 1, Input: map[string]any{}}, false},
 		{"a later attempt", TryState{Attempt: 2, Attempts: 2, Input: map[string]any{}}, true},
 		{"its handler", TryState{Attempts: 1, Input: map[string]any{}, Handling: true, Error: map[string]any{"message": "broke"}}, true},
 	}

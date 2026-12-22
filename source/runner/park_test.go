@@ -281,6 +281,25 @@ func TestASignalAlreadyInTheInboxIsConsumedWithoutParking(t *testing.T) {
 	}
 }
 
+func TestASignalsPayloadIsReadByAStepAfterALaterPark(t *testing.T) {
+	p := newParking(t)
+	def := parkDefinition(`
+  - { id: approve, use: core.signal@1, with: { name: approval } }
+  - { id: pause, use: core.wait@1, with: { for: 1000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }`)
+
+	p.submit(def, "run_payload")
+	p.deliver("run_payload", "a1", "approval", map[string]any{"by": "Grace"})
+	wantWaiting(t, p.resume("run_payload"), map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+	p.clock.advance(time.Second)
+	if result := p.resume("run_payload"); result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	if got, want := p.sent(), []string{"Grace"}; !slices.Equal(got, want) {
+		t.Errorf("mails = %v, want %v", got, want)
+	}
+}
+
 func TestASignalLeavesTheInboxEntriesItDidNotConsume(t *testing.T) {
 	p := newParking(t)
 	def := parkDefinition(`
@@ -339,6 +358,13 @@ func TestASignalWhoseTimeoutPassesFailsTheRunWithSignalTimeout(t *testing.T) {
 	}
 	if schedule, _, _ := p.stored("run_timeout"); schedule != ScheduleFailed {
 		t.Errorf("schedule = %s, want failed", schedule)
+	}
+
+	// Resuming the failed run waits afresh, for the whole of the timeout.
+	wantWaiting(t, p.resume("run_timeout"), map[string]hatua.StepStatus{"approve": hatua.StepWaiting})
+	deadline = p.clock.Now().Add(time.Second)
+	if _, park, _ := p.stored("run_timeout"); park != (Park{Wake: deadline, Signal: "approval"}) {
+		t.Errorf("park after resuming the failed run = %+v, want the deadline %s", park, deadline)
 	}
 }
 
@@ -614,28 +640,98 @@ func TestAParkInABlockCallLeavesTheCallInProgress(t *testing.T) {
 	}
 }
 
-func TestAResumedWaitAndSignalKeepTheInputTheyResolvedAtTheFirstWait(t *testing.T) {
+func TestAWaitAndSignalRecordTheInputTheyResolvedAtTheFirstWait(t *testing.T) {
 	p := newParking(t)
 	def := parkDefinition(`
   - { id: approve, use: core.signal@1, with: { name: approval, timeout: 60000 } }
   - { id: pause, use: core.wait@1, with: { for: 1000 } }`)
-	p.submit(def, "run_input")
-	p.deliver("run_input", "s1", "approval", nil)
-	wantWaiting(t, p.resume("run_input"), map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
-
-	p.clock.advance(time.Second)
-	result := p.resume("run_input")
-	if result.Status != StatusSucceeded {
-		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
-	}
 	want := map[string]map[string]any{
 		"approve": {"name": "approval", "timeout": float64(60000)},
 		"pause":   {"for": float64(1000)},
 	}
-	for _, step := range result.Execution.Steps {
-		if got := step.ResolvedInput; !reflect.DeepEqual(got, any(want[step.ID])) {
-			t.Errorf("%s resolved_input = %#v, want %#v", step.ID, got, want[step.ID])
+	check := func(result Result, ids ...string) {
+		t.Helper()
+		for _, id := range ids {
+			if got := stepRun(t, result.Execution.Steps, id).ResolvedInput; !reflect.DeepEqual(got, any(want[id])) {
+				t.Errorf("%s resolved_input = %#v, want %#v", id, got, want[id])
+			}
 		}
+	}
+
+	result := p.submit(def, "run_input")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepWaiting})
+	check(result, "approve")
+
+	p.deliver("run_input", "s1", "approval", nil)
+	result = p.resume("run_input")
+	wantWaiting(t, result, map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+	check(result, "approve", "pause")
+
+	p.clock.advance(time.Second)
+	result = p.resume("run_input")
+	if result.Status != StatusSucceeded {
+		t.Fatalf("result = %s (%v), want succeeded", result.Status, result.Err)
+	}
+	check(result, "approve", "pause")
+}
+
+func TestAWaitOrSignalWhoseFieldIsUnusableFailsTheStep(t *testing.T) {
+	const missing = "{{triggers.start.missing}}"
+	for _, tc := range []struct {
+		name, use, with, want string
+	}{
+		{"a for that does not resolve", "core.wait@1", `for: "` + missing + `"`, "for"},
+		{"a for of zero", "core.wait@1", `for: "{{0}}"`, "for is number, not a number of milliseconds above zero"},
+		{"an until that is no instant", "core.wait@1", `until: "{{triggers.start.name}}"`, `until "Ada" is not a date and time with an offset`},
+		{"a name that does not resolve", "core.signal@1", `name: "` + missing + `"`, "name"},
+		{"an empty name", "core.signal@1", `name: "{{''}}"`, "the signal name is empty"},
+		{"a timeout of zero", "core.signal@1", `name: approval, timeout: "{{0}}"`, "timeout is number, not a number of milliseconds above zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := newParking(t)
+			result := p.submit(parkDefinition(`
+  - { id: hold, use: `+tc.use+`, with: { `+tc.with+` } }`), "run_unusable")
+			if result.Status != StatusFailed || result.FailedStep != "hold" {
+				t.Fatalf("result = %s at %q (%v), want failed at hold", result.Status, result.FailedStep, result.Err)
+			}
+			if tc.want == "for" || tc.want == "name" {
+				var templateErr *TemplateError
+				if !errors.As(result.Err, &templateErr) || templateErr.Field != tc.want {
+					t.Fatalf("err = %v, want a *TemplateError naming %s", result.Err, tc.want)
+				}
+			} else if !strings.Contains(result.Err.Error(), tc.want) {
+				t.Fatalf("err = %v, want it to say %q", result.Err, tc.want)
+			}
+		})
+	}
+}
+
+func TestAWakeTimeTakesAnUntilHoldingAnInstantAsItIs(t *testing.T) {
+	now := newParkClock().Now()
+	want := now.Add(time.Hour)
+	if got, err := wakeTime(map[string]any{"until": want}, now); err != nil || !got.Equal(want) {
+		t.Fatalf("wakeTime = %s, %v; want %s", got, err, want)
+	}
+}
+
+func TestAnInboxThatCannotBeReadLosesTheSessionOrRefusesTheResume(t *testing.T) {
+	broken := errors.New("the inbox is unreadable")
+	store := &faultyStore{Store: NewMemoryStore(), inboxErr: broken}
+	engine, _ := storeEngine(t, standardHandlers(&recorder{}), store)
+	def := loadDefinition(t, parkDefinition(signalPark))
+
+	result, err := engine.walkRun(context.Background(), def, runInput("run_lost"))
+	if !errors.Is(err, ErrSessionLost) || !errors.Is(err, broken) || result.FailedStep != "approve" {
+		t.Fatalf("run = %s at %q, %v; want a lost Session at approve wrapping the Store's error", result.Status, result.FailedStep, err)
+	}
+
+	store.inboxErr = nil
+	if result, err := engine.walkRun(context.Background(), def, runInput("run_parked")); err != nil || result.Status != StatusWaiting {
+		t.Fatalf("run = %s, %v; want waiting", result.Status, err)
+	}
+	store.inboxErr = broken
+	if result, err := engine.resume(context.Background(), "run_parked", true, nil); !errors.Is(err, broken) || result.Status != "" {
+		t.Fatalf("resume = %s, %v; want it refused with the Store's error", result.Status, err)
 	}
 }
 
@@ -741,6 +837,9 @@ func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignal(t *testing.T) {
 	state := stored()
 	if got := state.Tries["guard"].Input; !reflect.DeepEqual(got, want["guard"]) {
 		t.Errorf("stored try input = %#v, want %#v", got, want["guard"])
+	}
+	if got := state.Tries["guard"].BackoffMS; got != 0 {
+		t.Errorf("stored try backoff = %v, want 0: the try names none", got)
 	}
 	if got := state.Waits["guard.approve"].Input; !reflect.DeepEqual(got, want["approve"]) {
 		t.Errorf("stored signal input = %#v, want %#v", got, want["approve"])

@@ -1782,6 +1782,20 @@ func branchRecord(branches []hatua.Branch, emit func(hatua.Execution)) *record {
 	return newRecord(engine, def, RunInput{RunID: "run_1", Trigger: "manual"}, engine.clock(), func(error) bool { return false }, &runOwner{runID: "run_1"})
 }
 
+func TestARecordIgnoresAStepItDoesNotList(t *testing.T) {
+	var emitted int
+	r := branchRecord(nil, func(hatua.Execution) { emitted++ })
+	unlisted := hatua.Step{ID: "unlisted", Use: hatua.SignalVerb}
+	before := emitted
+	r.start(nil, unlisted)
+	r.park(nil, unlisted)
+	r.finish(nil, unlisted, nil)
+	r.cancelBefore(nil, unlisted, errors.New("cancelled"))
+	if emitted != before {
+		t.Errorf("record emitted %d times for a step it does not list, want none", emitted-before)
+	}
+}
+
 func TestALoopInsideABranchLeavesItsSiblingsStepsInTheForksList(t *testing.T) {
 	inner := hatua.Step{ID: "inner", Use: "component.crm.lookup@1"}
 	spin := hatua.Step{ID: "spin", Use: hatua.RepeatVerb, Steps: []hatua.Step{inner}}
