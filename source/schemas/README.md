@@ -47,7 +47,7 @@ and timing (`concurrent`) are separate settings (ADR-0039).
 
 ## Data, not schema
 
-Two files here are not schemas but data the SDKs carry, generated into both languages from one
+Three files here are not schemas but data the SDKs carry, generated into both languages from one
 source so neither can drift from the other:
 
 - `definition-diagnostics.yaml` — the document's diagnostic codes and what each blocks, emitted to
@@ -62,6 +62,12 @@ source so neither can drift from the other:
   Everything in it is rendered to an end user, so its names, blurbs, labels and hints follow the
   same rule as any other on-screen copy. The schema has no field defaults: where an empty field
   means a value, the hint says which and the placeholder shows it.
+- `timezones.yaml` — the IANA time zone names a schedule may name (ADR-0044): every name in one
+  tzdata release's `zone.tab` and `backward` files, plus `UTC`. It is emitted as `timeZones` in
+  `packages/schema/src/generated/timezones.ts` and behind `TimeZones()` in
+  `sdk/go/timezones.gen.go`. It is not edited by hand: from `source/`,
+  `node tools/codegen/src/refresh-timezones.js <release>` writes it from that release, and its
+  `release` key records which one it holds.
 
 ## Regenerating
 
