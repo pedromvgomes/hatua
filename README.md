@@ -52,8 +52,9 @@ override.
 ## Releases
 
 A release is the merge of the release pull request [toleo](./.toleo.yaml) opens. Each npm package
-is released on its own, tagged `npm/<name>/vX.Y.Z`; the Go modules are tagged `source/sdk/go/vX.Y.Z` and
-`source/runner/vX.Y.Z`. The GitHub Release and each module's `CHANGELOG.md` are the notes.
+is released on its own, tagged `npm/<name>/vX.Y.Z`; the Go modules are tagged `source/sdk/go/vX.Y.Z`
+(`hatua.dev/go`), `source/runner/vX.Y.Z` (`hatua.dev/runner`) and `source/runner/otel/vX.Y.Z`
+(`hatua.dev/runner-otel`, the runner's OpenTelemetry adapter). The GitHub Release and each module's `CHANGELOG.md` are the notes.
 
 ## Going deeper
 

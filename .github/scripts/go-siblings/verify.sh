@@ -37,6 +37,7 @@ tags_file="${2:?tags file}"
 siblings=(
   "hatua.dev/go source/sdk/go source/sdk/go"
   "hatua.dev/runner source/runner source/runner"
+  "hatua.dev/runner-otel source/runner/otel source/runner/otel"
 )
 
 # Versions of a sibling tagged without its prefix. hatua.dev/go v0.1.0 and
@@ -201,9 +202,8 @@ for gomod in "${gomods[@]}"; do
   # skips testdata/, which it never builds, and -e lists a package whose imports do not resolve,
   # which is the case being looked for. The module cache is not consulted and go.mod is not
   # rewritten. Files behind a build constraint this host does not satisfy are not listed, so a
-  # sibling imported only from one is not seen here. For source/runner, the
-  # `GOWORK=off go mod tidy -diff` step of ci-test.yml, which counts every tag, catches it; no step
-  # does for source/sdk/go.
+  # sibling imported only from one is not seen here. The `GOWORK=off go mod tidy -diff` of
+  # `make go-tidy`, which counts every tag, catches it.
   imported="$(cd "$root/$dir" \
     && GOWORK=off GOPROXY=off GOFLAGS=-mod=readonly \
       go list -e -test -f '{{join .Imports "\n"}}{{"\n"}}{{join .TestImports "\n"}}{{"\n"}}{{join .XTestImports "\n"}}' ./...)" \

@@ -9,7 +9,7 @@ module is released by its tag) and announces the GitHub Release. See
 
 So none of these is ever done by hand:
 
-- **Pushing a tag.** That is a `v*`, `source/sdk/go/v*`, `source/runner/v*` or `npm/*/v*` tag. toleo makes every one
+- **Pushing a tag.** That is a `v*`, `source/sdk/go/v*`, `source/runner/v*`, `source/runner/otel/v*` or `npm/*/v*` tag. toleo makes every one
   of them, from the release commit it built and validated, and a tag pushed by hand names a
   commit nothing checked.
 - **Creating a GitHub Release.** toleo drafts it with the module's changelog and publishes it
@@ -22,7 +22,7 @@ So none of these is ever done by hand:
 
 ## Applies to
 
-`v*`, `source/sdk/go/v*`, `source/runner/v*` and `npm/*/v*` tags, GitHub Releases, each module's `CHANGELOG.md`, and
+`v*`, `source/sdk/go/v*`, `source/runner/v*`, `source/runner/otel/v*` and `npm/*/v*` tags, GitHub Releases, each module's `CHANGELOG.md`, and
 the `version` field in `source/packages/*/package.json` and `source/sdk/js/package.json`.
 
 ## Example

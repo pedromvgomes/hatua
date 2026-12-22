@@ -2,7 +2,7 @@ version: 1
 modules:
   # Each Go module is served to the go command by go-vanity, from its own directory of this
   # repository. Its tag is its path and a version (source/sdk/go/v0.2.0), the tag the go command
-  # reads for a module in a subdirectory, so neither declares a tag_prefix.
+  # reads for a module in a subdirectory, so none declares a tag_prefix.
   - path: source/sdk/go
     language: go
     initial_version: v0.2.0
@@ -11,6 +11,12 @@ modules:
     # The runner is released against the SDK it is developed with, so every SDK release is a runner
     # release whose require names it.
     bump_on: [source/sdk/go]
+    initial_version: v0.1.0
+  - path: source/runner/otel
+    language: go
+    # The adapter is released against the runner and the SDK it is developed with, so a release of
+    # either is an adapter release whose require names it.
+    bump_on: [source/runner, source/sdk/go]
     initial_version: v0.1.0
   # The @hatua/* npm packages. Each requires its siblings as `workspace:*`, which pnpm pins to the
   # exact version at pack time, so a package's release is a release of every package that requires

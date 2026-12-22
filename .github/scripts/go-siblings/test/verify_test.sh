@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Offline test of verify.sh: each case writes the runner's go.mod into a
-# throwaway repository beside a fixed SDK module and .toleo.yaml, and checks
-# whether the check accepts it.
+# Offline test of verify.sh: each case writes a go.mod of the runner or its
+# OpenTelemetry adapter into a throwaway repository beside fixed sibling modules
+# and .toleo.yaml, and checks whether the check accepts it.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -11,10 +11,11 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 
 repo="$work/repo"
-mkdir -p "$repo/source/sdk/go" "$repo/source/runner"
+mkdir -p "$repo/source/sdk/go" "$repo/source/runner/otel"
 printf 'module hatua.dev/go\n\ngo 1.27.5\n' > "$repo/source/sdk/go/go.mod"
+printf 'module hatua.dev/runner-otel\n\ngo 1.27.5\n' > "$repo/source/runner/otel/go.mod"
 
-toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n  - path: source/runner\n    tag_prefix: "source/runner"\n    bump_on: [source/sdk/go]\n'
+toleo_yaml=$'version: 1\nmodules:\n  # the SDK\n  - path: source/sdk/go\n    language: go\n  - path: source/runner\n    tag_prefix: "source/runner"\n    bump_on: [source/sdk/go]\n  - path: source/runner/otel\n'
 printf '%s' "$toleo_yaml" > "$repo/.toleo.yaml"
 
 importing=$'package runner\n\nimport _ "hatua.dev/go/schema"\n'
@@ -63,6 +64,21 @@ check "a pseudo-version is refused" refuse \
 check "v0.0.0 is refused once the sibling has a tag" refuse \
   $'require hatua.dev/go v0.0.0'
 check "a module that imports the sibling without requiring it is refused" refuse ""
+
+# check_otel <name> <accept|refuse> <adapter go.mod body after the go directive>
+check_otel() {
+  printf 'module hatua.dev/runner-otel\n\ngo 1.27.5\n\n%s\n' "$3" > "$repo/source/runner/otel/go.mod"
+  printf 'module hatua.dev/runner\n\ngo 1.27.5\n\nrequire hatua.dev/go v0.2.1\n' > "$repo/source/runner/go.mod"
+  expect "$1" "$2"
+}
+
+check_otel "a require of a tag of each sibling is accepted" accept \
+  $'require (\n\thatua.dev/go v0.2.0\n\thatua.dev/runner v0.5.0\n)'
+check_otel "a runner version tagged only under the SDK's prefix is refused" refuse \
+  $'require hatua.dev/runner v0.2.1'
+check_otel "a replace of the runner is refused" refuse \
+  $'require hatua.dev/runner v0.5.0\n\nreplace hatua.dev/runner => ../'
+check_otel "an adapter that requires no sibling and imports none is accepted" accept ""
 
 # The plan of a release pull request, as toleo writes it: a top-level version, then the releases.
 plan() {
