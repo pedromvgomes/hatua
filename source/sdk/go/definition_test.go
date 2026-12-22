@@ -319,6 +319,27 @@ func TestAnUnknownVariableKeyIsRefused(t *testing.T) {
 	}
 }
 
+func TestAVariableTheDecoderCannotReadIsRefused(t *testing.T) {
+	for name, c := range map[string]struct{ variable, want string }{
+		"not a mapping":           {`a`, "variable must be a mapping"},
+		"a key of the wrong kind": {`{ key: [a], t: text, value: x }`, "cannot unmarshal !!seq into string"},
+	} {
+		_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [" + c.variable + "] }"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: expected %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+// An item of `of` that is not a mapping has no keys to check, and the ones
+// after it are still checked.
+func TestAnUnknownKeyAfterANullDeclarationIsRefused(t *testing.T) {
+	_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [{ key: a, t: object, of: [null, { k: b, label: B, t: text, extra: 1 }] }] }"))
+	if err == nil || !strings.Contains(err.Error(), "field extra not found in declaration") {
+		t.Fatalf("expected the unknown key to be refused, got %v", err)
+	}
+}
+
 func TestAnAnchorSharedByAVariableAndAWithDecodesTheSameInEitherOrder(t *testing.T) {
 	const head = `
 id: wf

@@ -1,10 +1,17 @@
 /** biome-ignore-all lint/correctness/noNodejsModules: Node-side tooling, never bundled for a browser — the built-ins are the point. */
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { parse } from 'yaml'
-import { readTimeZones, timeZonesToYaml, tzdataZones } from './timezones.js'
+import {
+  readTimeZones,
+  timeZonesToGo,
+  timeZonesToTs,
+  timeZonesToYaml,
+  tzdataZones,
+} from './timezones.js'
 
 const SCHEMAS = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../schemas')
 
@@ -45,5 +52,27 @@ describe('the zone list', () => {
     const source = fs.readFileSync(path.join(SCHEMAS, 'timezones.yaml'), 'utf8')
     const { release } = parse(source)
     expect(source).toBe(timeZonesToYaml(release, readTimeZones(SCHEMAS)))
+  })
+
+  it('refuses a file that declares no zones', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'timezones-'))
+    try {
+      for (const source of ['release: 2026a', 'zones: []']) {
+        fs.writeFileSync(path.join(dir, 'timezones.yaml'), source)
+        expect(() => readTimeZones(dir)).toThrow('declares no zones')
+      }
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('generates each zone as a TypeScript and a Go string literal', () => {
+    const zones = ['Etc/GMT+1', 'Europe/Andorra']
+    const ts = timeZonesToTs(zones)
+    const go = timeZonesToGo(zones)
+    for (const zone of zones) {
+      expect(ts).toContain(`\n  '${zone}',\n`)
+      expect(go).toContain(`\n\t"${zone}",\n`)
+    }
   })
 })
