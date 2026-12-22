@@ -783,6 +783,7 @@ func outcome(err error, lost bool, owner *runOwner) (hatua.StepStatus, *hatua.Ru
 // recordedCode is the code the record gives err: ErrorCodeSessionLost when
 // lost reports err as the run's own lost Session, ErrorCodeCancelled for a
 // cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling,
+// ErrorCodeAttemptsLimit for a try whose `attempts` is above maxTryAttempts,
 // ErrorCodeStop for a `core.stop` owner raised, and the error's type as
 // errorType reads it otherwise — ErrorTypeFail for a `core.fail` owner raised,
 // and ErrorTypeError for another run's `core.fail` or `core.stop`.
@@ -800,6 +801,10 @@ func recordedCode(err error, lost bool, owner *runOwner) string {
 	var ceiling *RepeatCeilingError
 	if errors.As(err, &ceiling) {
 		return ErrorCodeRepeatCeiling
+	}
+	var limit *attemptsLimitError
+	if errors.As(err, &limit) {
+		return ErrorCodeAttemptsLimit
 	}
 	if ownedStop(err, owner) != nil {
 		return ErrorCodeStop

@@ -2223,16 +2223,22 @@ func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheMostAttempts(t *testin
 }
 
 func TestEngineTryFailsBeforeItsBodyOnANaNAttemptsOrBackoff(t *testing.T) {
-	for _, with := range []string{"{ attempts: .nan }", "{ attempts: 2, backoff_ms: .nan }"} {
-		t.Run(with, func(t *testing.T) {
+	for _, c := range []struct{ with, want string }{
+		{"{ attempts: .nan }", "attempts is not a number"},
+		{"{ attempts: 2, backoff_ms: .nan }", "backoff_ms is not a number"},
+	} {
+		t.Run(c.with, func(t *testing.T) {
 			rec := &recorder{}
 			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
-			def := loadDefinition(t, tryDefinition(with, lookupBody))
+			def := loadDefinition(t, tryDefinition(c.with, lookupBody))
 
 			run, _, _, err := runUnchecked(t, engine, def)
 			var stepErr *StepError
 			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
 				t.Fatalf("err = %v, want a *StepError at guard", err)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to say %q", err, c.want)
 			}
 			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
 				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
@@ -2242,19 +2248,22 @@ func TestEngineTryFailsBeforeItsBodyOnANaNAttemptsOrBackoff(t *testing.T) {
 }
 
 func TestEngineTryFailsBeforeItsBodyOnANonNumericAttemptsOrBackoff(t *testing.T) {
-	for _, with := range []string{"{ attempts: true }", "{ attempts: 2, backoff_ms: [1] }"} {
-		t.Run(with, func(t *testing.T) {
+	for _, c := range []struct{ with, want string }{
+		{"{ attempts: true }", "attempts is boolean, not a number"},
+		{"{ attempts: 2, backoff_ms: [1] }", "backoff_ms is list, not a number"},
+	} {
+		t.Run(c.with, func(t *testing.T) {
 			rec := &recorder{}
 			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
-			def := loadDefinition(t, tryDefinition(with, lookupBody))
+			def := loadDefinition(t, tryDefinition(c.with, lookupBody))
 
 			run, _, _, err := runUnchecked(t, engine, def)
 			var stepErr *StepError
 			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
 				t.Fatalf("err = %v, want a *StepError at guard", err)
 			}
-			if !strings.Contains(err.Error(), "not a number") {
-				t.Fatalf("err = %v, want it to say the field is not a number", err)
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to say %q", err, c.want)
 			}
 			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
 				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
@@ -2521,6 +2530,38 @@ func TestEngineTryNeverCatchesABreachedRepeatCeiling(t *testing.T) {
 	}
 	if len(sentTo(rec)) != 0 || result.Vars["tries"] != 1.0 {
 		t.Fatalf("sent to %v, tries = %v; want no handler and one attempt", sentTo(rec), result.Vars["tries"])
+	}
+}
+
+func TestEngineTryNeverCatchesANestedTryAboveTheMostAttempts(t *testing.T) {
+	// The Run State cannot record .inf, a failure an enclosing try catches, so
+	// that case holds only while the limit is checked first.
+	for _, attempts := range []string{"1001", ".inf"} {
+		t.Run(attempts, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup())
+			def := loadDefinition(t, tryDefinition("{ attempts: 2 }", `
+      - id: inner
+        use: core.try@1
+        with: { attempts: `+attempts+` }
+        steps: [{ id: lookup, use: component.crm.lookup@1, with: { name: x } }]
+        handler: [{ id: rescue, use: component.mail.send@1, with: { to: rescue } }]`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "inner" {
+				t.Fatalf("err = %v, want a *StepError at inner", err)
+			}
+			if !strings.Contains(err.Error(), "above the most attempts of 1000") {
+				t.Fatalf("err = %v, want it to name the most attempts", err)
+			}
+			if result.Status != StatusFailed || result.FailedStep != "inner" {
+				t.Fatalf("result = %+v, want failed at inner", result)
+			}
+			if len(rec.verbs()) != 0 || result.Vars["tries"] != 1.0 {
+				t.Fatalf("handlers called = %v, tries = %v; want none and one attempt", rec.verbs(), result.Vars["tries"])
+			}
+		})
 	}
 }
 

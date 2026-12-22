@@ -1292,20 +1292,21 @@ const maxTryAttempts = 1000
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling, the
-// run's own `core.stop` at any depth of the body or of a Block it calls, the
-// run's own lost Session — is never retried and never handled: it leaves the
-// try at once, as does anything the body or the handler hands back that is
-// not a failure — a `core.end`, or a `core.return` ending the Block call the
-// try sits in. A `core.stop` or a lost Session a Handler returns from a run
+// An uncatchable error — a cancelled run, a breached repeat ceiling, a nested
+// try's `attempts` above maxTryAttempts, the run's own `core.stop` at any
+// depth of the body or of a Block it calls, the run's own lost Session — is
+// never retried and never handled: it leaves the try at once, as does anything
+// the body or the handler hands back that is not a failure — a `core.end`, or
+// a `core.return` ending the Block call the try sits in. A `core.stop` or a lost Session a Handler returns from a run
 // it started itself is a failure like any other. A run cancelled during a
 // wait between attempts stops with a *cancelError naming the try.
 //
-// `attempts` or `backoff_ms` that do not resolve or resolve to something
-// other than a number or nothing, `attempts` above maxTryAttempts or NaN, a
-// NaN `backoff_ms`, or an input the Run State cannot
-// record, fail the try before its body runs, with a *StepError naming the
-// try, which this try does not catch.
+// `attempts` or `backoff_ms` that do not resolve, or resolve to NaN or to
+// something other than a number or nothing, `attempts` above maxTryAttempts,
+// or an input the Run State cannot record, fail the try before its body runs,
+// with a *StepError naming the try. No `core.try` catches `attempts` above
+// maxTryAttempts; this try does not catch the others either, but one enclosing
+// it may.
 //
 // The try is traced once, after the region that completed it, with no output:
 // its failure is a binding for the handler, not something a later Step reads.
@@ -1344,25 +1345,23 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
-			return flowNext, b.fail(step, err)
-		}
 		// maxTryAttempts bounds how long one try may hold its worker, and keeps
-		// the conversion to int defined on every platform; the negated
-		// comparison refuses NaN too.
+		// the conversion to int defined on every platform. It is checked before
+		// recordable, whose error an enclosing try catches: the Run State cannot
+		// record an infinite `attempts`, which is above the limit too.
 		n, err := numberField(fields, "attempts")
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		if !(n <= maxTryAttempts) {
-			return flowNext, b.fail(step, fmt.Errorf("runner: attempts %v is above the most attempts of %d", n, maxTryAttempts))
+		if n > maxTryAttempts {
+			return flowNext, b.fail(step, &attemptsLimitError{attempts: n})
 		}
 		backoffField, err := numberField(fields, "backoff_ms")
 		if err != nil {
 			return flowNext, b.fail(step, err)
 		}
-		if math.IsNaN(backoffField) {
-			return flowNext, b.fail(step, errors.New("runner: backoff_ms is not a number"))
+		if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
+			return flowNext, b.fail(step, err)
 		}
 		b.record.input(b.walk, step, fields)
 		attempts = int(max(1, n))
@@ -1425,16 +1424,20 @@ func (b *boardRun) handle(ctx context.Context, scope *Scope, step hatua.Step, pa
 }
 
 // numberField is the number a resolved field holds, or 0 when it is absent or
-// resolves to nil, as a blank Template does. A value of any other type is an
-// error naming the field, not a field left empty.
+// resolves to nil, as a blank Template does. NaN or a value of any other type
+// is an error naming the field, not a field left empty. The type is checked
+// before Normalize, which walks the whole of a list or an object.
 func numberField(fields map[string]any, key string) (float64, error) {
 	value := fields[key]
 	if value == nil {
 		return 0, nil
 	}
-	n, ok := expressions.Normalize(value).(float64)
-	if !ok {
-		return 0, fmt.Errorf("runner: %s is %s, not a number", key, expressions.TypeOf(value))
+	if t := expressions.TypeOf(value); t != expressions.TypeNumber {
+		return 0, fmt.Errorf("runner: %s is %s, not a number", key, t)
+	}
+	n := expressions.Normalize(value).(float64)
+	if math.IsNaN(n) {
+		return 0, fmt.Errorf("runner: %s is not a number", key)
 	}
 	return n, nil
 }

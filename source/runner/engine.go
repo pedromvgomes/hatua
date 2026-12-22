@@ -201,7 +201,8 @@ func (e *VariableError) Unwrap() error { return e.Err }
 // StepError reports a Step that failed while the run executed it: its fields
 // or a condition did not resolve, or its Handler returned an error. Err is
 // that error, as it was returned; errorType reads the failure's type from it.
-// A StepError is catchable by a `core.try` (see isCatchable).
+// A StepError is catchable by a `core.try` unless its chain holds an error
+// isCatchable refuses.
 //
 // StepID is the Step's id on its Board, and Board the Block it sits on, or
 // hatua.RootBoard. A Step in a Block fails the call that ran it with this

@@ -483,9 +483,10 @@ error no `core.try` catches. Each attempt re-runs the whole body. When the attem
 - A handler that completes has handled the failure, and the run continues after the try. A handler
   that fails fails the try with its own error.
 
-A breached repeat ceiling, a cancelled run and a `core.stop` are uncatchable: a `core.try` neither
-retries nor handles them (ADR-0036), because a handler that caught either would keep running a run that has been told to
-stop.
+A breached repeat ceiling, a cancelled run, a `core.stop` and a `core.try` declaring more attempts
+than the most allowed are uncatchable: a `core.try` neither retries nor handles them (ADR-0036),
+because a handler that caught one would keep running a run that has been told to stop, or admit a
+budget the runner refuses.
 
 **Variables are the Board's, and nothing resets them.** A write made inside a failed attempt of a
 `core.try` persists, as does one made in an earlier pass of a loop.

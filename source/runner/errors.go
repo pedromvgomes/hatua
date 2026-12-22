@@ -44,6 +44,9 @@ const (
 	ErrorCodeCancelled = "cancelled"
 	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
 	ErrorCodeRepeatCeiling = "repeat_ceiling"
+	// ErrorCodeAttemptsLimit is the code of a `core.try` whose `attempts` is
+	// above the most attempts a try runs.
+	ErrorCodeAttemptsLimit = "attempts_limit"
 	// ErrorCodeSessionLost is the code of a run stopped because its own
 	// Execution Session was lost.
 	ErrorCodeSessionLost = "session_lost"
@@ -312,10 +315,11 @@ func errorType(err error, owner *runOwner) string {
 }
 
 // isCatchable reports whether a `core.try` may catch err, as far as err alone
-// says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
-// anywhere in its chain. Those end the run wherever they are raised: no
-// `core.try` catches one, and none retries the region it came from, because a
-// handler that caught one would keep running a run that has been told to stop.
+// says: every Step error is, unless a *cancelError, a *RepeatCeilingError or an
+// *attemptsLimitError is anywhere in its chain. Those end the run wherever they
+// are raised: no `core.try` catches one, and none retries the region it came
+// from, because a handler that caught one would keep running a run that has
+// been told to stop.
 //
 // The run's own lost Session and the run's own `core.stop` are uncatchable
 // too, but only the run can tell its own from another's, so a try asks its
@@ -329,7 +333,19 @@ func errorType(err error, owner *runOwner) string {
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
-	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
+	var limit *attemptsLimitError
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling) && !errors.As(err, &limit)
+}
+
+// attemptsLimitError reports a `core.try` whose `attempts` is above
+// maxTryAttempts. No `core.try` catches it (see isCatchable).
+type attemptsLimitError struct {
+	attempts float64
+}
+
+// Error names the attempts declared and the most a try runs.
+func (e *attemptsLimitError) Error() string {
+	return fmt.Sprintf("runner: attempts %v is above the most attempts of %d", e.attempts, maxTryAttempts)
 }
 
 // TimeoutError reports a Handler call that failed once the deadline its Step's
