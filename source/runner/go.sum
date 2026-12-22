@@ -1,10 +1,10 @@
 go.vipengele.org/commons v0.5.0 h1:+N3ZxaeLb6fUmnKUC7oWMLp/6QtgeKd/EQCPgT+uOBU=
 go.vipengele.org/commons v0.5.0/go.mod h1:67kfSOi2Ii6u/qGtwerv1/WdaOmZyo7NDxFmQr4Xyzs=
-golang.org/x/text v0.41.0 h1:vz/seA0lnX87Othu2f/0L24RcgrXD9/YFTSuGjj3rH8=
-golang.org/x/text v0.41.0/go.mod h1:jvf1O8ajNzZqhSrQBPbutR/EB83Cc0CFrezNQIwbb5M=
+golang.org/x/text v0.45.0 h1:cld7bVBlRl50y3P0xk8sJHwwJGrV9w1Nl2dBJV9SHvs=
+golang.org/x/text v0.45.0/go.mod h1:HyjXI45nxFL2/k49Jgo8aVuS9htpab6JRFtRaNntmaU=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405 h1:yhCVgyC4o1eVCa2tZl7eS0r+SDo693bJlVdllGtEeKM=
 gopkg.in/check.v1 v0.0.0-20161208181325-20d25e280405/go.mod h1:Co6ibVJAznAaIkqp8huTwlJQCZ016jof/cbN4VW5Yz0=
 gopkg.in/yaml.v3 v3.0.1 h1:fxVm/GzAzEWqLHuvctI91KS9hhNmmWOoWu0XTYJS7CA=
 gopkg.in/yaml.v3 v3.0.1/go.mod h1:K4uyk7z7BCEPqu6E+C64Yfv1cQ7kz7rIZviUmN+EgEM=
-hatua.dev/go v0.1.1 h1:ViO9pw+A9zdbk6o9qQ/4a2XsQc8l1GZHz3b1ddlVHZg=
-hatua.dev/go v0.1.1/go.mod h1:P+c8VZoCcHCINix1Ld6y3eEPkLnaW+w9JexbgahOB2k=
+hatua.dev/go v0.2.0 h1:mg4+qfJ8rY/Eqdy3y4xyk4k09eTBlNvYtm12mJVINMo=
+hatua.dev/go v0.2.0/go.mod h1:DLt8K9mIdhKnVNaxS0K/xM8DDpuxsE49VXPrNXAlBwM=

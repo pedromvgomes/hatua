@@ -4,3 +4,7 @@ use (
 	./source/runner
 	./source/sdk/go
 )
+
+replace hatua.dev/go v0.2.0 => ./source/sdk/go
+
+replace hatua.dev/runner v0.1.0 => ./source/runner
