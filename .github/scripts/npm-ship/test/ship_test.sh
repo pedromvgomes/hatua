@@ -444,6 +444,16 @@ expect_published 1
 expect_members "$(artifact npm/document/v0.2.0)/hatua-document-0.2.0.tgz"
 done_case
 
+new_case "a lone artifact, extracted into DIR itself, is published"
+release npm/document/v0.2.0 source/packages/document v0.2.0 "$C1"
+pack_document
+mv "$(artifact npm/document/v0.2.0)"/*.tgz "$case_dir/artifacts/"
+rmdir "$(artifact npm/document/v0.2.0)"
+run_step
+expect_published 1
+expect_members "$case_dir/artifacts/hatua-document-0.2.0.tgz"
+done_case
+
 new_case "a tag object naming the commit is followed to it"
 release npm/document/v0.2.0 source/packages/document v0.2.0 "$C1"
 ref npm/document/v0.2.0 tag "$T1"
