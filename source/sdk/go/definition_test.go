@@ -232,3 +232,31 @@ steps:
 	requireInstant(t, "loaded", doc.Vars[0].Value)
 	roundTrips(t, *doc)
 }
+
+// A plain `<<` under `with` is a field named `<<` to the builder, so reading it
+// as a merge key runs a `with` the builder never showed.
+func TestAMergeKeyUnderWithIsAFieldNamedByIt(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+triggers:
+  - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+steps:
+  - { id: call, use: acme.call@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := With{"cron": "0 7 * * *", "<<": map[string]any{"timezone": "Local"}}
+	for label, with := range map[string]With{"trigger": doc.Triggers[0].With, "step": doc.Steps[0].With} {
+		if !reflect.DeepEqual(with, want) {
+			t.Errorf("%s: expected %#v, got %#v", label, want, with)
+		}
+	}
+	if found := MalformedSchedules(*doc); len(found) != 0 {
+		t.Errorf("expected no schedule diagnostics, got %+v", found)
+	}
+	roundTrips(t, *doc)
+}

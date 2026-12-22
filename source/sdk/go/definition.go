@@ -32,7 +32,7 @@ const (
 // LoadDefinition is the entry point for a definition that comes from outside the
 // process: it holds the document to its alias budget. Decoding a Definition
 // directly with yaml.Unmarshal or a yaml.Decoder skips that budget, because each
-// Step's `with` decodes through a decoder of its own.
+// Trigger's and Step's `with` decodes through a decoder of its own.
 type Definition struct {
 	ID      string `yaml:"id"`
 	Name    string `yaml:"name"`
@@ -92,10 +92,10 @@ type Connection struct {
 // several, addressed by name, and their declared outputs are the workflow's
 // parameter contract.
 type Trigger struct {
-	ID   string         `yaml:"id"`
-	Use  string         `yaml:"use"`
-	Name string         `yaml:"name,omitempty"`
-	With map[string]any `yaml:"with,omitempty"`
+	ID   string `yaml:"id"`
+	Use  string `yaml:"use"`
+	Name string `yaml:"name,omitempty"`
+	With With   `yaml:"with,omitempty"`
 }
 
 // Variable is Board-scoped mutable state: the workflow's at the root, a block's
@@ -162,15 +162,19 @@ type Step struct {
 	Concurrent *bool `yaml:"concurrent,omitempty"`
 }
 
-// With is a Step's field values, keyed by field.
+// With is a Trigger's or a Step's field values, keyed by field.
 type With map[string]any
 
-// UnmarshalYAML reads every plain scalar under `with:` that yaml.v3 resolves to
-// a timestamp as its source text. The builder parses with the YAML 1.2 core
-// schema, which has no timestamp type, so without this an unquoted
-// `until: 2030-01-31T09:00:00Z` is a time.Time here and a string there, and a
-// field judged by its text is judged two ways. A date-only `2030-01-31` keeps
-// its text too, so it is refused as the builder refuses it.
+// UnmarshalYAML reads `with:` as the builder does, which parses with the YAML 1.2
+// core schema. That schema has no timestamp type and no merge key, so without
+// this:
+//
+//   - an unquoted `until: 2030-01-31T09:00:00Z` is a time.Time here and a string
+//     there, and a field judged by its text is judged two ways. A date-only
+//     `2030-01-31` keeps its text too, so it is refused as the builder refuses
+//     it.
+//   - a plain `<<` key merges its mapping here and is a field named `<<` there,
+//     so the builder publishes a `with` that reads as a different one here.
 //
 // The decode runs through a decoder of its own, so the alias budget
 // LoadDefinition applies to the whole document does not reach it; a definition
@@ -182,7 +186,7 @@ type With map[string]any
 // Value say, decode as text or as a time.Time by which key comes first.
 func (w *With) UnmarshalYAML(node *yaml.Node) error {
 	retagged := map[*yaml.Node]string{}
-	timestampsAsText(node, map[*yaml.Node]bool{}, retagged)
+	retagAsText(node, map[*yaml.Node]bool{}, retagged)
 	defer func() {
 		for n, tag := range retagged {
 			n.Tag = tag
@@ -196,22 +200,32 @@ func (w *With) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// timestampsAsText retags each untagged plain scalar resolved to !!timestamp
-// as !!str, recording each node's original Tag in retagged. An alias is
-// followed because it decodes to its anchor's value, and seen stops a walk that
-// would otherwise revisit a shared anchor once per alias.
-func timestampsAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
+// retagAsText retags as !!str each untagged plain scalar resolved to
+// !!timestamp, and each such mapping key resolved to !!merge, recording each
+// node's original Tag in retagged. An alias is followed because it decodes to
+// its anchor's value, and seen stops a walk that would otherwise revisit a
+// shared anchor once per alias. Keys are judged from their mapping, because an
+// anchored `<<` may already have been seen as a value.
+func retagAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
 	node = deref(node)
 	if node == nil || seen[node] {
 		return
 	}
 	seen[node] = true
-	if node.Kind == yaml.ScalarNode && node.Style&yaml.TaggedStyle == 0 && node.ShortTag() == "!!timestamp" {
-		retagged[node] = node.Tag
-		node.Tag = "!!str"
+	retag := func(n *yaml.Node, from string) {
+		if n.Kind == yaml.ScalarNode && n.Style&yaml.TaggedStyle == 0 && n.ShortTag() == from {
+			retagged[n] = n.Tag
+			n.Tag = "!!str"
+		}
+	}
+	retag(node, "!!timestamp")
+	if node.Kind == yaml.MappingNode {
+		for i := 0; i < len(node.Content); i += 2 {
+			retag(node.Content[i], "!!merge")
+		}
 	}
 	for _, child := range node.Content {
-		timestampsAsText(child, seen, retagged)
+		retagAsText(child, seen, retagged)
 	}
 }
 

@@ -324,3 +324,23 @@ describe('multi-document sources', () => {
     expect(parseWorkflow(source).toString()).toBe(source)
   })
 })
+
+describe('a merge key under `with`', () => {
+  const source = `id: wf_a
+name: A
+version: 1
+status: draft
+triggers:
+  - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+steps:
+  - { id: call, use: acme.call@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+`
+
+  it('is a field named `<<`, and survives a round trip', () => {
+    const parsed = parseWorkflow(source)
+    const want = { cron: '0 7 * * *', '<<': { timezone: 'Local' } }
+    expect(parsed.toJSON().triggers?.[0]?.with).toEqual(want)
+    expect(parsed.toJSON().steps[0]?.with).toEqual(want)
+    expect(parsed.toString()).toBe(source)
+  })
+})
