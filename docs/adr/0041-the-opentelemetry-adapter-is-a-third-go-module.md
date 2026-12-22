@@ -21,9 +21,10 @@ id, workflow id and version, trigger, Step id and attempt, and adds only what th
 hold: status, failure and where a Step sits.
 
 **Its directory is `source/runner/otel` and its import path `hatua.dev/runner-otel`.** The directory sits beside the code it adapts. The import path is a sibling of `hatua.dev/runner` and not nested in it, because go-vanity refuses a registry key nested inside another. The go command excludes a
-nested module's directory from the runner's module zip. It declares `bump_on: [source/runner]` in
-`.toleo.yaml`, so a runner release is an adapter release whose `require` names it, as an SDK
-release is a runner release ([ADR-0034](0034-go-modules-are-released-by-toleo.md)). Its tag is
+nested module's directory from the runner's module zip. It declares `bump_on: [source/runner, source/sdk/go]` in
+`.toleo.yaml`, since its `go.mod` requires both, so a runner or SDK release is an adapter release
+whose `require` names it, as an SDK release is a runner release
+([ADR-0034](0034-go-modules-are-released-by-toleo.md)). Its tag is
 `source/runner/otel/vX.Y.Z`, served by go-vanity ([ADR-0037](0037-the-go-modules-resolve-through-go-vanity.md))
 once the `hatua.dev` registry lists `runner-otel` at that directory.
 
