@@ -58,7 +58,10 @@ export type ColorMode = 'light' | 'dark'
 export interface HostPorts {
   /**
    * Where the Component Manifests come from. Without it the catalogue is the
-   * core Components and Triggers alone, exactly as if the Host declared nothing.
+   * core Components and Triggers alone, exactly as if the Host declared nothing:
+   * a `component.*` Step or Trigger is reported as not available and blocks
+   * Publish (ADR-0023). A Host whose workflows use its own Components supplies
+   * this alongside `workflows`.
    */
   manifests?: ManifestSource
   /**
