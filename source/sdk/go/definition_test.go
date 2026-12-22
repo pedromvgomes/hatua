@@ -260,3 +260,98 @@ steps:
 	}
 	roundTrips(t, *doc)
 }
+
+// A plain `<<` in a variable's value is a key named `<<` to the builder.
+func TestAMergeKeyInAVariableValueIsAKeyNamedByIt(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+vars: [{ key: cfg, t: object, value: { a: 1, <<: { b: 2 } } }]
+blocks:
+  - id: holder
+    vars: [{ key: cfg, t: object, value: { a: 1, <<: { b: 2 } } }]
+    steps: []
+steps: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"a": 1, "<<": map[string]any{"b": 2}}
+	for label, got := range map[string]any{"root": doc.Vars[0].Value, "block": doc.Blocks[0].Vars[0].Value} {
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: expected %#v, got %#v", label, want, got)
+		}
+	}
+	roundTrips(t, *doc)
+}
+
+func TestAnUnquotedTimestampInATextVariableIsItsText(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+vars: [{ key: on, t: text, value: 2030-01-31 }]
+steps: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Vars[0].Value != "2030-01-31" {
+		t.Errorf("expected the text, got %#v", doc.Vars[0].Value)
+	}
+	roundTrips(t, *doc)
+}
+
+func TestAnUnknownVariableKeyIsRefused(t *testing.T) {
+	for name, variable := range map[string]string{
+		"in the variable":         `{ key: a, t: text, value: x, extra: 1 }`,
+		"a merge key":             `{ key: a, t: text, <<: { value: x } }`,
+		"in a declaration":        `{ key: a, t: object, of: [{ k: b, label: B, t: text, extra: 1 }] }`,
+		"in a nested declaration": `{ key: a, t: object, of: [{ k: b, label: B, t: object, of: [{ k: c, label: C, t: text, extra: 1 }] }] }`,
+	} {
+		_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [" + variable + "] }"))
+		if err == nil {
+			t.Errorf("%s: expected a refusal", name)
+		}
+	}
+}
+
+func TestAnAnchorSharedByAVariableAndAWithDecodesTheSameInEitherOrder(t *testing.T) {
+	const head = `
+id: wf
+name: W
+version: 1
+status: draft
+blocks:
+  - id: holder
+    vars:
+      - { key: cfg, t: object, value: &shared { <<: { b: 2 } } }
+    steps: []
+`
+	const vars = `
+vars:
+  - { key: cfg, t: object, value: *shared }
+`
+	const steps = `
+steps:
+  - { id: call, use: acme.call@1, with: { cfg: *shared } }
+`
+	want := map[string]any{"<<": map[string]any{"b": 2}}
+	for name, source := range map[string]string{
+		"steps before vars": head + steps + vars,
+		"vars before steps": head + vars + steps,
+	} {
+		doc, err := LoadDefinition([]byte(source))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for label, got := range map[string]any{"variable": doc.Vars[0].Value, "with": doc.Steps[0].With["cfg"]} {
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: expected %#v, got %#v", name, label, want, got)
+			}
+		}
+	}
+}

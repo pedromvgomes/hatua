@@ -32,7 +32,8 @@ const (
 // LoadDefinition is the entry point for a definition that comes from outside the
 // process: it holds the document to its alias budget. Decoding a Definition
 // directly with yaml.Unmarshal or a yaml.Decoder skips that budget, because each
-// Trigger's and Step's `with` decodes through a decoder of its own.
+// Variable, and each Trigger's and Step's `with`, decodes through a decoder of
+// its own.
 type Definition struct {
 	ID      string `yaml:"id"`
 	Name    string `yaml:"name"`
@@ -117,6 +118,74 @@ type Variable struct {
 	Value any           `yaml:"value"`
 }
 
+// UnmarshalYAML reads a variable's `value` as the builder does: a plain `<<` is
+// a key named `<<`, and under `t: text` an unquoted timestamp is its text (see
+// With.UnmarshalYAML). A datetime variable keeps a time.Time, which a runner
+// accepts where it refuses text.
+//
+// The limit: a timestamp nested in an `object` or `list` value is a time.Time
+// here and a string to the builder.
+//
+// The keys, `of`'s included, are checked here because a Node's Decode does not
+// inherit KnownFields, so an unknown key would be dropped silently.
+func (v *Variable) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: variable must be a mapping", node.Line)
+	}
+	if err := knownKeys(node, "variable", "key", "t", "of", "value"); err != nil {
+		return err
+	}
+	t := deref(valueOf(node, "t"))
+	retagged := map[*yaml.Node]string{}
+	retagAsText(valueOf(node, "value"), t != nil && t.Value == "text", map[*yaml.Node]bool{}, retagged)
+	defer restoreTags(retagged)
+	type plain Variable
+	var decoded plain
+	if err := node.Decode(&decoded); err != nil {
+		return err
+	}
+	// After the decode, which refuses an alias cycle that would not end this walk.
+	if err := knownDeclarationKeys(valueOf(node, "of")); err != nil {
+		return err
+	}
+	*v = Variable(decoded)
+	return nil
+}
+
+// knownDeclarationKeys holds each declaration in a sequence, and each one
+// nested under it, to Declaration's keys.
+func knownDeclarationKeys(declarations *yaml.Node) error {
+	for _, item := range itemsOf(declarations) {
+		item = deref(item)
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		if err := knownKeys(item, "declaration", "k", "label", "t", "of"); err != nil {
+			return err
+		}
+		if err := knownDeclarationKeys(valueOf(item, "of")); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// knownKeys refuses a mapping key that is not a plain string naming one of
+// known. A `<<` merge key is tagged !!merge, and an alias key carries its
+// anchor's name in Value.
+func knownKeys(node *yaml.Node, what string, known ...string) error {
+	for i := 0; i < len(node.Content); i += 2 { // key, value pairs
+		key := node.Content[i]
+		if key.Kind != yaml.ScalarNode || key.ShortTag() != "!!str" {
+			return fmt.Errorf("line %d: %s keys must be plain scalars", key.Line, what)
+		}
+		if !slices.Contains(known, key.Value) {
+			return fmt.Errorf("line %d: field %s not found in %s", key.Line, key.Value, what)
+		}
+	}
+	return nil
+}
+
 // Step is one node of the tree. Steps nest through Branches (forks) and Steps
 // (loops); they are never an arbitrary graph. There is no position data, by
 // design — layout is derived on every render.
@@ -182,16 +251,13 @@ type With map[string]any
 //
 // The retagged nodes are restored once the With has decoded. An alias reaches
 // its anchor's node in the document tree the outer decoder is still walking, so
-// a tag left in place makes a later alias to the same anchor, in a Variable's
-// Value say, decode as text or as a time.Time by which key comes first.
+// a tag left in place makes a later alias to the same anchor, in a datetime
+// Variable's Value say, decode as text or as a time.Time by which key comes
+// first.
 func (w *With) UnmarshalYAML(node *yaml.Node) error {
 	retagged := map[*yaml.Node]string{}
-	retagAsText(node, map[*yaml.Node]bool{}, retagged)
-	defer func() {
-		for n, tag := range retagged {
-			n.Tag = tag
-		}
-	}()
+	retagAsText(node, true, map[*yaml.Node]bool{}, retagged)
+	defer restoreTags(retagged)
 	var values map[string]any
 	if err := node.Decode(&values); err != nil {
 		return err
@@ -200,13 +266,20 @@ func (w *With) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-// retagAsText retags as !!str each untagged plain scalar resolved to
-// !!timestamp, and each such mapping key resolved to !!merge, recording each
-// node's original Tag in retagged. An alias is followed because it decodes to
+// restoreTags puts back the tags retagAsText replaced.
+func restoreTags(retagged map[*yaml.Node]string) {
+	for n, tag := range retagged {
+		n.Tag = tag
+	}
+}
+
+// retagAsText retags as !!str each untagged plain mapping key resolved to
+// !!merge and, when timestamps is true, each untagged plain scalar resolved to
+// !!timestamp, recording each node's original Tag in retagged. An alias is followed because it decodes to
 // its anchor's value, and seen stops a walk that would otherwise revisit a
 // shared anchor once per alias. Keys are judged from their mapping, because an
 // anchored `<<` may already have been seen as a value.
-func retagAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
+func retagAsText(node *yaml.Node, timestamps bool, seen map[*yaml.Node]bool, retagged map[*yaml.Node]string) {
 	node = deref(node)
 	if node == nil || seen[node] {
 		return
@@ -218,14 +291,16 @@ func retagAsText(node *yaml.Node, seen map[*yaml.Node]bool, retagged map[*yaml.N
 			n.Tag = "!!str"
 		}
 	}
-	retag(node, "!!timestamp")
+	if timestamps {
+		retag(node, "!!timestamp")
+	}
 	if node.Kind == yaml.MappingNode {
 		for i := 0; i < len(node.Content); i += 2 {
 			retag(node.Content[i], "!!merge")
 		}
 	}
 	for _, child := range node.Content {
-		retagAsText(child, seen, retagged)
+		retagAsText(child, timestamps, seen, retagged)
 	}
 }
 
