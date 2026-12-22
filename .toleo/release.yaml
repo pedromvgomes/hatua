@@ -1,0 +1,62 @@
+version: 1
+releases:
+  - path: source/packages/schema
+    module: '@hatua/schema'
+    version: v0.2.0
+    level: 0
+    tree: 34dce3b6929426f48834131c86e5174bc4d3751b
+    reason: changed
+  - path: source/sdk/go
+    module: hatua.dev/go
+    version: v0.2.0
+    level: 0
+    tree: 3c1c9c3fa4d3706819bf76db0a7adcbaf24c6f4e
+    reason: changed
+  - path: source/packages/document
+    module: '@hatua/document'
+    version: v0.2.0
+    level: 1
+    tree: c77d6a908611b407cb02d8c53e47edb1cff0f09d
+    reason: changed
+  - path: source/packages/expressions
+    module: '@hatua/expressions'
+    version: v0.2.0
+    level: 1
+    tree: 72b6fd8e8d2c6aed67ac51eca4241b8380eb4117
+    reason: changed
+  - path: source/runner
+    module: hatua.dev/runner
+    version: v0.1.0
+    level: 1
+    tree: a3a0cc92efa5d5a636b7de96f83055abd9f156e6
+    reason: changed
+  - path: source/packages/model
+    module: '@hatua/model'
+    version: v0.2.0
+    level: 2
+    tree: dc1ea0d793bd27ad2e34ed4ca14fdd0301c5c303
+    reason: changed
+  - path: source/packages/layout
+    module: '@hatua/layout'
+    version: v0.2.0
+    level: 3
+    tree: c91473e6c1ee5e55154329ee0e620e9d8d9247e9
+    reason: changed
+  - path: source/sdk/js
+    module: '@hatua/sdk'
+    version: v0.2.0
+    level: 3
+    tree: a0dda9fb022050386a847242930e8fae2a459109
+    reason: changed
+  - path: source/packages/services
+    module: '@hatua/services'
+    version: v0.2.0
+    level: 4
+    tree: 4033c4327951705c400b6da6a5b94aad5155b005
+    reason: changed
+  - path: source/packages/react
+    module: '@hatua/react'
+    version: v0.2.0
+    level: 5
+    tree: e625017788ee379a3702158712c383693a502aea
+    reason: changed
