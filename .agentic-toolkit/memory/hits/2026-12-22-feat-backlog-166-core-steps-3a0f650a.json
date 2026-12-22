@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "notes": {
+    "codegen-promote-orphans-renamed-outputs": {
+      "count": 2,
+      "first": "2026-12-22T07:40:23.341149Z",
+      "last": "2026-12-22T07:54:49.81943Z"
+    },
+    "identity-keeping-has-two-paths-on-purpose": {
+      "count": 1,
+      "first": "2026-12-22T07:40:24.978677Z",
+      "last": "2026-12-22T07:40:24.978677Z"
+    },
+    "read-only-comes-only-from-usereadonly": {
+      "count": 1,
+      "first": "2026-12-22T07:40:24.968412Z",
+      "last": "2026-12-22T07:40:24.968412Z"
+    },
+    "region-walks-are-two-and-must-agree": {
+      "count": 1,
+      "first": "2026-12-22T08:09:19.667808Z",
+      "last": "2026-12-22T08:09:19.667808Z"
+    },
+    "resolve-and-validate-agree-only-by-convention": {
+      "count": 3,
+      "first": "2026-12-22T07:40:23.328316Z",
+      "last": "2026-12-22T08:10:06.569964Z"
+    }
+  }
+}
