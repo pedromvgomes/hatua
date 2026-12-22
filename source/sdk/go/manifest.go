@@ -41,9 +41,10 @@ type Manifest struct {
 	Name  string       `yaml:"name"`
 	Group string       `yaml:"group,omitempty"`
 	// Icon is a URL the browser fetches — absolute, root-relative or a data:
-	// URI — not a name from an icon set. Hatua ships no set, so a name would be
-	// meaningless for a Host declaring a component of its own; the Host serves
-	// the artwork the same way it serves the manifest.
+	// URI — not a name from an icon set. Hatua ships no set for a Host's
+	// components, so a name would be meaningless for a Host declaring one of its
+	// own; the Host serves the artwork the same way it serves the manifest. A
+	// core verb with no icon is drawn with the designer's own glyph.
 	Icon     string       `yaml:"icon,omitempty"`
 	Blurb    string       `yaml:"blurb,omitempty"`
 	Once     bool         `yaml:"once,omitempty"`

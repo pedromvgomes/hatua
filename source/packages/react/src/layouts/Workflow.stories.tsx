@@ -23,7 +23,7 @@ import { Workflow } from './Workflow'
  * ports explicitly allow — every field on `HostPorts` is optional — so the
  * story that wires a workflow and no catalogue is the one worth looking at
  * hardest: the Triggers a document declares are still listed and still
- * editable, and only the type picker is missing.
+ * editable, and the type picker offers the core Triggers.
  *
  * The ports are set through `parameters.ports` and `parameters.workflowId`,
  * which the preview decorator hands to <HatuaProvider>. The region takes no
@@ -297,17 +297,14 @@ export const Bare: Story = { parameters: wired(serving(BARE)) }
 
 /**
  * A Host that wired storage and no catalogue. Every Trigger the document
- * declares is still here and still editable, because the document is what
- * declares them; what is missing is the list of types to add, and that is the
- * only thing that says so.
+ * declares is still here, because the document is what declares them; one whose
+ * type only the Host could declare is reported as unknown, and the types to add
+ * are the core ones.
  */
 export const NoCatalogue: Story = { parameters: wired(serving(FULL), null) }
 
-/**
- * A catalogue with no Trigger in it. Told apart from the one above: "the Host
- * wired nothing" and "the Host declared nothing" have different fixes.
- */
-export const NoTriggerTypes: Story = {
+/** A catalogue with no Trigger in it, which offers the core Triggers alone. */
+export const CoreTriggersOnly: Story = {
   parameters: wired(serving(FULL), [CATALOGUE[2] as Manifest]),
 }
 
@@ -429,4 +426,41 @@ export const BoardThatIsNotThere: Story = {
 export const ABlockWithPlentyDeclared: Story = {
   args: { board: 'busy' },
   parameters: wired(serving(WITH_BLOCKS)),
+}
+
+const CORE_TRIGGERS = `id: wf_morning
+name: "Morning inbox triage"
+version: 4
+status: draft
+
+triggers:
+  - id: t1
+    use: core.manual@1
+    name: "Run by hand"
+    with:
+      inputs:
+        - { k: order_id, label: "Order number", t: text }
+        - { k: notify, label: "Notify the customer", t: boolean }
+  - id: t2
+    use: core.schedule@1
+    name: "Every weekday morning"
+    with:
+      cron: "0 9 * * 1-5"
+      timezone: Europe/Lisbon
+
+steps: []
+`
+
+/** A manual Trigger's inputs and a schedule's cron and time zone, each with its own editor. */
+export const CoreTriggerEditors: Story = { parameters: wired(serving(CORE_TRIGGERS)) }
+
+/** A hand-written Trigger whose values the checker refuses, each reported where it is. */
+export const CoreTriggersUnfinished: Story = {
+  parameters: wired(
+    serving(
+      CORE_TRIGGERS.replace('k: notify, ', '')
+        .replace('0 9 * * 1-5', 'weekdays')
+        .replace('Europe/Lisbon', 'Lisbon'),
+    ),
+  ),
 }

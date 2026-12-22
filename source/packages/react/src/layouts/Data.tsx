@@ -80,11 +80,9 @@ export interface DataProps extends ComponentPropsWithRef<'section'> {
 
 /** "The Host wired nothing" is not a phase of the load, so it is not the store's to report. */
 type PanelState = EditingState | { status: 'unconfigured' }
-type CatalogueState = ManifestState | { status: 'unconfigured' }
 
 const UNCONFIGURED = { status: 'unconfigured' } as const
 const OPENING = { status: 'opening' } as const
-const CATALOGUE_UNCONFIGURED = { status: 'unconfigured' } as const
 const CATALOGUE_LOADING = { status: 'loading' } as const
 const NO_ENTRIES: ManifestEntry[] = []
 const NO_SCOPE: readonly ScopeEntry[] = []
@@ -96,8 +94,7 @@ const NO_PATHS: ReadonlySet<string> = new Set()
 const subscribeToNothing = () => () => {}
 const readUnconfigured = (): PanelState => UNCONFIGURED
 const readOpening = (): PanelState => OPENING
-const readCatalogueUnconfigured = (): CatalogueState => CATALOGUE_UNCONFIGURED
-const readCatalogueLoading = (): CatalogueState => CATALOGUE_LOADING
+const readCatalogueLoading = (): ManifestState => CATALOGUE_LOADING
 
 export function Data({ className, selected, board = null, onHighlight, ...rest }: DataProps) {
   const store = useEditingStore()
@@ -125,7 +122,7 @@ export function Data({ className, selected, board = null, onHighlight, ...rest }
   // opens the Draft or fetches the catalogue.
   useEffect(() => {
     store?.open()
-    manifests?.load()
+    manifests.load()
   }, [store, manifests])
 
   const state = useSyncExternalStore<PanelState>(
@@ -136,10 +133,10 @@ export function Data({ className, selected, board = null, onHighlight, ...rest }
     // claiming the edit is a client concern, so that is what hydration matches.
     store ? readOpening : readUnconfigured,
   )
-  const catalogue = useSyncExternalStore<CatalogueState>(
-    manifests ? manifests.subscribe : subscribeToNothing,
-    manifests ? manifests.getSnapshot : readCatalogueUnconfigured,
-    manifests ? readCatalogueLoading : readCatalogueUnconfigured,
+  const catalogue = useSyncExternalStore<ManifestState>(
+    manifests.subscribe,
+    manifests.getSnapshot,
+    readCatalogueLoading,
   )
 
   const definition = state.status === 'ready' ? state.workflow.definition : null

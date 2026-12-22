@@ -1,0 +1,7 @@
+@layer hatua {
+  /* A key, a cron line and a `{{ … }}` are read back as source, not prose. */
+  .mono {
+    font-family: var(--hatua-font-mono);
+    font-size: 0.75rem;
+  }
+}

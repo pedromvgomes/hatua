@@ -346,16 +346,37 @@ steps:
 
   /*
    * A Host that wired storage and no catalogue is a real case: every field on
-   * HostPorts is optional. The Step is still resolved and still named — what is
-   * missing is what its fields ARE, and that is the only thing that says so.
+   * HostPorts is optional. The Step is still resolved and still named, and the
+   * checker is what says its type is unknown.
    */
   it('names the Step with no catalogue wired, and says why it has no fields', async () => {
-    // Without a catalogue there is no checker either, so the sentence this
-    // region keeps for itself is the only account of an empty form.
     mount(host(), on('s1'), null)
     expect(await screen.findByDisplayValue('Fetch the mail')).toBeDefined()
     expect(screen.queryByLabelText('Folder')).toBeNull()
-    expect(screen.getByText(/Nothing declares this step type/)).toBeDefined()
+    expect((await screen.findByRole('status')).textContent).toContain('component.email.fetch')
+  })
+
+  const FAILING =
+    'id: wf\nname: n\nversion: 1\nstatus: draft\nsteps:\n  - id: s1\n    use: core.fail@1\n'
+
+  it('draws a core Step’s form with no catalogue wired', async () => {
+    mount(host(FAILING), on('s1'), null)
+    expect(await screen.findByLabelText('Message')).toBeDefined()
+  })
+
+  it('draws a core verb the Host declares from the Host’s manifest, past a junk entry', async () => {
+    mount(host(FAILING), on('s1'), [
+      null as unknown as Manifest,
+      {
+        kind: 'component',
+        use: 'core.fail@1',
+        name: 'Give up',
+        fields: [{ k: 'message', label: 'Reason', kind: 'text' }],
+        outputs: [],
+      },
+    ])
+    expect(await screen.findByLabelText('Reason')).toBeDefined()
+    expect(screen.queryByLabelText('Message')).toBeNull()
   })
 
   it('offers what the Step can read, and never what it cannot', async () => {

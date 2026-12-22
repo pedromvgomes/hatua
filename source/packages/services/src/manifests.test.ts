@@ -1,4 +1,4 @@
-import type { Manifest } from '@hatua/schema'
+import { coreManifests, type Manifest } from '@hatua/schema'
 import { describe, expect, it, vi } from 'vitest'
 import { createManifestStore } from './manifests'
 import type { ManifestSource } from './ports'
@@ -52,7 +52,7 @@ describe('createManifestStore', () => {
     expect(loadManifests).toHaveBeenCalledTimes(1)
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.email.send@1')],
+      manifests: [manifest('component.email.send@1'), ...coreManifests],
     })
   })
 
@@ -80,7 +80,7 @@ describe('createManifestStore', () => {
     store.load()
     await settle()
 
-    expect(store.getSnapshot()).toEqual({ status: 'ready', manifests: [] })
+    expect(store.getSnapshot()).toEqual({ status: 'ready', manifests: [...coreManifests] })
   })
 
   /*
@@ -160,7 +160,7 @@ describe('createManifestStore', () => {
     await settle()
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.email.send@1')],
+      manifests: [manifest('component.email.send@1'), ...coreManifests],
     })
   })
 
@@ -183,7 +183,7 @@ describe('createManifestStore', () => {
     await settle()
     expect(store.getSnapshot()).toEqual({
       status: 'ready',
-      manifests: [manifest('component.agent.act@1')],
+      manifests: [manifest('component.agent.act@1'), ...coreManifests],
     })
   })
 
@@ -201,7 +201,10 @@ describe('createManifestStore', () => {
     calls[0]?.resolve([manifest('first')])
     await settle()
 
-    expect(store.getSnapshot()).toEqual({ status: 'ready', manifests: [manifest('second')] })
+    expect(store.getSnapshot()).toEqual({
+      status: 'ready',
+      manifests: [manifest('second'), ...coreManifests],
+    })
   })
 
   it('keeps a snapshot referentially stable while nothing changes', () => {
@@ -213,5 +216,45 @@ describe('createManifestStore', () => {
     store.load()
     store.load()
     expect(store.getSnapshot()).toBe(store.getSnapshot())
+  })
+
+  it('is ready with the core manifests alone when there is no source', () => {
+    const store = createManifestStore()
+    const ready = { status: 'ready', manifests: [...coreManifests] }
+
+    expect(store.getSnapshot()).toEqual(ready)
+    store.load()
+    store.reload()
+    expect(store.getSnapshot()).toEqual(ready)
+    expect(store.getSnapshot()).toBe(store.getSnapshot())
+  })
+
+  it('leaves a core verb the Host declares to the Host, exactly once', async () => {
+    // Two entries under one verb are two manifests for one Step: the Inspector
+    // takes the first match and the canvas the last.
+    const own = { ...manifest('core.end@1'), name: 'Finish' }
+    const store = createManifestStore({ loadManifests: async () => [own] })
+    store.load()
+    await settle()
+
+    const state = store.getSnapshot()
+    const held = state.status === 'ready' ? (state.manifests as Manifest[]) : []
+    expect(held.filter((entry) => entry.use === 'core.end@1')).toEqual([own])
+    expect(held).toHaveLength(coreManifests.length)
+  })
+
+  it('merges past an entry that is not a manifest, and keeps it for the reader to skip', async () => {
+    const junk = [null, undefined, 42, 'nope', { use: 'core.end@1' }, { kind: 'component' }]
+    const store = createManifestStore({
+      loadManifests: async () => junk as unknown as Manifest[],
+    })
+    store.load()
+    await settle()
+
+    // An entry with no readable `kind` declares nothing, so it wins no verb.
+    expect(store.getSnapshot()).toEqual({
+      status: 'ready',
+      manifests: [...junk, ...coreManifests],
+    })
   })
 })

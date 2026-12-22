@@ -2006,8 +2006,8 @@ describe('the publish gate', () => {
   })
 
   it('publishes with no gate at all, on the floor alone', async () => {
-    // A Host that serves no ManifestSource is correctly configured, not broken
-    // — ADR-0022's argument at its limit, recorded in ADR-0023.
+    // The gate is optional on the store: one built by hand without it holds a
+    // publish to the floor and nothing more (ADR-0023).
     const { host, store } = await opened()
     await store.publish()
     expect(host.published).toHaveLength(1)

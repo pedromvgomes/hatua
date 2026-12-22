@@ -55,14 +55,14 @@ and behave differently, and telling them apart means already knowing which one H
 
 ## The SDKs ship the `core.*` manifests
 
-The SDK, in Go and in TypeScript, carries the **Component Manifest** for every `core.*` verb: ten
-step verbs (`fork`, `repeat`, `for_each`, `try`, `end`, `fail`, `stop`, `map`, `set_var`, `return`) and two triggers
-(`manual`, `schedule`). They are written once, in `source/schemas/core-manifests.yaml`, and generated
+The SDK, in Go and in TypeScript, carries the **Component Manifest** for every `core.*` verb: twelve
+step verbs (`fork`, `repeat`, `for_each`, `try`, `end`, `fail`, `stop`, `map`, `set_var`, `return`,
+`wait`, `signal`) and two triggers (`manual`, `schedule`). They are written once, in `source/schemas/core-manifests.yaml`, and generated
 into both languages. A Host declares none of them. The validators add the SDK's entry for each core
 verb the Host's manifest set does not declare, and the set is exported as `CoreManifests()` in Go and
 `coreManifests` from `@hatua/schema`.
 
-The alternative is every Host copying twelve manifests it did not write and cannot usefully change, and
+The alternative is every Host copying fourteen manifests it did not write and cannot usefully change, and
 the two SDKs each holding a second opinion about what `core.for_each` takes. A root Hatua owns is a
 root whose contract Hatua owns.
 
@@ -70,9 +70,11 @@ Today a Host's own `core.*` manifest is still accepted, and it wins over the SDK
 verb. Refusing it is the direction, because a Host redefining a verb Hatua ships is the collision this
 decision exists to rule out, but nothing enforces it yet.
 
-Only the validators read the SDK's set. The builder's own lists — the Library, the Inspector, the
-reference tree — read a Host's manifests alone, so a core step or trigger the Host wants the builder
-to offer, and to draw fields and outputs for, is still one the Host declares.
+The builder reads the same set. Its catalogue is the Host's manifests plus the SDK's entry for each
+core verb the Host does not declare, merged in one place so the Components tab, the Inspector, the
+reference tree and the Workflow tab cannot disagree with each other or with the validators. A Host
+declares nothing to have the core steps and triggers offered. The builder offers only the core verbs
+a definition may use.
 
 ## Why the Host's verbs are prefixed too, which is the expensive half
 

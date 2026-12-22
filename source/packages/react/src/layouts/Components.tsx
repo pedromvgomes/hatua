@@ -10,7 +10,13 @@ import {
   troubledBlocks,
   walkSteps,
 } from '@hatua/model'
-import type { Block, Manifest, ManifestEntry, WorkflowDefinition } from '@hatua/schema'
+import {
+  type Block,
+  entryKind,
+  type Manifest,
+  type ManifestEntry,
+  type WorkflowDefinition,
+} from '@hatua/schema'
 import {
   addBlock,
   type EditingState,
@@ -177,7 +183,7 @@ export function Components({
   // idempotent, so every region that mounts may call them and only the first
   // fetches the catalogue or opens the Draft.
   useEffect(() => {
-    store?.load()
+    store.load()
     editing?.open()
   }, [store, editing])
 
@@ -194,13 +200,13 @@ export function Components({
     if (readOnly) setConfirming(null)
   }, [readOnly])
 
-  const state = useSyncExternalStore<CatalogueState>(
-    store ? store.subscribe : subscribeToNothing,
-    store ? store.getSnapshot : readUnconfigured,
+  const state = useSyncExternalStore<ManifestState>(
+    store.subscribe,
+    store.getSnapshot,
     // Without a server snapshot this throws during SSR, and the whole package
     // is built to render there (ADR-0003). Loading is the honest answer: the
     // fetch is a client concern, so that is also what hydration matches.
-    store ? readLoading : readUnconfigured,
+    readLoading,
   )
 
   const document = useSyncExternalStore<DocumentState>(
@@ -216,11 +222,16 @@ export function Components({
   )
 
   const manifests = state.status === 'ready' ? state.manifests : NONE
+  /*
+   * The store checks the outer array and not each entry, so an entry may be
+   * `null` or junk. Reading it through `entryKind` keeps that from throwing out
+   * of render, which takes down the Host's tree.
+   */
   const components = useMemo(
     () =>
       latestVersions(
         manifests
-          .filter((entry): entry is Manifest => kindOf(entry) === 'component')
+          .filter((entry): entry is Manifest => entryKind(entry) === 'component')
           // A core verb the runner does not implement is no Component, and a higher
           // version of one must not hide the implemented version beneath it.
           .filter(
@@ -233,6 +244,18 @@ export function Components({
     [manifests],
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])
+  /*
+   * Shows the note when an object entry declares no `kind` this build reads and
+   * the Host has no Component among the rest. A `null` or non-object entry does
+   * not count. Without it the panel lists the core group alone, like a Host that
+   * declares nothing.
+   */
+  const undeclared =
+    state.status === 'ready' &&
+    manifests.some(
+      (entry: unknown) => typeof entry === 'object' && entry !== null && entryKind(entry) === null,
+    ) &&
+    components.every((manifest) => parseUse(textOf(manifest.use) ?? '')?.root === 'core')
 
   /*
    * The Blocks this document declares — absent until it projects, because a
@@ -303,16 +326,6 @@ export function Components({
   }
 
   const searching = query.trim() !== ''
-  const ready = state.status === 'ready'
-  /**
-   * An entry whose `kind` is neither of the two a manifest declares. A
-   * `components:` catalogue resolved one array too shallow is exactly this, and
-   * it is a wiring mistake rather than an empty catalogue — different fix,
-   * different audience, so different copy.
-   */
-  const undeclared = ready && manifests.some((manifest) => !KINDS.has(kindOf(manifest) ?? ''))
-  /** Loaded and correctly shaped, and there is simply no Component in it. */
-  const none = ready && components.length === 0 && !undeclared
 
   /** Everything the panel would list with the filter box empty. */
   const listed = components.length + (definition?.blocks?.length ?? 0)
@@ -359,13 +372,6 @@ export function Components({
             <p className={styles.pending}>Pick a component to drop into the flow.</p>
           ) : null}
 
-          {state.status === 'unconfigured' ? (
-            <p className={styles.note}>
-              No Component Manifests are wired up. A Host supplies them through{' '}
-              <code className={styles.code}>{'<HatuaProvider ports={{ manifests }}>'}</code>.
-            </p>
-          ) : null}
-
           {/*
             One live region, mounted for the life of the panel, whatever it
             currently has to say.
@@ -386,29 +392,14 @@ export function Components({
               <p className={styles.failureText}>
                 The Components could not be loaded. {state.error.message}
               </p>
-              <Button size="sm" onClick={() => store?.reload()}>
+              <Button size="sm" onClick={() => store.reload()}>
                 Try again
               </Button>
             </div>
           ) : null}
 
-          {/*
-            An end user's screen, so it is said in their words. Nothing about
-            manifests, and nothing about a Host: a workflow builder with no
-            components in it yet is a state a correctly-wired product has, and
-            the person looking at it cannot act on a sentence about files they
-            do not own. See .agents/rules/rendered-copy-is-written-for-the-hosts-users.md.
-
-            One sentence covers both ways of getting here — a catalogue with
-            nothing in it, and one holding only Triggers — because they are the
-            same answer to the same question.
-          */}
-          {none ? <p className={styles.note}>No components are available yet.</p> : null}
-
-          {/* The other half: entries the catalogue declared and this region
-              cannot read. Only a wiring mistake produces it, so it names the
-              key that fixes it. */}
-          {undeclared && matched === 0 ? (
+          {/* Integrator copy: only a catalogue wired up wrongly reaches it. */}
+          {undeclared ? (
             <p className={styles.note}>
               The catalogue loaded, but nothing in it is a Component. A manifest declares which with{' '}
               <code className={styles.code}>kind</code>.
@@ -689,14 +680,7 @@ function CatalogueCard({
   )
 }
 
-/**
- * "The Host wired nothing" and "the Host declared nothing" are different
- * problems with different fixes, so they are different states. The store knows
- * only the second; this one exists between the provider and the region.
- */
-type CatalogueState = ManifestState | { status: 'unconfigured' }
-
-/** The same distinction for the document, which this region reads and never reports. */
+/** No document wired at all, which this region reads and never reports. */
 type DocumentState = EditingState | { status: 'unconfigured' }
 
 const UNCONFIGURED = { status: 'unconfigured' } as const
@@ -706,36 +690,6 @@ const NONE: ManifestEntry[] = []
 const NO_PROBLEMS: ReadonlyMap<string, Diagnostic[]> = new Map()
 /** The same, for the Blocks a card may report as unable to run. */
 const NO_TROUBLE: ReadonlySet<string> = new Set()
-/**
- * The kinds an entry may declare. Anything else is a malformed catalogue.
- *
- * `context` is in the set and is not a Component: the Host's Run Context
- * declaration travels in the same flat array, and this region rendering nothing
- * for it is correct rather than a mistake to report. What the set is for is
- * telling *that* apart from an entry whose kind is a typo or absent, which no
- * region can render and which names a fix only the integrator can make.
- */
-const KINDS: ReadonlySet<string> = new Set<ManifestEntry['kind']>([
-  'component',
-  'trigger',
-  'context',
-])
-
-/**
- * An entry's `kind`, or undefined when the entry is not even an object.
- *
- * The store validates the outer array and deliberately not each entry —
- * `manifests.ts` argues that validating every one "would turn one malformed
- * entry into an empty catalogue". The cost of that decision lands here: this
- * region is handed whatever the Host resolved, so `entry.kind` may be reading a
- * property of `null`. A TypeError from render takes down the Host's tree, which
- * is the outcome the `failed` state exists to avoid — so a junk entry is
- * something this region files under "not a Component" and reports, never
- * something it dereferences.
- */
-const kindOf = (entry: ManifestEntry): string | undefined =>
-  entry && typeof entry === 'object' && typeof entry.kind === 'string' ? entry.kind : undefined
-
 /** The card's text, only where the Host actually supplied a string. */
 const textOf = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined
@@ -744,8 +698,7 @@ const textOf = (value: unknown): string | undefined =>
 // whenever `subscribe` changes identity, and re-renders forever if `getSnapshot`
 // returns a fresh object each call.
 const subscribeToNothing = () => () => {}
-const readUnconfigured = (): CatalogueState => UNCONFIGURED
-const readLoading = (): CatalogueState => LOADING
+const readLoading = (): ManifestState => LOADING
 const readUnopened = (): DocumentState => UNCONFIGURED
 const readOpening = (): DocumentState => OPENING
 
@@ -769,7 +722,8 @@ const matches = (manifest: Manifest, needle: string) =>
  * Groups are kept in the order the Host declared them rather than sorted. The
  * manifest set is authored, and the order a Host wrote its catalogue in is the
  * only ordering information there is — alphabetising would discard it and put
- * "Advanced" above "Email" for no reason a user could name.
+ * "Advanced" above "Email" for no reason a user could name. The core group
+ * follows them, because the store appends the core manifests.
  */
 function groupsOf(components: Manifest[], query: string): Group[] {
   const needle = query.trim().toLowerCase()

@@ -1,8 +1,9 @@
 # A named edit repairs what it invalidates
 
-Renaming a **Block**'s slug, a **Variable**'s key, or a **Block**'s parameter or output key rewrites
-every **Reference** that named it. The rule this replaces — that a rename goes stale and the checker
-reports it — was written against a danger the input widget had already removed.
+Renaming a **Block**'s slug, a **Variable**'s key, a **Block**'s parameter or output key, or a manual
+**Trigger**'s input key rewrites every **Reference** that named it. The rule this replaces — that a
+rename goes stale and the checker reports it — was written against a danger the input widget had
+already removed.
 
 > Hatua repairs the References an edit invalidates when the edit is **discrete**, **unambiguous** and
 > **named**. It never rewrites continuously, in the background, or on load.
@@ -85,11 +86,28 @@ A name means something because of where it sits, so each rename rewrites a diffe
 | **Variable** key | `{{ var.<key> }}` | that **Board** only — a Board's variables are its own, so a **Block** with its own `var.x` is untouched |
 | **Block** `params` key | `{{ params.<k> }}`, and the `with:` **key** at every call site | inside that Block, and each call site |
 | **Block** `outputs` key | `{{ steps.<call id>.<k> }}` | the Board each call sits on, per calling **Step** |
+| **Trigger** input key | `{{ triggers.<id>.<k> }}`, in every spelling | nothing: a **Trigger**'s id means one thing across the whole document |
 | **Block** slug | `use: block.<slug>` | anywhere — `block.` is not an expression root (ADR-0014) |
 
 A parameter's key at a call site is a **mapping key**, not a **Reference**, so that half is a
 structural edit and not a substitution. Finding the call sites is an AST walk for `steps:` entries
 whose `use:` is `block.<slug>`, because `callSitesOf` takes a projection a command may not have.
+
+### A Trigger's input is matched by segment, not by spelling
+
+`triggers.t1.k`, `triggers.t1["k"]`, `triggers["t1"].k` and `(triggers.t1).k` read the same value, and
+only the first is the dotted path `renamePath` compares against. A bracketed one left behind is not
+reported either: the checker does not know what an index into an object names, so the workflow
+publishes and fails when it runs. That is the "silently wrong" outcome the span rule above rules out,
+so this rename compares the segments in the tree and replaces only the characters the key occupies.
+Brackets, quotes and spacing stay as written.
+
+A key the expression computes, `triggers.t1[var.which]`, is not a **Reference** and is left alone.
+
+Two inputs under one key are a state a hand-edited file can hold. The first is the one the
+**Trigger** publishes, so the **References** follow a rename of the first and stay put for a rename of
+any later one. Giving a key to an entry that had none rewrites nothing, because nothing could have
+named it.
 
 ## What this opens
 

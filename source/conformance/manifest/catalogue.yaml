@@ -3,9 +3,9 @@
 # serving.
 #
 # `icon` is a URL the Host serves, not a name from an icon set — Hatua ships no
-# set for a name to mean anything against. Root-relative here, because that is
-# what a Host serving its own assets writes; absolute URLs and `data:` URIs are
-# equally valid.
+# set for a Host's components, so a name would have nothing to mean.
+# Root-relative here, because that is what a Host serving its own assets writes;
+# absolute URLs and `data:` URIs are equally valid.
 components:
   - kind: component
     use: component.email.send@1

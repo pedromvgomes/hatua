@@ -56,7 +56,13 @@ export type ColorMode = 'light' | 'dark'
  * port is missing must degrade rather than throw.
  */
 export interface HostPorts {
-  /** Where the Component Manifests come from. The Components tab reads this. */
+  /**
+   * Where the Component Manifests come from. Without it the catalogue is the
+   * core Components and Triggers alone, exactly as if the Host declared nothing:
+   * a `component.*` Step or Trigger is reported as not available and blocks
+   * Publish (ADR-0023). A Host whose workflows use its own Components supplies
+   * this alongside `workflows`.
+   */
   manifests?: ManifestSource
   /**
    * Where the Workflow Definitions live. Hatua has no storage, no server and no
@@ -104,19 +110,18 @@ export interface HostPorts {
 const PortalContext = createContext<HTMLElement | null>(null)
 
 /**
- * Null when no ManifestSource was given, which the Components tab renders as its own
- * state rather than as an empty catalogue — "the Host wired nothing" and "the
- * Host declared nothing" are different problems with different fixes.
+ * Never null: a Host that wires no ManifestSource declares nothing, and the
+ * catalogue still holds the core manifests. The default is that same store, for
+ * a region mounted with no provider above it.
  */
-const ManifestStoreContext = createContext<ManifestStore | null>(null)
+const ManifestStoreContext = createContext<ManifestStore>(createManifestStore())
 
 /** Null when the Host wired no WorkflowStore, or wired one and named no workflow. */
 const EditingStoreContext = createContext<EditingStore | null>(null)
 
 /**
- * Null unless BOTH a workflow and a catalogue are wired, because validation is
- * a question about one read against the other: a Step is missing a required
- * field only relative to the manifest that declares the field required.
+ * Null when there is no workflow to check. The catalogue it is read against
+ * always exists, so a Host that wires a workflow always has its rules run.
  */
 const ValidationStoreContext = createContext<ValidationStore | null>(null)
 
@@ -151,7 +156,7 @@ const ExecutionStoreContext = createContext<ExecutionStore | null>(null)
  */
 export const usePortalContainer = () => use(PortalContext)
 
-/** The Host's manifest catalogue, or null when no ManifestSource was supplied. */
+/** The catalogue: the Host's manifests, and the core manifests it does not declare itself. */
 export const useManifestStore = () => use(ManifestStoreContext)
 
 /**
@@ -179,10 +184,9 @@ export const useVersionStore = () => use(VersionStoreContext)
 export const useExecutionStore = () => use(ExecutionStoreContext)
 
 /**
- * What is wrong with each Step, or null when there is no workflow or no
- * catalogue to check it against. A region renders the absence as no markers at
- * all rather than as "everything is fine" — an unchecked workflow and a valid
- * one must not look the same.
+ * What is wrong with each Step, or null when there is no workflow to check. A
+ * region renders the absence as no markers at all rather than as "everything is
+ * fine" — an unchecked workflow and a valid one must not look the same.
  */
 export const useValidationStore = () => use(ValidationStoreContext)
 
@@ -221,10 +225,7 @@ export function HatuaProvider({
   // ManifestSource every render apart from one that swapped it, and a swap
   // must refetch. Hold it at module scope or in a useMemo.
   const manifestSource = ports?.manifests
-  const manifestStore = useMemo(
-    () => (manifestSource ? createManifestStore(manifestSource) : null),
-    [manifestSource],
-  )
+  const manifestStore = useMemo(() => createManifestStore(manifestSource), [manifestSource])
 
   /*
    * What the publish gate reads, held behind a ref so the gate itself never
@@ -311,9 +312,7 @@ export function HatuaProvider({
   // rules a document can answer on its own rather than withholding all of them.
   const validationStore = useMemo(
     () =>
-      editingStore && manifestStore
-        ? createValidationStore(editingStore, manifestStore, connectionStore)
-        : null,
+      editingStore ? createValidationStore(editingStore, manifestStore, connectionStore) : null,
     [editingStore, manifestStore, connectionStore],
   )
 
