@@ -2776,6 +2776,43 @@ steps:
 	}
 }
 
+func TestATryWhoseBackoffTheRunStateCannotEncodeFailsBeforeItsBodyRuns(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_try_inf
+name: Try inf
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: guard
+    use: core.try@1
+    with: { attempts: 2, backoff_ms: .inf }
+    steps:
+      - id: lookup
+        use: component.crm.lookup@1
+        with: { name: ada }
+    handler:
+      - id: warn
+        use: component.mail.send@1
+        with: { to: a }
+`)
+	harness := newResumeHarness("")
+	engine, _ := storeEngine(t, harness.handlers(), &boundaryStore{MemoryStore: NewMemoryStore(), at: -1})
+	result, err := engine.Run(context.Background(), def, startInput())
+	if err == nil {
+		t.Fatalf("Run error = nil, status %v; want the try to fail", result.Status)
+	}
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "guard" || !strings.Contains(err.Error(), "cannot be recorded") {
+		t.Errorf("Run error = %v, want a *StepError of guard saying its input cannot be recorded", err)
+	}
+	if len(harness.calls) != 0 {
+		t.Errorf("Handler calls = %v, want neither the body nor the handler run", harness.calls)
+	}
+}
+
 func TestAResumeWhoseFirstCommitIsRefusedLeavesTheRunToTheNext(t *testing.T) {
 	def := loadDefinition(t, resumeDefinition)
 	want, _ := reference(t, def)
