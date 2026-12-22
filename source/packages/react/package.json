@@ -48,7 +48,7 @@
   },
   "devDependencies": {
     "@hatua/document": "workspace:*",
-    "@storybook/react-vite": "^11.0.3",
+    "@storybook/react-vite": "^11.0.6",
     "@testing-library/react": "^16.3.3",
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.4",
@@ -57,6 +57,6 @@
     "jsdom": "^31.3.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "storybook": "^11.0.3"
+    "storybook": "^11.0.6"
   }
 }
