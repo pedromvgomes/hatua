@@ -8,11 +8,15 @@ the design of record — what each region is, and why it is that shape.
 
 `source/sdk/go` (`hatua.dev/go`) reads and validates Workflow Definitions; `source/runner`
 (`hatua.dev/runner`) executes them and imports the SDK, never the reverse
-(`docs/adr/0030-the-runner-is-its-own-module.md`). The runner's `go.mod` requires a released `hatua.dev/go` and carries no `replace`; the committed
-`go.work` builds it against `source/sdk/go` locally and in CI. A change that spans both modules is one pull
-request and one release: the runner declares `bump_on: [source/sdk/go]`, and toleo moves its `require`
-to the SDK's planned version (`docs/adr/0034-go-modules-are-released-by-toleo.md`). CI holds every `go.mod` to that shape
-with `.github/scripts/go-siblings/verify.sh`.
+(`docs/adr/0030-the-runner-is-its-own-module.md`); `source/runner/otel` (`hatua.dev/runner-otel`)
+reports a runner's runs as OpenTelemetry traces, so that the runner requires nothing of
+OpenTelemetry (`docs/adr/0041-the-opentelemetry-adapter-is-a-third-go-module.md`). A module's
+`go.mod` requires a released version of each sibling it imports and carries no `replace`; the
+committed `go.work` builds it against the sibling's source locally and in CI. A change that spans
+modules is one pull request and one release: the runner declares `bump_on: [source/sdk/go]` and the
+adapter `bump_on: [source/runner, source/sdk/go]`, and toleo moves each `require` to the sibling's
+planned version (`docs/adr/0034-go-modules-are-released-by-toleo.md`). CI holds every `go.mod` to
+that shape with `.github/scripts/go-siblings/verify.sh`.
 
 ## Operations
 
@@ -25,7 +29,8 @@ then `gmake`, on macOS).
 ## Releases
 
 Merging toleo's release pull request is the release. toleo releases every module under its own
-version and tag: the Go modules as `source/sdk/go/vX.Y.Z` and `source/runner/vX.Y.Z`, served by go-vanity
+version and tag: the Go modules as `source/sdk/go/vX.Y.Z`, `source/runner/vX.Y.Z` and
+`source/runner/otel/vX.Y.Z`, served by go-vanity
 (`docs/adr/0034-go-modules-are-released-by-toleo.md`), and each `@hatua/*` npm
 package as `npm/<name>/vX.Y.Z`, published with provenance
 (`docs/adr/0036-the-npm-packages-are-released-by-toleo.md`). Nobody pushes a tag, creates a GitHub
