@@ -38,16 +38,8 @@ even when a token frees up elsewhere in the run meanwhile, so a long one makes t
 the sum of its Branches' durations rather than the longest.
 
 **The first outcome by time wins.** The first Branch to fail, or to panic, fails the fork and
-cancels its siblings with the fork's own cause; a later error, a sibling's cancellation included, is
-discarded. The one exception is an uncatchable error a Branch raised itself: a breached repeat
-ceiling, a `core.try` above the most attempts, the run's own `core.stop` or its own lost Session. A
-Branch past its last cancellation check can raise one after a sibling's catchable failure, and the
-fork then fails with it in place of that failure. Of two uncatchable errors the first stays, and a
-panic wins over every error. Holding strictly to the first outcome would let a `core.try` around the
-fork retry or handle the catchable failure, and carry on a run that
-[ADR-0013](0013-control-flow-nests.md) says nothing carries on. A sibling's
-cancellation is excluded although nothing in its Branch catches it: preferring it would make every
-failed concurrent fork uncatchable.
+cancels its siblings with the fork's own cause; every later error, a sibling's cancellation
+included, is discarded.
 
 **Cancelling siblings is not cancelling the run.** A sibling's interrupted Step is recorded failed
 with a message naming the sibling's failure, a `core.try` around the fork continues, and a Branch

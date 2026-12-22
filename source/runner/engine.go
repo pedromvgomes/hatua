@@ -626,9 +626,7 @@ type RunInput struct {
 // beyond the run's WithMaxRunBranches goroutines, on the goroutine walking the
 // fork, merging
 // what each wrote in declaration order once all have finished, and failing
-// with the first Branch to fail, which stops the others, unless that failure is
-// one a `core.try` catches and a Branch still stopping raises one no `core.try`
-// catches, which the fork then fails with; or, with
+// with the first Branch to fail, which stops the others; or, with
 // `concurrent: false`, one after another in declaration order, merging what
 // each writes once it finishes; a `core.repeat` runs its
 // body, then again until its `until` holds, at most the engine's repeat
@@ -698,8 +696,8 @@ type RunInput struct {
 // `error`, the error recorded on the Step that stopped it: for a `core.fail` or
 // `core.stop` its `message`, the code `fail` or `stop`, and its entries as the
 // `payload`; for any other Step failure, but for the codes named below, the
-// error's text and its type as errorType reads it — another run's `core.fail` or `core.stop`, which a
-// Handler returned, included. A cancelled run names the code
+// error's text and its type as errorType reads it — another run's `core.fail`
+// or `core.stop`, which a Handler returned, included. A cancelled run names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
 // it, with a message naming that Step and whether the run was cancelled or its
 // deadline passed, never the context's cause, which the returned error still

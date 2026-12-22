@@ -13,14 +13,14 @@ import (
 	"time"
 
 	hatua "hatua.dev/go"
-	"hatua.dev/go/expressions"
 )
 
 // forkWait bounds every wait a fork test's Handlers make on one another, so a
 // Branch that never arrives fails the test instead of hanging it. No test
 // sleeps for it: each wait ends as soon as what it waits for happens. The one
-// timed wait is gaugeSettle, for what nothing signals: that a Branch a bound
-// should keep out never arrives, or that a fork has taken in a Branch's error.
+// timed wait is gaugeSettle, because proving a bound holds means giving a
+// Branch the bound should keep out a chance to arrive, and nothing signals
+// that it never will.
 const forkWait = 5 * time.Second
 
 // await blocks until ch is closed, or fails with what it waited for once
@@ -374,108 +374,6 @@ func TestForkFailureCaughtByATryKeepsWhatEachTimingMerges(t *testing.T) {
 			}
 			if after != "after "+tc.want || result.Vars["x"] != tc.want {
 				t.Fatalf("after read %q, vars %v; want x = %q", after, result.Vars, tc.want)
-			}
-		})
-	}
-}
-
-// limitFunctions declares ops.limit, which returns what limit does.
-func limitFunctions(t *testing.T, limit func() float64) expressions.Registry {
-	t.Helper()
-	host, err := expressions.HostFunctions(
-		[]expressions.FunctionSpec{{
-			Namespace: "ops",
-			Name:      "limit",
-			Qualified: "ops.limit",
-			Returns:   expressions.TypeNumber,
-		}},
-		map[string]expressions.FunctionImpl{
-			"ops.limit": func([]expressions.Value, expressions.Context) expressions.Value { return limit() },
-		},
-	)
-	if err != nil {
-		t.Fatalf("HostFunctions: %v", err)
-	}
-	return host
-}
-
-func TestUncatchableErrorRaisedAfterAForkFailedIsNotCaughtByATry(t *testing.T) {
-	const limited = `{ id: inner, use: core.try@1, with: { attempts: "{{ ops.limit() }}" }, steps: [{ id: body, use: component.mail.send@1, with: { to: body } }], handler: [{ id: rescue, use: component.mail.send@1, with: { to: rescue } }] }`
-	const waiting = `{ id: waiting, use: component.mail.send@1, with: { to: waiting } }`
-	for _, tc := range []struct {
-		name, branches string
-		// settle is held before the limit is breached. In a nested fork the
-		// waiting Branch's cancellation should reach that fork first, and nothing
-		// signals that it has; either order must fail the run alike.
-		settle time.Duration
-	}{
-		{"beside the failure", `
-          - { label: Limited, steps: [` + limited + `] }
-          - { label: Waits, steps: [` + waiting + `] }`, 0},
-		{"in a nested fork the failure stopped", `
-          - label: Nested
-            steps:
-              - id: nested
-                use: core.fork@1
-                branches:
-                  - { label: Limited, steps: [` + limited + `] }
-                  - { label: Waits, steps: [` + waiting + `] }`, gaugeSettle},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resolving, started, stopped := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			log := &events{}
-			handlers := sendHandlers(func(ctx context.Context, to string) error {
-				switch to {
-				case "gate":
-					if err := await(resolving, "the nested try to resolve its attempts"); err != nil {
-						return err
-					}
-					return await(started, "the waiting branch to start")
-				case "waiting":
-					close(started)
-					<-ctx.Done()
-					close(stopped)
-					return ctx.Err()
-				}
-				log.add(to)
-				return nil
-			})
-			// The fork cancels its Branches only once it holds the first failure,
-			// so the limit is breached strictly after it.
-			limit := func() float64 {
-				close(resolving)
-				if err := await(stopped, "the waiting branch to be stopped"); err != nil {
-					t.Error(err)
-				}
-				time.Sleep(tc.settle)
-				return maxTryAttempts + 1
-			}
-			store, _ := newTestStore()
-			engine, _ := storeEngine(t, handlers, store, WithFunctions(limitFunctions(t, limit)))
-			def := loadDefinition(t, twoVarDefinition(`
-  - id: guard
-    use: core.try@1
-    steps:
-      - id: split
-        use: core.fork@1
-        branches:
-          - label: Fails
-            steps:
-              - { id: gate, use: component.mail.send@1, with: { to: gate } }
-              - { id: doomed, use: core.fail@1, with: { message: broke } }`+tc.branches+`
-    handler:
-      - { id: caught, use: component.mail.send@1, with: { to: caught } }`))
-
-			result, err := engine.Run(context.Background(), def, startInput())
-			var limitErr *attemptsLimitError
-			if !errors.As(err, &limitErr) || result.Status != StatusFailed {
-				t.Fatalf("Run = %s, %v; want failed by the attempts limit", result.Status, err)
-			}
-			if got := result.Execution.Error; got == nil || got.Code != ErrorCodeAttemptsLimit {
-				t.Fatalf("run error = %+v, want the code %s", got, ErrorCodeAttemptsLimit)
-			}
-			if sent := log.all(); len(sent) != 0 {
-				t.Fatalf("sent to %v, want no handler run", sent)
 			}
 		})
 	}

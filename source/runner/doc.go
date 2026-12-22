@@ -39,8 +39,7 @@
 // between siblings); one that does blocks until the run's context ends. Each Branch works on its own copy of the variables and the
 // copies merge into the Board in declaration order, last write wins, once every
 // Branch has finished. The first Branch to fail fails the fork and cancels its
-// siblings, except that an uncatchable error a Branch raises after it replaces a
-// catchable failure, and a failed fork merges nothing. A Handler of a concurrent fork's
+// siblings, and a failed fork merges nothing. A Handler of a concurrent fork's
 // Branch may run beside the Handlers of its siblings, and the Host expression
 // functions a Branch's Templates call may run beside each other too, so none of
 // them shares anything unguarded.
