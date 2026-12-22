@@ -58,6 +58,10 @@ The runner seals what a manifest declares secret. A **Handler** that copies a se
 copies one into a variable, stores it in plaintext, because the runner cannot tell a secret from any other string once it
 leaves the field. A **Host** that needs those closed encrypts in its **Store**.
 
+A core verb's fields cannot be secret, because the runner interprets them itself and uses or persists them directly
+(routing, scheduling, loop items, variables, outputs, errors). It refuses any **Host** manifest under a core verb that
+declares a field `kind: secret`, with `ErrSecretControlField`.
+
 A step's recorded error, message and payload alike, is persisted as the **Handler** returned it, so an error that quotes a
 secret it received is stored in plaintext.
 

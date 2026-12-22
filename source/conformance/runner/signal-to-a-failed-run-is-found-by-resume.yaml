@@ -1,0 +1,44 @@
+# A Signal delivered to a failed run is kept in its inbox and does not carry the
+# run on; the Resume that does finds it at the Step that failed.
+description: a signal delivered to a failed run is consumed when it is resumed
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_failed
+  name: Failed
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to Grace }
+
+script:
+  - { advance: 1000, status: failed }
+  - { signal: { name: approval, payload: { by: Grace } }, status: failed }
+  - { resume: true, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [approve, notify]
+  execution:
+    status: succeeded
+    steps:
+      approve: succeeded
+      notify: { status: succeeded, resolved_input: { to: Grace } }

@@ -1,0 +1,45 @@
+# A `core.signal` parks the run until a Signal of its name arrives. The Signal's
+# payload is the Step's `payload` output; a Signal of another name leaves the run
+# parked and stays in its inbox.
+description: a signal wakes the run parked on its name and its payload reaches later Steps
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_signal
+  name: Signal
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: approve, use: core.signal@1, with: { name: approval } }
+    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to Grace }
+
+script:
+  - { status: waiting }
+  - { signal: { name: other, payload: { by: nobody } }, status: waiting }
+  - { signal: { name: approval, payload: { by: Grace } }, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [approve, notify]
+  execution:
+    status: succeeded
+    steps:
+      approve: succeeded
+      notify: { status: succeeded, resolved_input: { to: Grace } }

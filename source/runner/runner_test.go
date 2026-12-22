@@ -1569,7 +1569,8 @@ func TestAwaitWaitersEachGetTheirOwnCopyOfTheResult(t *testing.T) {
 }
 
 // A Due that lists a run whose Schedule is parked by the time a worker takes
-// its Session walks nothing: Store.Due lists only queued and running runs.
+// its Session walks nothing: Store.Due lists a parked run only once its Park
+// is ready, and this one waits for a Signal nobody delivers.
 func TestAStaleDueNeverWalksAParkedRun(t *testing.T) {
 	store := NewMemoryStore()
 	var mails atomic.Int64
@@ -1596,7 +1597,7 @@ func TestAStaleDueNeverWalksAParkedRun(t *testing.T) {
 	}
 	expected := state.Version
 	state.Version++
-	if err := session.Commit(ctx, expected, state, Change{Schedule: ScheduleParked}, nil); err != nil {
+	if err := session.Commit(ctx, expected, state, Change{Schedule: ScheduleParked, Park: Park{Signal: "approval"}}, nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if err := session.Close(ctx); err != nil {
@@ -1656,4 +1657,217 @@ func TestAServeWhoseDueBlocksPollsAgainOnceTheCallTimesOut(t *testing.T) {
 	if got := store.calls.Load(); got < 2 {
 		t.Fatalf("Due calls = %d, want at least 2", got)
 	}
+}
+
+// steppingClock is a Runner Clock whose time moves only when advance is
+// called, and which fires each timer whose time advance reaches.
+type steppingClock struct {
+	mu     sync.Mutex
+	now    time.Time
+	timers []*steppingTimer
+}
+
+type steppingTimer struct {
+	at   time.Time
+	f    func()
+	done bool
+}
+
+func newSteppingClock() *steppingClock {
+	return &steppingClock{now: time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)}
+}
+
+func (c *steppingClock) clock() Clock {
+	return Clock{
+		Now: func() time.Time {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			return c.now
+		},
+		AfterFunc: func(d time.Duration, f func()) func() bool {
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			timer := &steppingTimer{at: c.now.Add(d), f: f}
+			c.timers = append(c.timers, timer)
+			return func() bool {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				was := !timer.done
+				timer.done = true
+				return was
+			}
+		},
+	}
+}
+
+func (c *steppingClock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	var fire []func()
+	for _, timer := range c.timers {
+		if !timer.done && !timer.at.After(c.now) {
+			timer.done = true
+			fire = append(fire, timer.f)
+		}
+	}
+	c.mu.Unlock()
+	for _, f := range fire {
+		f()
+	}
+}
+
+const signalPark = `
+  - { id: approve, use: core.signal@1, with: { name: approval } }
+  - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }`
+
+// parkedRun is the Schedule, the Park and the inbox a MemoryStore holds for a
+// run, read without taking its Session.
+type parkedRun struct {
+	schedule Schedule
+	park     Park
+	inbox    []SignalEntry
+}
+
+func storedPark(store *MemoryStore, runID string) parkedRun {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	run := store.runs[runID]
+	if run == nil {
+		return parkedRun{}
+	}
+	return parkedRun{run.schedule, run.park, slices.Clone(run.inbox)}
+}
+
+func scheduleReaches(t *testing.T, store *MemoryStore, runID string, want Schedule) {
+	t.Helper()
+	eventually(t, "the run to be "+string(want), func() bool {
+		return storedPark(store, runID).schedule == want
+	})
+}
+
+func TestASignalCarriesOnAParkedRunAServeHolds(t *testing.T) {
+	store := NewMemoryStore()
+	rec := &recorder{}
+	clock := newSteppingClock()
+	runner := newStoreRunner(t, store, standardHandlers(rec), WithSchedulerClock(clock.clock()))
+	serve(t, runner)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, parkDefinition(signalPark)), runInput("run_s")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, "run_s", runner); result.Status != StatusWaiting {
+		t.Fatalf("result = %s, want waiting", result.Status)
+	}
+
+	if err := runner.Signal(context.Background(), "run_s", "approval", map[string]any{"by": "Grace"}); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	scheduleReaches(t, store, "run_s", ScheduleSucceeded)
+}
+
+func TestATimedWaitResumesWhenTheClockReachesItsWakeTime(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newSteppingClock()
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	serve(t, runner)
+	def := parkDefinition(`
+  - { id: pause, use: core.wait@1, with: { for: 60000 } }
+  - { id: notify, use: component.mail.send@1, with: { to: after } }`)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, def), runInput("run_t")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	if result := awaitRun(t, "run_t", runner); result.Status != StatusWaiting {
+		t.Fatalf("result = %s, want waiting", result.Status)
+	}
+
+	clock.advance(30 * time.Second)
+	time.Sleep(20 * time.Millisecond)
+	if got := storedPark(store, "run_t").schedule; got != ScheduleParked {
+		t.Fatalf("schedule before the wake time = %s, want parked", got)
+	}
+	clock.advance(30 * time.Second)
+	scheduleReaches(t, store, "run_t", ScheduleSucceeded)
+}
+
+func TestAFreshRunnerCarriesOnTheRunsAStoreHoldsParked(t *testing.T) {
+	store := NewMemoryStore()
+	clock := newSteppingClock()
+	first := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	stop := serve(t, first)
+	def := parkDefinition(`
+  - { id: pause, use: core.wait@1, with: { for: 60000 } }
+  - { id: approve, use: core.signal@1, with: { name: approval } }`)
+	if _, err := first.Submit(context.Background(), loadDefinition(t, def), runInput("run_f")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	awaitRun(t, "run_f", first)
+	stop()
+
+	clock.advance(time.Minute)
+	second := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(clock.clock()))
+	serve(t, second)
+	// The wait is over, so the second Runner parks the run on the signal.
+	eventually(t, "the run to park on the signal", func() bool {
+		return storedPark(store, "run_f").park.Signal == "approval"
+	})
+	if err := second.Signal(context.Background(), "run_f", "approval", nil); err != nil {
+		t.Fatalf("Signal: %v", err)
+	}
+	scheduleReaches(t, store, "run_f", ScheduleSucceeded)
+}
+
+func TestSignalRefusesWhatStoreDeliverRefuses(t *testing.T) {
+	store := NewMemoryStore()
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}), WithSchedulerClock(newSteppingClock().clock()))
+	ctx := context.Background()
+	if err := runner.Signal(ctx, "", "approval", nil); !errors.Is(err, ErrNoRunID) {
+		t.Errorf("Signal with no run id = %v, want ErrNoRunID", err)
+	}
+	if err := runner.Signal(ctx, "nobody", "approval", nil); !errors.Is(err, ErrRunNotFound) {
+		t.Errorf("Signal to an unknown run = %v, want ErrRunNotFound", err)
+	}
+	serve(t, runner)
+	if _, err := runner.Submit(ctx, loadDefinition(t, flowDefinition), runInput("run_done")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	scheduleReaches(t, store, "run_done", ScheduleSucceeded)
+	if err := runner.Signal(ctx, "run_done", "approval", nil); !errors.Is(err, ErrRunFinished) {
+		t.Errorf("Signal to a finished run = %v, want ErrRunFinished", err)
+	}
+}
+
+func TestASignalToAFailedRunIsKeptForItsResume(t *testing.T) {
+	store := NewMemoryStore()
+	var down atomic.Bool
+	down.Store(true)
+	handlers := standardHandlers(&recorder{})
+	send := handlers["component.mail.send@1"]
+	handlers["component.mail.send@1"] = func(ctx context.Context, fields map[string]any) (map[string]any, error) {
+		if down.Load() {
+			return nil, errors.New("down")
+		}
+		return send(ctx, fields)
+	}
+	runner := newStoreRunner(t, store, handlers, WithSchedulerClock(newSteppingClock().clock()))
+	serve(t, runner)
+	def := parkDefinition(`
+  - { id: notify, use: component.mail.send@1, with: { to: first } }
+  - { id: approve, use: core.signal@1, with: { name: approval } }`)
+	if _, err := runner.Submit(context.Background(), loadDefinition(t, def), runInput("run_x")); err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	scheduleReaches(t, store, "run_x", ScheduleFailed)
+
+	if err := runner.Signal(context.Background(), "run_x", "approval", nil); err != nil {
+		t.Fatalf("Signal to a failed run: %v", err)
+	}
+	time.Sleep(20 * time.Millisecond)
+	if got := storedPark(store, "run_x"); got.schedule != ScheduleFailed || len(got.inbox) != 1 {
+		t.Fatalf("stored = %s with %d signals, want failed holding the signal", got.schedule, len(got.inbox))
+	}
+
+	down.Store(false)
+	if err := runner.Resume(context.Background(), "run_x"); err != nil {
+		t.Fatalf("Resume: %v", err)
+	}
+	scheduleReaches(t, store, "run_x", ScheduleSucceeded)
 }

@@ -1,0 +1,62 @@
+# A wait in a Branch of a sequential fork parks the run mid-Branch; the Branches
+# before it do not run again, and what the Branch wrote is its own until the
+# join. The trace lists the Steps the last walk completed.
+description: a wait in a sequential fork carries on in the same Branch
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_fork_wait
+  name: Fork wait
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  vars:
+    - { key: x, t: text, value: base }
+  steps:
+    - id: split
+      use: core.fork@1
+      concurrent: false
+      branches:
+        - steps:
+            - { id: first, use: component.mail.send@1, with: { to: first } }
+        - steps:
+            - { id: write, use: core.set_var@1, with: { key: x, value: second } }
+            - { id: pause, use: core.wait@1, with: { for: 1000 } }
+            - { id: read, use: component.mail.send@1, with: { to: "{{var.x}}" } }
+    - { id: after, use: component.mail.send@1, with: { to: "after {{var.x}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to first }
+    - output: { sent: to second }
+    - output: { sent: to after second }
+
+script:
+  - { status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  vars: { x: second }
+  trace: [write, pause, read, split, after]
+  execution:
+    status: succeeded
+    steps:
+      split: succeeded
+      first: succeeded
+      write: succeeded
+      pause: succeeded
+      read: { status: succeeded, resolved_input: { to: second } }
+      after: { status: succeeded, resolved_input: { to: after second } }

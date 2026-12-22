@@ -314,7 +314,7 @@ func TestASubmitWaitingOnOneThatPanicsIsContended(t *testing.T) {
 // faultyStore is a Store whose calls fail as a backend's do: StartSession with
 // startErr, after waiting for startGate when it is set, Lookup with lookupErr,
 // a Session's Load with loadErr, and a Session's Commit with commitErr, after
-// storing the Commit when commitLands is set. Each is left to the Store it
+// storing the Commit when commitLands is set, and its Inbox with inboxErr. Each is left to the Store it
 // wraps while unset. A Load names the run loadRunID in the Run State it
 // returns, when that is set. starts counts the StartSession calls.
 type faultyStore struct {
@@ -325,6 +325,7 @@ type faultyStore struct {
 	loadErr     error
 	commitErr   error
 	commitLands bool
+	inboxErr    error
 	loadRunID   string
 	starts      atomic.Int64
 }
@@ -364,6 +365,13 @@ func (s *faultySession) Load(ctx context.Context) (RunState, Schedule, error) {
 		state.RunID = s.store.loadRunID
 	}
 	return state, schedule, err
+}
+
+func (s *faultySession) Inbox(ctx context.Context) ([]SignalEntry, error) {
+	if s.store.inboxErr != nil {
+		return nil, s.store.inboxErr
+	}
+	return s.Session.Inbox(ctx)
 }
 
 func (s *faultySession) Commit(ctx context.Context, expected int64, state RunState, change Change, entries []JournalEntry) error {

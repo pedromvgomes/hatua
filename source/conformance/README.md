@@ -41,8 +41,9 @@ manifest/*.yaml             must parse; which schema a file is held to comes
                             SDKs are held to
 expression/                 the {{ … }} language — see its own README
 runner/*.yaml               behaviour cases for the Go runner alone: a definition, the
-                            results its host Steps are scripted to return, and the
-                            status, step trace and error a run must end with, and the Workflow
+                            results its host Steps are scripted to return, what happens to
+                            the run once it parks or ends (a `script:`), and the
+                            status, step trace and error it must end with, and the Workflow
                             Execution it records: its `outcome`, its `error` with its
                             payload, and the state of every Step. Read
                             by source/runner's tests; the TypeScript side does not
@@ -81,6 +82,47 @@ each Branch its own verb: calls to one verb are matched to its entries in the
 order they arrive, which overlapping Branches do not fix. The trace lists a
 concurrent fork's Branches in declaration order whichever finishes first. A case
 does not assert what a Branch reached when a failed sibling cancelled it.
+
+## Runner scripts
+
+A run that reaches a `core.wait` or `core.signal` parks with the status
+`waiting`, and a case's `expect.status` may be `waiting`: its record has the
+status `waiting`, no `finished_at`, and the Step it is parked at `waiting`. A
+case's `script:` says what happens to the run after that, one entry at a time.
+The runner's clock moves only when an entry advances it, so a case is not timed.
+
+```yaml
+script:
+  - { status: waiting }
+  - { signal: { name: approval, payload: { by: Grace } }, status: succeeded }
+```
+
+An entry holds any of these actions, played in this order, and may end with a
+check:
+
+- **`restart: true`** replaces the Runner with a fresh one over the same Store.
+  It carries on nothing by itself.
+- **`advance: <ms>`** moves the clock forward.
+- **`signal:`** delivers a Signal through `Runner.Signal`: a bare name, or
+  `{ name, payload }`.
+- **`resume: true`** calls `Runner.Resume`. A bare `resume` or `restart` is
+  written for either alone.
+- **`status:`** is the run's status once the entry has played. An entry with a
+  `status` and no action only checks.
+- **`refused:`** is a substring of the error the `signal` or `resume` must fail
+  with, as a Signal to a succeeded run does. The run is not carried on.
+
+After its actions, the run is carried on if the Store lists it as due, and the
+entry waits for it to park, fail or succeed. A Signal its `core.signal` is not
+waiting for, or an `advance` short of its wake time, leaves the run as it was;
+a `core.signal` consumes the oldest Signal of its name already delivered. A
+Signal and a deadline in one entry reach the run together, and the Signal wins.
+
+`expect` holds what the run is after the last entry. Its `trace` lists the
+Steps the last walk completed, which after a wake is the Steps it replayed in
+the frame it was parked in and everything after, not the Steps of earlier walks.
+A loop's record keeps the Steps of a pass only when the pass ended in the last
+walk.
 
 ## Rule scenario inputs
 

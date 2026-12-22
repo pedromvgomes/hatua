@@ -1,0 +1,43 @@
+# A run that has succeeded takes no Signal: delivering one fails and the run
+# stays as it ended.
+description: a signal to a succeeded run is refused
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_done
+  name: Done
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: pause, use: core.wait@1, with: { for: 1000 } }
+    - { id: notify, use: component.mail.send@1, with: { to: after } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to after }
+
+script:
+  - { advance: 1000, status: succeeded }
+  - { signal: approval, refused: finished }
+
+expect:
+  status: succeeded
+  trace: [pause, notify]
+  execution:
+    status: succeeded
+    steps:
+      pause: succeeded
+      notify: succeeded

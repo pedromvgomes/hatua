@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1027,6 +1028,27 @@ func TestNewRunnerRefusesAHostFunctionWhoseQualifiedNameDisagreesWithItsNamespac
 func TestNewRunnerRejectsANilRegistry(t *testing.T) {
 	if _, err := NewRunner(nil, nil, NewMemoryStore()); !errors.Is(err, ErrNilRegistry) {
 		t.Fatalf("err = %v, want ErrNilRegistry", err)
+	}
+}
+
+func TestNewRunnerRefusesASecretFieldOnACoreVerb(t *testing.T) {
+	for _, core := range hatua.CoreManifests() {
+		use := core.Use
+		keys := []string{"token"}
+		for _, f := range core.Fields {
+			keys = append(keys, f.K)
+		}
+		for _, key := range keys {
+			manifest := hatua.Manifest{Use: use, Fields: []hatua.Field{{K: key, Kind: "secret"}}}
+			_, err := NewRunner(NewRegistry(), []hatua.Manifest{manifest}, NewMemoryStore())
+			if !errors.Is(err, ErrSecretControlField) || !strings.Contains(err.Error(), use) || !strings.Contains(err.Error(), key) {
+				t.Errorf("%s.%s: err = %v, want ErrSecretControlField naming the use and field", use, key, err)
+			}
+		}
+		plain := hatua.Manifest{Use: use, Fields: []hatua.Field{{K: "token"}}}
+		if _, err := NewRunner(NewRegistry(), []hatua.Manifest{plain}, NewMemoryStore()); err != nil {
+			t.Errorf("%s: manifest without a secret field refused: %v", use, err)
+		}
 	}
 }
 
@@ -2183,6 +2205,100 @@ func TestEngineTryRetriesItsBodyUntilItSucceeds(t *testing.T) {
 	}
 }
 
+func TestEngineTryFailsBeforeItsBodyWhenAttemptsIsAboveTheMostAttempts(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+	def := loadDefinition(t, tryDefinition("{ attempts: 1e20 }", lookupBody))
+
+	run, _, _, err := runUnchecked(t, engine, def)
+	var stepErr *StepError
+	if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+		t.Fatalf("err = %v, want a *StepError at guard", err)
+	}
+	if !strings.Contains(err.Error(), "above the most attempts of 1000") {
+		t.Fatalf("err = %v, want it to name the most attempts", err)
+	}
+	if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+		t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+	}
+}
+
+func TestEngineTryFailsBeforeItsBodyOnANaNAttemptsOrBackoff(t *testing.T) {
+	for _, c := range []struct{ with, want string }{
+		{"{ attempts: .nan }", "attempts is not a number"},
+		{"{ attempts: 2, backoff_ms: .nan }", "backoff_ms is not a number"},
+	} {
+		t.Run(c.with, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+			def := loadDefinition(t, tryDefinition(c.with, lookupBody))
+
+			run, _, _, err := runUnchecked(t, engine, def)
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+				t.Fatalf("err = %v, want a *StepError at guard", err)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to say %q", err, c.want)
+			}
+			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+			}
+		})
+	}
+}
+
+func TestEngineTryFailsBeforeItsBodyOnANonNumericAttemptsOrBackoff(t *testing.T) {
+	for _, c := range []struct{ with, want string }{
+		{"{ attempts: true }", "attempts is boolean, not a number"},
+		{"{ attempts: 2, backoff_ms: [1] }", "backoff_ms is list, not a number"},
+	} {
+		t.Run(c.with, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+			def := loadDefinition(t, tryDefinition(c.with, lookupBody))
+
+			run, _, _, err := runUnchecked(t, engine, def)
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+				t.Fatalf("err = %v, want a *StepError at guard", err)
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("err = %v, want it to say %q", err, c.want)
+			}
+			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+			}
+		})
+	}
+}
+
+func TestEngineTryAttemptsAreNotBoundedByTheRepeatCeiling(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup(errors.New("busy"), errors.New("busy")), WithRepeatCeiling(2))
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 3 }", lookupBody)), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"count", "count", "count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want the body run all three attempts", traceOf(result))
+	}
+}
+
+func TestEngineTryAcceptsAttemptsEqualToTheMostAttempts(t *testing.T) {
+	rec := &recorder{}
+	engine := tryEngine(t, rec, failingLookup())
+
+	result, err := engine.Run(context.Background(), loadDefinition(t, tryDefinition("{ attempts: 1000 }", lookupBody)), startInput())
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if want := []string{"count", "lookup", "notify", "guard", "after"}; !slices.Equal(traceOf(result), want) {
+		t.Fatalf("trace = %v, want the body run once", traceOf(result))
+	}
+}
+
 func TestEngineTryRunsItsHandlerWithTheFailureOnceAttemptsRunOut(t *testing.T) {
 	rec := &recorder{}
 	timeout := &typedTestError{kind: "timeout"}
@@ -2396,7 +2512,7 @@ func TestEngineTryWhoseHandlerFailsFailsWithTheHandlersError(t *testing.T) {
 func TestEngineTryNeverCatchesABreachedRepeatCeiling(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(), WithRepeatCeiling(2))
-	def := loadDefinition(t, tryDefinition("{ attempts: 3 }", `
+	def := loadDefinition(t, tryDefinition("{ attempts: 2 }", `
       - id: loop
         use: core.repeat@1
         until: "{{false}}"
@@ -2415,6 +2531,38 @@ func TestEngineTryNeverCatchesABreachedRepeatCeiling(t *testing.T) {
 	}
 	if len(sentTo(rec)) != 0 || result.Vars["tries"] != 1.0 {
 		t.Fatalf("sent to %v, tries = %v; want no handler and one attempt", sentTo(rec), result.Vars["tries"])
+	}
+}
+
+func TestEngineTryNeverCatchesANestedTryAboveTheMostAttempts(t *testing.T) {
+	// The Run State cannot record .inf, a failure an enclosing try catches, so
+	// that case holds only while the limit is checked first.
+	for _, attempts := range []string{"1001", ".inf"} {
+		t.Run(attempts, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup())
+			def := loadDefinition(t, tryDefinition("{ attempts: 2 }", `
+      - id: inner
+        use: core.try@1
+        with: { attempts: `+attempts+` }
+        steps: [{ id: lookup, use: component.crm.lookup@1, with: { name: x } }]
+        handler: [{ id: rescue, use: component.mail.send@1, with: { to: rescue } }]`))
+
+			result, err := engine.Run(context.Background(), def, startInput())
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "inner" {
+				t.Fatalf("err = %v, want a *StepError at inner", err)
+			}
+			if !strings.Contains(err.Error(), "above the most attempts of 1000") {
+				t.Fatalf("err = %v, want it to name the most attempts", err)
+			}
+			if result.Status != StatusFailed || result.FailedStep != "inner" {
+				t.Fatalf("result = %+v, want failed at inner", result)
+			}
+			if len(rec.verbs()) != 0 || result.Vars["tries"] != 1.0 {
+				t.Fatalf("handlers called = %v, tries = %v; want none and one attempt", rec.verbs(), result.Vars["tries"])
+			}
+		})
 	}
 }
 
@@ -4168,5 +4316,53 @@ func TestEngineRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 				t.Fatalf("result = %+v, handlers = %v; want the zero Result and none called", result, rec.verbs())
 			}
 		})
+	}
+}
+
+// A recorder panicking on the waiting record runs after the final commit
+// stored the run parked, so Await reports the run waiting with its record, and
+// the panic goes to the error hook alone.
+func TestARecorderPanicOnTheWaitingRecordLeavesAwaitReportingTheParkedRun(t *testing.T) {
+	store := NewMemoryStore()
+	reported := make(chan error, 4)
+	var parkedStepTold atomic.Bool
+	runner := newStoreRunner(t, store, standardHandlers(&recorder{}),
+		WithSchedulerClock((&manualClock{}).clock()),
+		WithRecorder(func(x hatua.Execution) {
+			// The Step is recorded waiting while the run still walks.
+			if x.Status == hatua.RunRunning && slices.ContainsFunc(x.Steps, func(s hatua.StepRun) bool { return s.Status == hatua.StepWaiting }) {
+				parkedStepTold.Store(true)
+			}
+			if x.Status == hatua.RunWaiting {
+				panic("the recorder broke")
+			}
+		}),
+		WithErrorHook(func(_ string, err error) { reported <- err }))
+	serve(t, runner)
+
+	runID, err := runner.Submit(context.Background(), loadDefinition(t, parkDefinition(signalPark)), runInput("recorded"))
+	if err != nil {
+		t.Fatalf("Submit: %v", err)
+	}
+	result := awaitRun(t, runID, runner)
+	if result.Status != StatusWaiting || result.Err != nil {
+		t.Fatalf("run = %s, %v; want waiting", result.Status, result.Err)
+	}
+	if result.Execution.RunID != runID || result.Execution.Status != hatua.RunWaiting {
+		t.Fatalf("Execution = %q, %s; want run %q waiting", result.Execution.RunID, result.Execution.Status, runID)
+	}
+	select {
+	case err := <-reported:
+		if !errors.Is(err, errPanicked) {
+			t.Fatalf("error hook = %v, want errPanicked", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the error hook was not told of the panic")
+	}
+	if !parkedStepTold.Load() {
+		t.Error("the recorder was not told of the parked Step while the run was running")
+	}
+	if got := scheduleOf(t, store, runID); got != ScheduleParked {
+		t.Fatalf("Schedule = %q, want %q", got, ScheduleParked)
 	}
 }

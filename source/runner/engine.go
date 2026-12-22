@@ -72,6 +72,11 @@ var (
 	// ErrDuplicateManifest reports two of the Host's manifests declaring the
 	// same use. The error names it.
 	ErrDuplicateManifest = errors.New("runner: more than one manifest declares the use")
+	// ErrSecretControlField reports a Host manifest under a core verb that
+	// declares `kind: secret` on a field. The runner interprets every core
+	// verb itself and uses or persists its fields directly, so none can stay
+	// sealed. The error names the use and the field.
+	ErrSecretControlField = errors.New("runner: a core verb's field cannot be secret")
 	// ErrUnsupportedStep reports a Step the engine cannot execute. It is
 	// returned wrapped in an *UnsupportedStepError that names the Step.
 	ErrUnsupportedStep = errors.New("step is not executable by this engine")
@@ -196,7 +201,8 @@ func (e *VariableError) Unwrap() error { return e.Err }
 // StepError reports a Step that failed while the run executed it: its fields
 // or a condition did not resolve, or its Handler returned an error. Err is
 // that error, as it was returned; errorType reads the failure's type from it.
-// A StepError is catchable by a `core.try` (see isCatchable).
+// A StepError is catchable by a `core.try` unless its chain holds an error
+// isCatchable refuses.
 //
 // StepID is the Step's id on its Board, and Board the Block it sits on, or
 // hatua.RootBoard. A Step in a Block fails the call that ran it with this
@@ -346,7 +352,8 @@ func WithResources(r *Resources) Option {
 // root Board and on every Block it reaches, however deeply nested, must be one
 // the engine interprets — `core.fork`, `core.repeat`,
 // `core.for_each`, `core.try`, `core.set_var`, `core.map`, `core.end`,
-// `core.fail`, `core.stop`, a Block call or, inside a Block, `core.return` — or
+// `core.fail`, `core.stop`, `core.wait`, `core.signal`, a Block call or, inside
+// a Block, `core.return` — or
 // a Host Step whose verb has a Handler; a definition holding any other Step
 // there is refused before anything runs, so a run never stops halfway because
 // it reached something it cannot execute.
@@ -377,6 +384,10 @@ type engine struct {
 	emit func(hatua.Execution)
 	// clock is the wall clock a run's record and journal read.
 	clock func() time.Time
+	// wakeClock is the Runner's Clock, which a `core.wait`'s wake time and a
+	// `core.signal`'s deadline are counted from and judged against, as Store.Due
+	// judges a parked run's.
+	wakeClock func() time.Time
 	// store is where each run persists, as WithStore gave it, or nil.
 	store Store
 	// sealer is the Sealer WithSealer gave, or nil, and nilSealer records
@@ -398,6 +409,22 @@ type engine struct {
 	nilObserver bool
 }
 
+// checkControlFields refuses a manifest under a core verb that declares any
+// field `kind: secret`: the runner is the verb's Handler, so it uses or
+// persists the opened value directly as routing, scheduling, loop items,
+// variables, outputs or errors.
+func checkControlFields(manifest hatua.Manifest) error {
+	if !strings.HasPrefix(manifest.Use, corePrefix) {
+		return nil
+	}
+	for _, f := range manifest.Fields {
+		if f.Kind == "secret" {
+			return fmt.Errorf("%w: %q field %q", ErrSecretControlField, manifest.Use, f.K)
+		}
+	}
+	return nil
+}
+
 // newEngine returns an engine that executes Steps with reg's Handlers and
 // validates every definition against manifests, the Host's own, which must
 // declare every non-core verb a definition uses. The core verbs resolve
@@ -415,7 +442,9 @@ type engine struct {
 // given a ttl of zero or less, and an error when a Host function given through WithFunctions shares a name
 // with a core function. It returns an error wrapping ErrDuplicateManifest
 // when two of manifests declare the same use: the later would silently replace
-// the earlier, and with it the earlier's `secret` annotations.
+// the earlier, and with it the earlier's `secret` annotations. It returns an
+// error wrapping ErrSecretControlField when a Host manifest under a core verb
+// declares any field `kind: secret`.
 func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engine, error) {
 	if reg == nil {
 		return nil, ErrNilRegistry
@@ -429,6 +458,7 @@ func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engi
 		maxRunBranches:        DefaultMaxRunBranches,
 		sessionTTL:            DefaultSessionTTL,
 		sessionClock:          systemClock{},
+		wakeClock:             time.Now,
 		logger:                logging.Discard(),
 	}
 	// The last manifest declaring a verb wins, Host manifests after the core
@@ -443,6 +473,9 @@ func newEngine(reg *Registry, manifests []hatua.Manifest, opts ...Option) (*engi
 			return nil, fmt.Errorf("%w: %q", ErrDuplicateManifest, manifest.Use)
 		}
 		host[manifest.Use] = true
+		if err := checkControlFields(manifest); err != nil {
+			return nil, err
+		}
 		e.byUse[manifest.Use] = manifest
 	}
 	for _, opt := range opts {
@@ -623,6 +656,18 @@ type RunInput struct {
 // ran out of Steps without one, recorded under `steps.<call id>`. A Step in a
 // Block that fails fails the call with the inner Step's own *StepError.
 //
+// A `core.wait` or `core.signal`, at any depth and on any Board, parks the run
+// when its wake time is still ahead or the Signal it waits for is not in the
+// run's inbox (see boardRun.waitUntil and boardRun.awaitSignal). The park ends
+// the walk without an error and without a failure: no `core.try` around it
+// catches or retries it, no loop runs another pass, a fork merges nothing and
+// a Block call records no output. The run's final commit schedules it parked
+// on the Step's condition, and it is StatusWaiting, its record `waiting` on
+// the run, on the parked Step and on every container above it, with every Step
+// it has not reached still pending and no `finished_at`. A resume re-walks to
+// the parked Step through the progress the Run State holds — a loop's pass, a
+// try's handling, a fork's cursor, a Block call's frame — and carries on.
+//
 // A Step reads exactly its ancestors and the Steps that completed before it
 // beside one of them: a container's children run in a Scope nested in the
 // container's, so what they record is not readable after it. Each pass of a
@@ -631,8 +676,9 @@ type RunInput struct {
 // it is read everywhere after, by later passes of a loop included.
 //
 // Once Steps have started, Run always returns a Result, and returns its Err
-// as the error: nil for StatusSucceeded; a *StepError, a *RepeatCeilingError,
-// the error of a `core.stop`, or an error matching ErrSessionLost, for
+// as the error: nil for StatusSucceeded and StatusWaiting; a *StepError, a
+// *RepeatCeilingError, the error of a `core.stop`, or an error matching
+// ErrSessionLost, for
 // StatusFailed — a lost Execution Session fails the run even when it stopped
 // the run by cancelling its context; and for StatusCancelled an error that
 // wraps context.Cause(ctx), which is ctx.Err() unless the caller cancelled with
@@ -645,17 +691,19 @@ type RunInput struct {
 // with in.Payload. Its `started_at`, `finished_at` and every `duration_ms`
 // read the clock WithClock gives, time.Now otherwise — never in.Now. Its
 // status is `running` until the run ends, then `succeeded`, or `failed` for a
-// run that failed or was cancelled. A run a `core.end` stopped carries that
-// Step's entries as its `outcome`. A run that did not succeed carries an
+// run that failed or was cancelled, or `waiting` once it parks. A run a
+// `core.end` stopped carries that Step's entries as its `outcome`. A run that did not succeed carries an
 // `error`, the error recorded on the Step that stopped it: for a `core.fail` or
 // `core.stop` its `message`, the code `fail` or `stop`, and its entries as the
-// `payload`; for any other Step failure the error's text and its type as
-// errorType reads it — another run's `core.fail` or `core.stop`, which a
-// Handler returned, included. A cancelled run names the code
+// `payload`; for any other Step failure, but for the codes named below, the
+// error's text and its type as errorType reads it — another run's `core.fail`
+// or `core.stop`, which a Handler returned, included. A cancelled run names the code
 // ErrorCodeCancelled on the Step it stopped at and on each container around
 // it, with a message naming that Step and whether the run was cancelled or its
 // deadline passed, never the context's cause, which the returned error still
-// wraps. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
+// wraps. A breached repeat ceiling has the code ErrorCodeRepeatCeiling, and a
+// `core.try` whose `attempts` is above the most a try runs the code
+// ErrorCodeAttemptsLimit. A Step's `resolved_input` is its `with:` map as the Scope resolved it,
 // and its `output` what it recorded under `steps.<id>`; each pass of a loop
 // records its body's own values in its iteration. With WithRecorder, the
 // Host's recorder receives a copy of the record at every change while the
@@ -836,8 +884,10 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 			closeSession(closeCtx, persist.session, e.sessionTTL)
 		})
 	}
-	// end is what RunFinished is told; ended reports the run reached its end
-	// rather than a panic unwinding it.
+	// end is what RunFinished is told; ended reports the run's record is
+	// settled, so a panic unwinding the walk before it is recorded as the run's
+	// failure and one after it, out of the recorder handed the final record,
+	// is not.
 	end := RunEnd{RunInfo: info, Status: hatua.RunFailed}
 	ended := false
 	// final reports the walk has reached its final commit, which a panic out of
@@ -895,6 +945,8 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	var stepErr *StepError
 	var ceiling *RepeatCeilingError
 	switch {
+	case err == nil && next == flowPark:
+		result.Status = StatusWaiting
 	case err == nil:
 		result.Status = StatusSucceeded
 	case persist.ownsLoss(err):
@@ -945,13 +997,20 @@ func (e *engine) walk(ctx context.Context, def hatua.Definition, in RunInput, ha
 	// The Session is let go before the record ends, so a Host acting on the
 	// finished record WithRecorder hands it finds the run free.
 	release()
-	rec.end(result.Status, result.Outcome, failure)
+	// The record is settled and the Result kept again with it before the
+	// recorder is handed the final record, so a recorder that panics on it
+	// still leaves the worker a Result carrying its Execution, and the deferred
+	// recovery does not rewrite as failed a run the Store holds as ended or
+	// parked.
+	rec.settle(result.Status, result.Outcome, failure)
 	result.Execution = rec.execution()
+	persist.keep(result)
 	end.Status, end.FinishedAt = result.Execution.Status, rec.finished
 	if result.Status != StatusSucceeded {
 		end.Failure = observedFailure(failure, persist)
 	}
 	ended = true
+	rec.announce()
 	return result, err
 }
 
@@ -1169,8 +1228,8 @@ func reachableBoards(def hatua.Definition) []hatua.Board {
 // holding only Branches, whether it runs them concurrently or not, a
 // `core.repeat` or `core.for_each` holding only a body, a `core.try` holding
 // only a body and a handler, or a leaf that is a `core.end`, `core.fail`,
-// `core.stop`, `core.set_var`, `core.map`, a Block call, a `core.return` on a
-// Block's Board, or a Host verb.
+// `core.stop`, `core.set_var`, `core.map`, `core.wait`, `core.signal`, a Block
+// call, a `core.return` on a Block's Board, or a Host verb.
 //
 // A `core.return` on the root Board has no Block call to end.
 func executable(board hatua.BoardID, step hatua.Step) bool {
@@ -1187,7 +1246,7 @@ func executable(board hatua.BoardID, step hatua.Step) bool {
 		return false
 	}
 	switch step.Use {
-	case EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.SetVarVerb, hatua.MappingVerb:
+	case EndVerb, hatua.FailVerb, hatua.StopVerb, hatua.SetVarVerb, hatua.MappingVerb, hatua.WaitVerb, hatua.SignalVerb:
 		return true
 	case hatua.ReturnVerb:
 		return board != hatua.RootBoard

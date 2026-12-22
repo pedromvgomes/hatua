@@ -30,6 +30,14 @@ const (
 	// so every container hands it back untouched — a loop runs no further
 	// pass, and a `core.try` neither retries its body nor runs its handler.
 	flowReturn
+	// flowPark ends the walk with the run waiting: a `core.wait` or
+	// `core.signal` was reached, however deeply nested, and parked the run on
+	// its condition. It is not an error and not a success: every container
+	// hands it back untouched and completes nothing — a loop runs no further
+	// pass, a `core.try` neither retries nor handles, a fork merges nothing, and
+	// a Block call records no output — so a resume finds each of them in
+	// progress where the park left it.
+	flowPark
 )
 
 // boardRun executes the Steps of one Board in one run. It is the one
@@ -100,7 +108,7 @@ func (w *walk) branch(path Path) *walk {
 
 // steps runs list in order against scope. It stops at the first Step that
 // fails, returning that Step's error, or that ends the run or the Block call,
-// returning flowEnd or flowReturn.
+// returning flowEnd or flowReturn, or that parks the run, returning flowPark.
 //
 // The context is checked before each Step: a run cancelled between Steps
 // stops with a *cancelError naming the Step it did not start, which the record
@@ -142,7 +150,8 @@ func (b *boardRun) stepsAt(ctx context.Context, scope *Scope, list []hatua.Step,
 //
 // The record marks step running before it runs and, once it hands control
 // back, succeeded — a `core.end` or `core.return` included — or failed with
-// its error. The journal is told the same, at path.
+// its error, or waiting when it parked the run or holds the Step that did. The
+// journal is told of a success or a failure, at path; a parked Step has neither.
 //
 // A Step whose success the Run State holds at path does not run: it is
 // replayed instead, unless alwaysRuns holds for it. A `core.set_var` so held
@@ -170,7 +179,7 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 		if !returned {
 			b.record.finish(b.walk, step, errPanicked)
 		}
-		finish(err, !returned)
+		finish(err, next == flowPark, !returned)
 	}()
 	if ctx.Err() != nil {
 		at := fmt.Sprintf("before step %q", hatua.StepKey(b.board, step.ID))
@@ -183,17 +192,21 @@ func (b *boardRun) step(ctx context.Context, scope *Scope, step hatua.Step, path
 	b.persist.start(path)
 	next, err = b.execute(ctx, scope, step, path)
 	b.persist.ended(step, path, err)
-	b.record.finish(b.walk, step, err)
+	if next == flowPark {
+		b.record.park(b.walk, step)
+	} else {
+		b.record.finish(b.walk, step, err)
+	}
 	returned = true
 	return next, err
 }
 
 // startStep tells the Runner's Observers that step starts at path, and
 // returns the context it runs under and the function telling them it ended:
-// with err, or unwound by a panic when panicking. The Step's end is logged
-// either way; nothing is told, and the clock is not read, when the Runner has
-// no Observer.
-func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, panicking bool)) {
+// with err, waiting when parked, or unwound by a panic when panicking. The
+// Step's end is logged either way; nothing is told, and the clock is not read,
+// when the Runner has no Observer.
+func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (context.Context, func(err error, parked, panicking bool)) {
 	observed := b.engine.observed()
 	began := time.Now()
 	var info StepInfo
@@ -202,14 +215,17 @@ func (b *boardRun) startStep(ctx context.Context, step hatua.Step, path Path) (c
 		info = StepInfo{RunID: b.persist.run(), Path: string(path), StepID: step.ID, Board: b.board, Use: step.Use, StartedAt: b.engine.clock()}
 		ctx, own = b.engine.stepStarted(ctx, info)
 	}
-	return ctx, func(err error, panicking bool) {
+	return ctx, func(err error, parked, panicking bool) {
 		failure := observedFailure(err, b.persist)
 		if panicking {
 			failure = panicFailure()
 		}
 		status := hatua.StepSucceeded
-		if failure != nil {
+		switch {
+		case failure != nil:
 			status = hatua.StepFailed
+		case parked:
+			status = hatua.StepWaiting
 		}
 		if observed {
 			end := StepEnd{StepInfo: info, Status: status, FinishedAt: b.engine.clock(), Failure: failure}
@@ -299,6 +315,10 @@ func (b *boardRun) execute(ctx context.Context, scope *Scope, step hatua.Step, p
 		return flowNext, b.setVar(ctx, scope, step, path)
 	case hatua.MappingVerb:
 		return flowNext, b.mapping(ctx, scope, step, path)
+	case hatua.WaitVerb:
+		return b.waitUntil(ctx, scope, step, path)
+	case hatua.SignalVerb:
+		return b.awaitSignal(ctx, scope, step, path)
 	}
 	return flowNext, b.component(ctx, scope, step, path)
 }
@@ -382,13 +402,13 @@ func (b *boardRun) reapply(scope *Scope, step hatua.Step, path Path) error {
 }
 
 // recordsOutput reports whether step records its output under `steps.<id>` in
-// the Scope it runs in: a Host Step, a `core.map` and a Block call do; every
-// other core verb does not.
+// the Scope it runs in: a Host Step, a `core.map`, a `core.signal` and a Block
+// call do; every other core verb does not.
 func recordsOutput(step hatua.Step) bool {
 	if _, call := hatua.BlockIDOf(step.Use); call {
 		return true
 	}
-	return step.Use == hatua.MappingVerb || !strings.HasPrefix(step.Use, corePrefix)
+	return step.Use == hatua.MappingVerb || step.Use == hatua.SignalVerb || !strings.HasPrefix(step.Use, corePrefix)
 }
 
 // traced traces step as completed with output, and records the output.
@@ -462,7 +482,7 @@ func (b *boardRun) call(ctx context.Context, scope *Scope, step hatua.Step, path
 	callee := &boardRun{engine: b.engine, def: b.def, board: block.ID, handlers: b.handlers, trace: b.trace, at: path, persist: b.persist, walk: b.walk, runBranches: b.runBranches}
 	next, err := callee.steps(ctx, inner, block.Steps)
 	b.trace = callee.trace
-	if err != nil || next == flowEnd {
+	if err != nil || next == flowEnd || next == flowPark {
 		return next, err
 	}
 	output := callee.returned
@@ -835,7 +855,9 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 			b.persist.enterBranch(branch.walk, vars)
 			next, err := branch.stepsAt(ctx, scope.branch(vars), step.Branches[i].Steps, path)
 			b.trace, b.returned = branch.trace, branch.returned
-			if err != nil {
+			// A parked Branch merges nothing: its variables stay its own, in the
+			// fork's Vars, until a resume finishes it.
+			if err != nil || next == flowPark {
 				return next, err
 			}
 			vars.mergeInto(scope.vars)
@@ -1237,10 +1259,19 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 	}()
 	b.record.announce()
 	next, err := b.stepsAt(ctx, scope, step.Steps, path.pass(index))
-	b.record.endPass(b.walk, pass, err)
+	if next == flowPark {
+		b.record.parkPass(b.walk, pass)
+	} else {
+		b.record.endPass(b.walk, pass, err)
+	}
 	returned = true
 	return next, err
 }
+
+// maxTryAttempts is the most `attempts` a `core.try` runs, whatever
+// WithRepeatCeiling says: it keeps the conversion to int defined and every
+// retry budget, resolved or restored from a Store, finite.
+const maxTryAttempts = 1000
 
 // try runs a `core.try`: its body, again after a wait of `backoff_ms` for as
 // long as it fails and `attempts` allows, and its handler once the last
@@ -1261,17 +1292,21 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 // that completes handles the failure, and the run continues after the try; a
 // handler that fails fails the try with its own error.
 //
-// An uncatchable error — a cancelled run, a breached repeat ceiling, the
-// run's own `core.stop` at any depth of the body or of a Block it calls, the
-// run's own lost Session — is never retried and never handled: it leaves the
-// try at once, as does anything the body or the handler hands back that is
-// not a failure — a `core.end`, or a `core.return` ending the Block call the
-// try sits in. A `core.stop` or a lost Session a Handler returns from a run
+// An uncatchable error — a cancelled run, a breached repeat ceiling, a nested
+// try's `attempts` above maxTryAttempts, the run's own `core.stop` at any
+// depth of the body or of a Block it calls, the run's own lost Session — is
+// never retried and never handled: it leaves the try at once, as does anything
+// the body or the handler hands back that is not a failure — a `core.end`, or
+// a `core.return` ending the Block call the try sits in. A `core.stop` or a lost Session a Handler returns from a run
 // it started itself is a failure like any other. A run cancelled during a
 // wait between attempts stops with a *cancelError naming the try.
 //
-// `attempts` or `backoff_ms` that do not resolve fail the try before its body
-// runs, with a *StepError naming the try, which this try does not catch.
+// `attempts` or `backoff_ms` that do not resolve, or resolve to NaN or to
+// something other than a number or nothing, `attempts` above maxTryAttempts,
+// or an input the Run State cannot record, fail the try before its body runs,
+// with a *StepError naming the try. No `core.try` catches `attempts` above
+// maxTryAttempts; this try does not catch the others either, but one enclosing
+// it may.
 //
 // The try is traced once, after the region that completed it, with no output:
 // its failure is a binding for the handler, not something a later Step reads.
@@ -1282,28 +1317,66 @@ func (b *boardRun) runPass(ctx context.Context, scope *Scope, step hatua.Step, p
 //
 // A try the Run State holds as handling at path runs its handler again with
 // the failure it stored, resolving nothing and never running its body, the
-// record holding the try and its body as the handler started. Any
-// other try runs from its first attempt, with a fresh budget of `attempts`;
-// what its body already committed is replayed rather than run.
+// record holding the try and its body as the handler started. Any other try
+// carries on at the attempt the Run State stores for it, the first when it
+// stores none; what its body already committed is replayed rather than run.
+// `attempts` and `backoff_ms` are entered in the Run State as the try starts,
+// and a try the Run State holds them for runs against them, resolving neither:
+// a body that writes a variable either reads would otherwise retry against
+// another budget than the one the try started with.
 func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
-	if state, ok := b.persist.tryAt(path); ok && state.Handling {
+	state, stored := b.persist.tryAt(path)
+	if stored && state.Handling {
 		b.record.restore(b.walk, state.Record)
 		return b.handle(ctx, scope, step, path, state.Error)
 	}
-	fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
-	if err != nil {
-		return flowNext, b.fail(step, err)
+	attempts, backoffMS := min(state.Attempts, maxTryAttempts), state.BackoffMS
+	if attempts > 0 {
+		// A try resolves no fields to an empty map, which round-trips through
+		// encoding/json as none at all; without the empty map the resumed
+		// record's input differs from the uninterrupted run's.
+		input := state.Input
+		if input == nil {
+			input = map[string]any{}
+		}
+		b.record.input(b.walk, step, input)
+	} else {
+		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		// maxTryAttempts bounds how long one try may hold its worker, and keeps
+		// the conversion to int defined on every platform. It is checked before
+		// recordable, whose error an enclosing try catches: the Run State cannot
+		// record an infinite `attempts`, which is above the limit too.
+		n, err := numberField(fields, "attempts")
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		if n > maxTryAttempts {
+			return flowNext, b.fail(step, &attemptsLimitError{attempts: n})
+		}
+		backoffField, err := numberField(fields, "backoff_ms")
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		if err := b.persist.recordable(fields, b.engine.byUse[step.Use]); err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		b.record.input(b.walk, step, fields)
+		attempts = int(max(1, n))
+		backoffMS = min(max(0, backoffField), 1e18)
+		b.persist.enterTry(path, attempts, backoffMS, masked(fields, b.engine.byUse[step.Use]))
 	}
-	b.record.input(b.walk, step, fields)
-	attempts := max(1, int(numberField(fields, "attempts")))
-	backoff := milliseconds(int64(min(max(0, numberField(fields, "backoff_ms")), 1e18)))
+	backoff := milliseconds(int64(backoffMS))
 
 	b.persist.enterBody(b.walk, path)
 	defer b.persist.leaveBody(b.walk, path)
 	var failure error
-	for attempt := 1; ; attempt++ {
-		if attempt > 1 {
-			b.persist.retry(b.walk, path)
+	start := max(1, state.Attempt)
+	for attempt := start; ; attempt++ {
+		if attempt > start {
+			b.persist.retry(b.walk, path, attempt)
 		}
 		b.record.attempt(b.walk, step)
 		next, err := b.stepsAt(ctx, scope.nested(), step.Steps, path)
@@ -1350,10 +1423,23 @@ func (b *boardRun) handle(ctx context.Context, scope *Scope, step hatua.Step, pa
 	return flowNext, b.complete(ctx, step, path, nil)
 }
 
-// numberField is the number a resolved field holds, or 0 when it holds none.
-func numberField(fields map[string]any, key string) float64 {
-	n, _ := expressions.Normalize(fields[key]).(float64)
-	return n
+// numberField is the number a resolved field holds, or 0 when it is absent or
+// resolves to nil, as a blank Template does. NaN or a value of any other type
+// is an error naming the field, not a field left empty. The type is checked
+// before Normalize, which walks the whole of a list or an object.
+func numberField(fields map[string]any, key string) (n float64, err error) {
+	value := fields[key]
+	if value == nil {
+		return n, nil
+	}
+	if t := expressions.TypeOf(value); t != expressions.TypeNumber {
+		return n, fmt.Errorf("runner: %s is %s, not a number", key, t)
+	}
+	n = expressions.Normalize(value).(float64)
+	if math.IsNaN(n) {
+		return n, fmt.Errorf("runner: %s is not a number", key)
+	}
+	return n, nil
 }
 
 // wait blocks for d, the wait between a try's attempts or a Step's, or until
@@ -1510,4 +1596,144 @@ func (b *boardRun) mapping(ctx context.Context, scope *Scope, step hatua.Step, p
 	}
 	scope.RecordOutput(step.ID, out)
 	return b.complete(ctx, step, path, out)
+}
+
+// waitUntil runs a `core.wait`: it parks the run until its wake time, its
+// `for` milliseconds after the Runner's clock as the Step first runs, or its
+// `until` instant. A wake time not after the Runner's clock completes the Step
+// at once, recording no output; a later one is entered in the Run State and
+// parks the run on it.
+//
+// A wait the Run State holds as parked at path reads its wake time as stored,
+// resolving nothing, so the wake time is computed once however often the run
+// resumes: it completes once the Runner's clock has reached that time, and
+// parks the run again on the same time otherwise.
+//
+// A field that does not resolve fails the Step with a *StepError whose Err is
+// a *TemplateError naming it, and a `for` that is not a number above zero, or
+// an `until` that is not a date and time with an offset, with a *StepError
+// saying so.
+func (b *boardRun) waitUntil(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
+	now := b.engine.wakeClock()
+	wait, parked := b.persist.waitAt(path)
+	if !parked {
+		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		b.record.input(b.walk, step, fields)
+		wake, err := wakeTime(fields, now)
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		wait = WaitState{Wake: wake, Input: masked(fields, b.engine.byUse[step.Use])}
+	} else {
+		b.record.input(b.walk, step, wait.Input)
+	}
+	if wait.Wake.After(now) {
+		b.persist.parkAt(path, wait)
+		return flowPark, nil
+	}
+	return flowNext, b.complete(ctx, step, path, nil)
+}
+
+// wakeTime is the instant a `core.wait` whose fields resolved to fields wakes
+// at, its `for` counted from now: its `until` when that is set, and its `for`
+// otherwise.
+func wakeTime(fields map[string]any, now time.Time) (time.Time, error) {
+	switch until := fields["until"].(type) {
+	case time.Time:
+		return until, nil
+	case string:
+		if until != "" {
+			if !expressions.ValidInstantText(until) {
+				return time.Time{}, fmt.Errorf("runner: until %q is not a date and time with an offset", until)
+			}
+			// ValidInstantText accepts a lower-case "t" and "z", which
+			// time.Parse refuses; upper-casing touches nothing else in RFC 3339.
+			return time.Parse(time.RFC3339, strings.ToUpper(until))
+		}
+	}
+	return after(now, fields["for"], "for")
+}
+
+// after is now plus value, a number of milliseconds above zero, or an error
+// naming field when value is anything else.
+func after(now time.Time, value any, field string) (time.Time, error) {
+	ms, ok := expressions.Normalize(value).(float64)
+	if !ok || !(ms > 0) {
+		return time.Time{}, fmt.Errorf("runner: %s is %s, not a number of milliseconds above zero", field, expressions.TypeOf(value))
+	}
+	// Nanosecond precision rounded up: a fractional millisecond is a wait of
+	// that length, never none. The clamp, the largest float64 below 2^63,
+	// saturates at the longest Duration and keeps the conversion defined.
+	d := time.Duration(math.Ceil(min(ms*float64(time.Millisecond), math.Nextafter(float64(math.MaxInt64), 0))))
+	return now.Add(d), nil
+}
+
+// awaitSignal runs a `core.signal`: it consumes the oldest Signal in the run's
+// inbox named by its `name`, recording `{payload: …}`, the Signal's payload or
+// an empty object, under `steps.<id>`, or parks the run until one arrives. The
+// Signal is consumed by the commit of the Step's success, so a commit the
+// Store refuses leaves it for the next attempt and one it accepts leaves
+// nothing for a resume to consume again.
+//
+// A `timeout` sets a deadline, that many milliseconds after the Runner's clock
+// as the Step first runs. The name and the deadline are entered in the Run
+// State as the Step parks, and a signal the Run State holds as parked at path
+// reads them as stored, resolving nothing. Once the deadline has passed with
+// no matching Signal in the inbox the Step fails with a *StepError whose Err
+// is a *SignalTimeoutError, which a `core.try` catches; a Signal in the inbox
+// wins over a deadline that has passed. A resume finding neither parks the run
+// again on the same condition.
+//
+// A field that does not resolve fails the Step with a *StepError whose Err is
+// a *TemplateError naming it, and an empty name, or a `timeout` that is not a
+// number above zero, with a *StepError saying so. An inbox the Session cannot
+// read loses the run's Session.
+func (b *boardRun) awaitSignal(ctx context.Context, scope *Scope, step hatua.Step, path Path) (flow, error) {
+	now := b.engine.wakeClock()
+	wait, parked := b.persist.waitAt(path)
+	if !parked {
+		fields, err := scope.ResolveStep(step, b.engine.byUse[step.Use])
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
+		b.record.input(b.walk, step, fields)
+		name, _ := fields["name"].(string)
+		if name == "" {
+			return flowNext, b.fail(step, errors.New("runner: the signal name is empty"))
+		}
+		wait = WaitState{Signal: name, Input: masked(fields, b.engine.byUse[step.Use])}
+		if timeout := fields["timeout"]; timeout != nil {
+			if wait.Wake, err = after(now, timeout, "timeout"); err != nil {
+				return flowNext, b.fail(step, err)
+			}
+		}
+	} else {
+		b.record.input(b.walk, step, wait.Input)
+	}
+	inbox, err := b.persist.inbox(ctx)
+	if err != nil {
+		return flowNext, b.fail(step, err)
+	}
+	for _, entry := range inbox {
+		if entry.Name != wait.Signal {
+			continue
+		}
+		payload := copyMap(normalizeMap(entry.Payload))
+		if payload == nil {
+			payload = map[string]any{}
+		}
+		output := map[string]any{"payload": payload}
+		b.persist.consume(entry.ID)
+		scope.RecordOutput(step.ID, output)
+		return flowNext, b.complete(ctx, step, path, output)
+	}
+	if !wait.Wake.IsZero() && !wait.Wake.After(now) {
+		b.persist.dropWait(path)
+		return flowNext, b.fail(step, &SignalTimeoutError{Signal: wait.Signal})
+	}
+	b.persist.parkAt(path, wait)
+	return flowPark, nil
 }
