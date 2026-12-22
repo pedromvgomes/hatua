@@ -20,7 +20,7 @@ if (!RELEASE.test(release)) {
 }
 
 const url = `https://data.iana.org/time-zones/releases/tzdata${release}.tar.gz`
-const response = await fetch(url)
+const response = await fetch(url, { redirect: 'error' })
 if (!response.ok) throw new Error(`${url}: HTTP ${response.status}`)
 const archive = Buffer.from(await response.arrayBuffer())
 
