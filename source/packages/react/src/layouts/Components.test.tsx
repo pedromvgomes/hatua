@@ -421,6 +421,8 @@ describe('Components', () => {
       ],
     ],
     ['has a readable Component beside a junk entry', [null, CATALOGUE[0]]],
+    ['holds a trigger beside an entry of unknown kind', [CATALOGUE[1], { kind: 'mystery' }]],
+    ['holds a trigger beside null', [CATALOGUE[1], null]],
   ])('says nothing about kind when the catalogue %s', async (_, entries) => {
     mount(<Components />, { loadManifests: async () => entries as unknown as Manifest[] })
 
