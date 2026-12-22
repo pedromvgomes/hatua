@@ -2241,6 +2241,28 @@ func TestEngineTryFailsBeforeItsBodyOnANaNAttemptsOrBackoff(t *testing.T) {
 	}
 }
 
+func TestEngineTryFailsBeforeItsBodyOnANonNumericAttemptsOrBackoff(t *testing.T) {
+	for _, with := range []string{"{ attempts: true }", "{ attempts: 2, backoff_ms: [1] }"} {
+		t.Run(with, func(t *testing.T) {
+			rec := &recorder{}
+			engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
+			def := loadDefinition(t, tryDefinition(with, lookupBody))
+
+			run, _, _, err := runUnchecked(t, engine, def)
+			var stepErr *StepError
+			if !errors.As(err, &stepErr) || stepErr.StepID != "guard" {
+				t.Fatalf("err = %v, want a *StepError at guard", err)
+			}
+			if !strings.Contains(err.Error(), "not a number") {
+				t.Fatalf("err = %v, want it to say the field is not a number", err)
+			}
+			if len(run.trace) != 0 || len(rec.verbs()) != 0 {
+				t.Fatalf("trace = %v, handlers called = %v; want neither the body nor the handler run", run.trace, rec.verbs())
+			}
+		})
+	}
+}
+
 func TestEngineTryAttemptsAreNotBoundedByTheRepeatCeiling(t *testing.T) {
 	rec := &recorder{}
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy"), errors.New("busy")), WithRepeatCeiling(2))

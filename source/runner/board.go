@@ -1301,8 +1301,9 @@ const maxTryAttempts = 1000
 // it started itself is a failure like any other. A run cancelled during a
 // wait between attempts stops with a *cancelError naming the try.
 //
-// `attempts` or `backoff_ms` that do not resolve, `attempts` above
-// maxTryAttempts or NaN, a NaN `backoff_ms`, or an input the Run State cannot
+// `attempts` or `backoff_ms` that do not resolve or resolve to something
+// other than a number or nothing, `attempts` above maxTryAttempts or NaN, a
+// NaN `backoff_ms`, or an input the Run State cannot
 // record, fail the try before its body runs, with a *StepError naming the
 // try, which this try does not catch.
 //
@@ -1349,11 +1350,17 @@ func (b *boardRun) try(ctx context.Context, scope *Scope, step hatua.Step, path 
 		// maxTryAttempts bounds how long one try may hold its worker, and keeps
 		// the conversion to int defined on every platform; the negated
 		// comparison refuses NaN too.
-		n := numberField(fields, "attempts")
+		n, err := numberField(fields, "attempts")
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
 		if !(n <= maxTryAttempts) {
 			return flowNext, b.fail(step, fmt.Errorf("runner: attempts %v is above the most attempts of %d", n, maxTryAttempts))
 		}
-		backoffField := numberField(fields, "backoff_ms")
+		backoffField, err := numberField(fields, "backoff_ms")
+		if err != nil {
+			return flowNext, b.fail(step, err)
+		}
 		if math.IsNaN(backoffField) {
 			return flowNext, b.fail(step, errors.New("runner: backoff_ms is not a number"))
 		}
@@ -1417,10 +1424,19 @@ func (b *boardRun) handle(ctx context.Context, scope *Scope, step hatua.Step, pa
 	return flowNext, b.complete(ctx, step, path, nil)
 }
 
-// numberField is the number a resolved field holds, or 0 when it holds none.
-func numberField(fields map[string]any, key string) float64 {
-	n, _ := expressions.Normalize(fields[key]).(float64)
-	return n
+// numberField is the number a resolved field holds, or 0 when it is absent or
+// resolves to nil, as a blank Template does. A value of any other type is an
+// error naming the field, not a field left empty.
+func numberField(fields map[string]any, key string) (float64, error) {
+	value := fields[key]
+	if value == nil {
+		return 0, nil
+	}
+	n, ok := expressions.Normalize(value).(float64)
+	if !ok {
+		return 0, fmt.Errorf("runner: %s is %s, not a number", key, expressions.TypeOf(value))
+	}
+	return n, nil
 }
 
 // wait blocks for d, the wait between a try's attempts or a Step's, or until
