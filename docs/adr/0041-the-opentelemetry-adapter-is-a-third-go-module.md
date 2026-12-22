@@ -46,6 +46,10 @@ once the `hatua.dev` registry lists `runner-otel` at that directory. Until it do
   `GO_MODULES`, `go.work` and `.toleo.yaml`, which name the modules they know.
 - The adapter cannot be released before `go.vipengele.org/telemetry/core` has released the start
   and end form it requires, and a `go.mod` here carries no `replace`.
+- The adapter is released with the runner whenever its code or tests use runner API that no runner
+  tag carries. toleo selects both by default and moves the adapter's `require`; a release that leaves
+  `source/runner` out keeps the `require` at the last released runner, and the build stage
+  (`make go-check` with `GOWORK=off`) refuses the adapter before it is tagged.
 
 ## Trace identity
 
