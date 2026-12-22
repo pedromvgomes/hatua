@@ -49,9 +49,9 @@
 #   when the module shipped.
 #
 # A Go module ships by being tagged. The go command resolves it through go-vanity
-# (vipengele/go-vanity), which points `hatua.dev/go` and `hatua.dev/runner` at this repository's
-# source/sdk/go and source/runner, so the module's tag, `source/sdk/go/vX.Y.Z`, is the release and
-# there is nothing left to push.
+# (vipengele/go-vanity), which points `hatua.dev/go`, `hatua.dev/runner` and `hatua.dev/runner-otel`
+# at this repository's source/sdk/go, source/runner and source/runner/otel, so the module's tag,
+# `source/sdk/go/vX.Y.Z`, is the release and there is nothing left to push.
 #
 # An npm package is published by trusted publishing: npm exchanges the job's OIDC token for a
 # short-lived publish credential, and no npm secret exists in this repository. A trusted publisher

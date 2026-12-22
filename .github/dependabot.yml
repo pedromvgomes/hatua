@@ -109,3 +109,21 @@ updates:
     cooldown:
       default-days: 7
     open-pull-requests-limit: 25
+
+  # The runner's OpenTelemetry adapter, a module of its own (ADR-0041). toleo
+  # moves its requirements on hatua.dev/go and hatua.dev/runner when it
+  # releases them, so this entry is for its other dependencies.
+  - package-ecosystem: "gomod"
+    directory: "/source/runner/otel"
+    schedule:
+      interval: "weekly"
+    # Dependabot's commit message is also its PR title, and PRs are
+    # squash-merged, so the prefix is what keeps dependency updates inside
+    # Conventional Commits. `include: scope` appends the dependency scope,
+    # producing e.g. `build(deps): bump …`.
+    commit-message:
+      prefix: "build"
+      include: scope
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 25

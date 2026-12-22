@@ -39,6 +39,7 @@ jobs:
           cache-dependency-path: |
             source/sdk/go/go.sum
             source/runner/go.sum
+            source/runner/otel/go.sum
 
       - run: make install
 

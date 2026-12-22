@@ -42,11 +42,12 @@ jobs:
           cache-dependency-path: |
             source/sdk/go/go.sum
             source/runner/go.sum
+            source/runner/otel/go.sum
 
       - run: make install
 
-      # A release pull request names an SDK version that is tagged only once it merges, and the
-      # runner's go.mod check reads it from the proxy toleo sets up.
+      # A release pull request names Go module versions that are tagged only once it merges, and the
+      # go.mod check of a module requiring one reads it from the proxy toleo sets up.
       - uses: ./.github/actions/toleo
 
       # COVERAGE makes the suites write their reports, and COVERAGE_STAGE is where the target
