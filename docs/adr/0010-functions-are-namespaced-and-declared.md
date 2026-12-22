@@ -33,7 +33,8 @@ warns you, because the import *looks* unused. In Go the reason is plainer: a reg
 
 **A namespace-and-name collision is a loud error at merge time.** Either silent winner is a workflow
 that behaves differently depending on which registry was built first, and neither is discoverable
-from the workflow.
+from the workflow. A **Function** declared at several versions is not a collision with itself: the
+definition's **Function Lock** says which runs, and a name still has one owner (ADR-0041).
 
 ## A third manifest kind
 

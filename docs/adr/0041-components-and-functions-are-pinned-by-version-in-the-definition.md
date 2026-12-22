@@ -58,6 +58,20 @@ omitted when nothing is called. Signature checks and the function picker use the
 The designer maintains it: a new call adds its entry at the latest version, and an entry nothing
 calls is dropped.
 
+**A call is one the runner would evaluate.** The lock covers the calls in the **Templates** that are
+evaluated: the fields a **Component Manifest** makes mappable, a **Branch**'s `when`, a **Repeat**'s
+`until`, what a **Block** call passes and returns, and every **Variable**'s initial value, which both
+validators check like any other Template. Text that merely looks like an **Expression** in a literal
+field is the handler's, and is not locked.
+
+**A name has one owner.** Uniqueness is by name and version, but a **Host** declares no version of a
+core Function's name, so a later core version has nothing to collide with.
+
+**The designer drops an entry only when it can see every call.** While a Template does not parse, a
+Step's Component is not declared, or the manifest set is not loaded, reconciliation adds what it can
+and removes nothing: an entry dropped then comes back at the latest version, which changes what
+runs.
+
 **The runner checks what it runs.** On Run and Resume it refuses a Step whose `verb@N` has no
 handler or built-in, a `core` **Trigger** version it does not implement, and any Function Lock
 violation. A Host `component.*` Trigger starts runs from the Host's side, so honouring its version
