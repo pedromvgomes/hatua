@@ -255,7 +255,7 @@ export const coreManifests: readonly Manifest[] = [
   {
     kind: 'trigger',
     use: 'core.manual@1',
-    name: 'Run manually',
+    name: 'Run by hand',
     group: 'Built-in',
     blurb: 'Start the workflow by hand, with the values you fill in.',
     fields: [
@@ -278,7 +278,7 @@ export const coreManifests: readonly Manifest[] = [
     fields: [
       {
         k: 'cron',
-        label: 'Schedule',
+        label: 'Cron',
         kind: 'mono',
         req: true,
         ph: '0 7 * * 1-5',
@@ -286,7 +286,7 @@ export const coreManifests: readonly Manifest[] = [
       },
       {
         k: 'timezone',
-        label: 'Time zone',
+        label: 'Timezone',
         kind: 'text',
         ph: 'UTC',
         hint: 'The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.',

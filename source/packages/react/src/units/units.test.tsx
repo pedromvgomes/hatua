@@ -1,6 +1,6 @@
 import type { Band, Join, Nest, Rect } from '@hatua/layout'
 import { hasMeta, heightOf, LAYOUT } from '@hatua/layout'
-import type { Manifest, Step } from '@hatua/schema'
+import { coreManifests, type Manifest, type Step } from '@hatua/schema'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { boxOf } from './box'
@@ -42,6 +42,35 @@ const container: Step = {
   steps: [leaf],
   handler: [],
 }
+
+describe('a core verb', () => {
+  const card = (use: string, manifest?: Manifest) =>
+    render(<NodeCard step={{ id: 's9', use, with: {} }} rect={rect} manifest={manifest} />)
+      .container
+
+  it.each(coreManifests.map((manifest) => [manifest.use, manifest] as const))(
+    'draws a glyph for %s, with its manifest or without',
+    (use, manifest) => {
+      expect(card(use, manifest).querySelector(`[data-glyph="${use}"] path`)).not.toBeNull()
+      expect(card(use).querySelector(`[data-glyph="${use}"] path`)).not.toBeNull()
+    },
+  )
+
+  it('gives way to the icon its manifest names, and returns if that fails to load', () => {
+    const manifest = { ...(coreManifests[0] as Manifest), icon: '/icons/branch.svg' }
+    const container = card(manifest.use, manifest)
+    const image = container.querySelector('img') as HTMLImageElement
+    expect(image.getAttribute('src')).toBe('/icons/branch.svg')
+    expect(container.querySelector('[data-glyph]')).toBeNull()
+
+    fireEvent.error(image)
+    expect(container.querySelector('[data-glyph]')).not.toBeNull()
+  })
+
+  it('is the only kind of verb that has one', () => {
+    expect(card(leaf.use, FETCH).querySelector('[data-glyph]')).toBeNull()
+  })
+})
 
 describe('boxOf', () => {
   it('puts a box exactly where the Rect says', () => {

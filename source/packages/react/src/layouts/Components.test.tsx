@@ -86,7 +86,7 @@ describe('Components', () => {
     for (const manifest of core) expect(group.getByText(manifest.name)).toBeDefined()
 
     // The core Triggers are in the same catalogue and belong to the Workflow tab.
-    expect(screen.queryByText('Run manually')).toBeNull()
+    expect(screen.queryByText('Run by hand')).toBeNull()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('searchbox')).toBeDefined()
   })
@@ -253,12 +253,29 @@ describe('Components', () => {
 
     // `icon` is a URL, so it has to reach an <img src>. Treating it as a name
     // from an icon set would never resolve to a picture, because Hatua ships
-    // none.
+    // none for a Host's components.
     const image = container.querySelector('img') as HTMLImageElement
     expect(image.getAttribute('src')).toBe('/icons/mail.svg')
     // Decorative: the name is right beside it, and announcing it twice helps
     // nobody.
     expect(image.getAttribute('alt')).toBe('')
+  })
+
+  it('draws a glyph on each core row, and the manifest icon where one is named', async () => {
+    const branch = coreManifests.find((manifest) => manifest.use === 'core.fork@1') as Manifest
+    mount(<Components />, {
+      loadManifests: async () => [{ ...branch, icon: '/icons/branch.svg' }],
+    })
+
+    const heading = await screen.findByRole('heading', { name: 'Built-in' })
+    const rows = within(heading.parentElement as HTMLElement).getAllByRole('listitem')
+    for (const row of rows) {
+      const declared = within(row).queryByText(branch.name)
+      expect(row.querySelector('img')?.getAttribute('src') ?? null).toBe(
+        declared ? '/icons/branch.svg' : null,
+      )
+      expect(row.querySelector('[data-glyph]') === null).toBe(declared !== null)
+    }
   })
 
   it('draws a neutral placeholder when a manifest declares no icon', async () => {

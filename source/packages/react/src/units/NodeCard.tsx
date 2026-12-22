@@ -23,7 +23,7 @@ export interface NodeCardProps {
    * The Component Manifest for this Step's verb, when the Host serves one.
    *
    * What it decides: the icon, and the chips. A verb no manifest declares draws
-   * the neutral coin and no meta row — the same answer `heightOf` gives, so the
+   * no meta row, and the neutral coin unless it is a core verb — the same answer `heightOf` gives, so the
    * card's height and its contents cannot come apart.
    */
   manifest?: Manifest
@@ -215,7 +215,7 @@ export function NodeCard({
             <circle cx="2" cy="12" r="1" />
           </svg>
 
-          <IconCoin manifest={manifest} />
+          <IconCoin manifest={manifest} use={step.use} />
 
           <button
             type="button"

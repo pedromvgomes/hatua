@@ -10,7 +10,7 @@
 # spends a word only somebody who has written code knows.
 #
 # No entry carries an icon. `icon` is a URL a Host serves, and Hatua serves
-# nothing; a manifest with no icon is drawn with a neutral placeholder.
+# nothing; the designer draws its own glyph for each core verb.
 #
 # The schema has no `default` on a field. Where a field's absence means a value,
 # the hint says which and the placeholder shows it, and a runner reading the
@@ -246,7 +246,7 @@ components:
   # of anything.
   - kind: trigger
     use: core.manual@1
-    name: Run manually
+    name: Run by hand
     group: Built-in
     blurb: Start the workflow by hand, with the values you fill in.
     fields:
@@ -264,13 +264,13 @@ components:
     blurb: Start the workflow at set times.
     fields:
       - k: cron
-        label: Schedule
+        label: Cron
         kind: mono
         req: true
         ph: "0 7 * * 1-5"
         hint: "Minute, hour, day of month, month and day of week — for example, 0 7 * * 1-5 runs at 7:00 on weekdays."
       - k: timezone
-        label: Time zone
+        label: Timezone
         kind: text
         ph: UTC
         hint: The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.

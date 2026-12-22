@@ -231,7 +231,7 @@ describe('the ports it needs', () => {
     expect(await screen.findByDisplayValue('Every morning')).toBeDefined()
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
-      'Run manually',
+      'Run by hand',
       'On a schedule',
     ])
     expect(screen.getByDisplayValue('digest_to')).toBeDefined()
@@ -440,7 +440,7 @@ describe('triggers', () => {
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'On a schedule',
       'When mail arrives',
-      'Run manually',
+      'Run by hand',
       'On a schedule',
     ])
 
@@ -544,7 +544,7 @@ describe('triggers', () => {
     const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
     expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
       'component.mail.received',
-      'Run manually',
+      'Run by hand',
       'On a schedule',
     ])
 
