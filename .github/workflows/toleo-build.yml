@@ -147,7 +147,7 @@ jobs:
           set -euo pipefail
           path="$(go mod edit -json "${MODULE}/go.mod" | jq -r .Module.Path)"
           repo="https://github.com/${REPO}"
-          if ! page="$(curl --fail --silent --show-error --location --proto '=https' --retry 3 "https://${path}?go-get=1")" ||
+          if ! page="$(curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 30 "https://${path}?go-get=1")" ||
             ! sed -n 's/.*<meta name="go-import" content="\([^"]*\)".*/\1/p' <<< "$page" |
               grep -qxF -e "${path} git ${repo} ${MODULE}" -e "${path} git ${repo}.git ${MODULE}"; then
             echo "::error::${path} is not served from ${MODULE}: vipengele/go-vanity must list the module at that directory before it can be released"
