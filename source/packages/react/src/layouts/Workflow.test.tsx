@@ -1581,6 +1581,19 @@ describe('the core Triggers’ own editors', () => {
     expect(await written(source)).toContain('k: new_input_2')
   })
 
+  it('moves focus to a new input once, and leaves it where the person takes it', async () => {
+    const source = host(manual(''))
+    mount(source)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add input' }))
+    const label = await box('Label of input 1')
+    label.focus()
+    type(label, 'Order number')
+
+    expect(await written(source)).toContain('label: Order number')
+    expect(document.activeElement).toBe(label)
+  })
+
   it('removes the input at that position and puts focus on Add input', async () => {
     // A blank entry holds position 1, which `manualInputs` would not count.
     const source = host(
