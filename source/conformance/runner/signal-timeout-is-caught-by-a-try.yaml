@@ -27,7 +27,11 @@ workflow:
       steps:
         - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
       handler:
-        - { id: warn, use: component.mail.send@1, with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" } }
+        - {
+            id: warn,
+            use: component.mail.send@1,
+            with: { to: "{{steps.guard.error.type}}|{{steps.guard.error.step}}" },
+          }
 
 host:
   component.mail.send@1:

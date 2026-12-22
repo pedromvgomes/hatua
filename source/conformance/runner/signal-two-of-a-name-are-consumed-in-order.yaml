@@ -25,7 +25,11 @@ workflow:
     - { id: pause, use: core.wait@1, with: { for: 1000 } }
     - { id: first, use: core.signal@1, with: { name: go } }
     - { id: second, use: core.signal@1, with: { name: go } }
-    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.first.payload.n}} then {{steps.second.payload.n}}" } }
+    - {
+        id: notify,
+        use: component.mail.send@1,
+        with: { to: "{{steps.first.payload.n}} then {{steps.second.payload.n}}" },
+      }
 
 host:
   component.mail.send@1:
