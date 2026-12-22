@@ -56,7 +56,7 @@ const doc = (overrides: Partial<WorkflowDefinition> = {}): WorkflowDefinition =>
   name: 'W',
   version: 1,
   status: 'draft',
-  triggers: [{ id: 'nightly', use: 'core.schedule@1' }],
+  triggers: [{ id: 'nightly', use: 'core.schedule@1', with: { cron: '0 7 * * 1-5' } }],
   vars: [{ key: 'digest_to', t: 'text', value: 'me@dane.dev' }],
   steps: [],
   ...overrides,

@@ -95,7 +95,8 @@ var errRunStopped = errors.New("runner: run has stopped")
 //     of the list it stored: *InvalidRunStateError;
 //   - the definition is refused as Run refuses it: *InvalidDefinitionError,
 //     *UnsupportedStepError, *MissingHandlersError
-//     or *UnsafeIDError;
+//     or *UnsafeIDError, except that a diagnostic about a schedule Trigger's
+//     cron or time zone refuses no resume;
 //   - a Branch of a concurrent fork in progress holds progress whose writes
 //     to variables cannot be re-derived: *UnresumableBranchError (see
 //     "What is resumable" below).
@@ -376,7 +377,7 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 	if err := validLoops(def, runID, state.Loops); err != nil {
 		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
-	handlers, err := e.check(def)
+	handlers, err := e.check(def, true)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, err
 	}

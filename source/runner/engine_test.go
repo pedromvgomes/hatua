@@ -2084,7 +2084,7 @@ func TestEngineLoopBodyOutputsAreNotReadableAfterTheLoop(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := &recorder{}
 			engine := loopEngine(t, rec)
-			handlers, err := engine.check(loadDefinition(t, tc.def))
+			handlers, err := engine.check(loadDefinition(t, tc.def), false)
 			if err != nil {
 				t.Fatalf("check: %v", err)
 			}
@@ -2674,7 +2674,7 @@ func TestEngineTryOutputsAreNotReadableAfterTheTry(t *testing.T) {
 	engine := tryEngine(t, rec, failingLookup(errors.New("busy")))
 	src := tryDefinition("{ attempts: 2 }", lookupBody)
 	def := loadDefinition(t, src)
-	handlers, err := engine.check(def)
+	handlers, err := engine.check(def, false)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}

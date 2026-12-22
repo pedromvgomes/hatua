@@ -799,7 +799,7 @@ type prepared struct {
 // the run's instant and the root variables. Submit holds a definition to the
 // same checks, so a run it queues is one Run would have started.
 func (e *engine) prepare(def hatua.Definition, in RunInput) (prepared, error) {
-	handlers, err := e.check(def)
+	handlers, err := e.check(def, false)
 	if err != nil {
 		return prepared{}, err
 	}
@@ -807,7 +807,7 @@ func (e *engine) prepare(def hatua.Definition, in RunInput) (prepared, error) {
 		if def, err = roundTrip(def, in.RunID); err != nil {
 			return prepared{}, err
 		}
-		if handlers, err = e.check(def); err != nil {
+		if handlers, err = e.check(def, false); err != nil {
 			return prepared{}, err
 		}
 	}
@@ -1121,12 +1121,20 @@ func seedValue(scope *Scope, v hatua.Variable) (any, error) {
 // Block it reaches through calls, at any depth; a Block nothing reaches never
 // runs, so it is not checked.
 //
+// resuming drops the validator's diagnostics about a schedule Trigger's cron
+// and time zone. They govern when a run starts, which a resumed run is past, so
+// refusing on them strands it, even over a schedule that did not start it.
+//
 // It returns the Handler for every Host verb on those Boards, looked up once,
 // so the run executes exactly the Handlers it checked.
-func (e *engine) check(def hatua.Definition) (map[string]Handler, error) {
+func (e *engine) check(def hatua.Definition, resuming bool) (map[string]Handler, error) {
 	validity := hatua.ValidateDefinition(def, e.manifests, hatua.Inputs{Context: e.context, Functions: e.hostSpecs})
-	if len(validity.All) > 0 {
-		return nil, &InvalidDefinitionError{Diagnostics: validity.All}
+	diagnostics := validity.All
+	if resuming {
+		diagnostics = slices.DeleteFunc(diagnostics, func(d hatua.Diagnostic) bool { return aboutSchedule(def, d) })
+	}
+	if len(diagnostics) > 0 {
+		return nil, &InvalidDefinitionError{Diagnostics: diagnostics}
 	}
 
 	boards := reachableBoards(def)
@@ -1168,6 +1176,15 @@ func (e *engine) check(def hatua.Definition) (map[string]Handler, error) {
 		return nil, &MissingHandlersError{Verbs: slices.Sorted(maps.Keys(missing))}
 	}
 	return handlers, nil
+}
+
+// aboutSchedule reports whether d is about the cron or time zone of one of
+// def's schedule Triggers.
+func aboutSchedule(def hatua.Definition, d hatua.Diagnostic) bool {
+	return (d.FieldKey == "cron" || d.FieldKey == "timezone") &&
+		slices.ContainsFunc(def.Triggers, func(t hatua.Trigger) bool {
+			return t.ID == d.TriggerID && t.Use == hatua.ScheduleVerb
+		})
 }
 
 // checkIDs refuses, with an *UnsafeIDError, the first id holding a Path

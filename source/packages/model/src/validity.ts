@@ -13,13 +13,14 @@ import {
   type Value,
   validate,
 } from '@hatua/expressions'
-import type {
-  Block,
-  ContextKey,
-  Declaration,
-  Manifest,
-  Step,
-  WorkflowDefinition,
+import {
+  type Block,
+  type ContextKey,
+  type Declaration,
+  type Manifest,
+  type Step,
+  timeZones,
+  type WorkflowDefinition,
 } from '@hatua/schema'
 import {
   blockIdOf,
@@ -39,6 +40,7 @@ import {
   withCoreManifests,
 } from './connections'
 import { type Diagnostic, raise } from './diagnostic'
+import { validCron } from './schedule'
 import { newScopeMemo, scopeFor, typeAtPath } from './scope'
 import {
   asMapping,
@@ -51,6 +53,7 @@ import {
   MANUAL_INPUTS_FIELD,
   MANUAL_VERB,
   repeatSlot,
+  SCHEDULE_VERB,
   SET_VAR_VERB,
   SIGNAL_VERB,
   slotsForStep,
@@ -135,9 +138,9 @@ const unfilled = (value: unknown): boolean => {
 }
 
 /**
- * Scalar absence for the waiting verbs' resume fields: absent, null, or a
- * whitespace-only string. Any other value, an empty list included, is supplied
- * and has to be a valid instant or duration.
+ * Scalar absence for the waiting verbs' resume fields and a schedule's cron:
+ * absent, null, or a whitespace-only string. Any other value, an empty list
+ * included, is supplied and has to be valid.
  */
 const resumeAbsent = (value: unknown): boolean =>
   value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
@@ -226,11 +229,21 @@ export function missingRequiredFields(
   }
 
   for (const trigger of doc.triggers ?? []) {
-    fromManifest(
-      { triggerId: trigger.id },
-      trigger.use,
-      (trigger.with ?? {}) as Record<string, unknown>,
-    )
+    const values = (trigger.with ?? {}) as Record<string, unknown>
+    const before = out.length
+    fromManifest({ triggerId: trigger.id }, trigger.use, values)
+
+    // Structural, as a set_var's fields are: a schedule needs a cron (ADR-0031)
+    // under a Host's manifest that omits, hides or leaves it optional.
+    if (
+      trigger.use === SCHEDULE_VERB &&
+      unfilled(own(values, 'cron')) &&
+      !out.slice(before).some(({ fieldKey }) => fieldKey === 'cron')
+    ) {
+      out.push(
+        raise('FIELD_REQUIRED', { triggerId: trigger.id, fieldKey: 'cron' }, { label: 'Schedule' }),
+      )
+    }
   }
 
   return out
@@ -808,6 +821,55 @@ function malformedInputs(
 }
 
 /**
+ * A `core.schedule` Trigger whose cron cannot be read or whose time zone is not
+ * one Hatua knows (ADR-0044).
+ *
+ * An absent cron is FIELD_REQUIRED's to report, and an absent or empty time zone
+ * means UTC. A zone of nothing but whitespace is not empty: a runner looks the
+ * name up as written. The Go SDK's `MalformedSchedules` raises the same sequence.
+ */
+export function malformedSchedules(doc: WorkflowDefinition): Diagnostic[] {
+  const out: Diagnostic[] = []
+  for (const trigger of doc.triggers ?? []) {
+    if (trigger.use !== SCHEDULE_VERB) continue
+    const values = (trigger.with ?? {}) as Record<string, unknown>
+    const cron = own(values, 'cron')
+    if (!resumeAbsent(cron) && (typeof cron !== 'string' || !validCron(cron))) {
+      out.push(raise('TRIGGER_SCHEDULE_CRON_INVALID', { triggerId: trigger.id, fieldKey: 'cron' }))
+    }
+    const zone = own(values, 'timezone') ?? ''
+    if (zone !== '' && (typeof zone !== 'string' || !timeZones.includes(zone))) {
+      out.push(
+        raise('TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN', { triggerId: trigger.id, fieldKey: 'timezone' }),
+      )
+    }
+  }
+  return out
+}
+
+/**
+ * What stops a `core.schedule` Trigger firing, for a caller with no catalogue: a
+ * missing cron, one that cannot be read, or an unknown time zone.
+ *
+ * `validateDefinition` raises all of these too, so a caller holding its answer
+ * must not add this one. Narrowing the document to its schedules is what lets
+ * the shared rules run against the schema's own manifests alone: nothing left in
+ * it is a component only a Host could declare.
+ */
+export function scheduleRules(doc: WorkflowDefinition): Diagnostic[] {
+  const schedules: WorkflowDefinition = {
+    ...doc,
+    triggers: (doc.triggers ?? []).filter((trigger) => trigger.use === SCHEDULE_VERB),
+    steps: [],
+    blocks: [],
+  }
+  return [
+    ...missingRequiredFields(schedules, withCoreManifests(new Map())),
+    ...malformedSchedules(schedules),
+  ]
+}
+
+/**
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *
@@ -1069,6 +1131,7 @@ export function validateDefinition(
     ...misplacedPolicies(doc),
     ...blockRules(doc),
     ...malformedTriggerInputs(doc),
+    ...malformedSchedules(doc),
     ...expressionRules(doc, manifests, inputs.context, inputs.functions),
     ...unresolvedConnections(doc),
     ...mismatchedConnections(doc, manifests, inputs.connections),
