@@ -595,6 +595,33 @@ func TestResumeRefusesARunItCannotCarryOn(t *testing.T) {
 	})
 }
 
+func TestResumeCarriesOnARunWhoseScheduleRunRefuses(t *testing.T) {
+	for name, with := range map[string]map[string]any{
+		"an unreadable cron":   {"cron": "@daily"},
+		"no cron":              {},
+		"an unknown time zone": {"cron": "0 7 * * *", "timezone": "Nowhere/Town"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			def := loadDefinition(t, flowDefinition)
+			def.Triggers = append(def.Triggers, hatua.Trigger{ID: "nightly", Use: hatua.ScheduleVerb, With: with})
+			rec := &recorder{}
+			store := NewMemoryStore()
+			engine, _ := storeEngine(t, standardHandlers(rec), store)
+			var invalid *InvalidDefinitionError
+			if _, err := engine.Run(context.Background(), def, startInput()); !errors.As(err, &invalid) {
+				t.Fatalf("Run = %v, want an *InvalidDefinitionError", err)
+			}
+
+			in := startInput()
+			storeRunState(t, store, def, RunState{RunID: in.RunID, Trigger: in.Trigger, Payload: in.Payload, Run: in.Run, Now: in.Now})
+			result, err := engine.Resume(context.Background(), "run_1")
+			if err != nil || result.Status != StatusSucceeded {
+				t.Fatalf("Resume = %s, %v; want succeeded", result.Status, err)
+			}
+		})
+	}
+}
+
 func TestResumeOfARunThatFailedRunsTheFailedStepAgain(t *testing.T) {
 	def := loadDefinition(t, flowDefinition)
 	store, _ := newSpyStore()

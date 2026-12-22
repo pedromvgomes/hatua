@@ -1909,7 +1909,7 @@ func TestRunWithAStoreChecksTheDefinitionItReloads(t *testing.T) {
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
 	def := loadDefinition(t, flowDefinition)
 	def.Steps[0].With["name"] = nullYAML("Ada")
-	if _, err := engine.check(def); err != nil {
+	if _, err := engine.check(def, false); err != nil {
 		t.Fatalf("check of the definition as given = %v, want it accepted", err)
 	}
 
