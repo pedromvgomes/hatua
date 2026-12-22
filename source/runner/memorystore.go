@@ -309,7 +309,7 @@ func (m *memorySession) Commit(ctx context.Context, expectedVersion int64, state
 	}
 	if run.schedule == ScheduleSucceeded {
 		run.inbox, run.delivered = nil, nil
-	} else if len(consumed) > 0 {
+	} else {
 		run.inbox = slices.DeleteFunc(run.inbox, func(e SignalEntry) bool { return consumed[e.ID] })
 	}
 	for _, entry := range entries {

@@ -1427,17 +1427,17 @@ func (b *boardRun) handle(ctx context.Context, scope *Scope, step hatua.Step, pa
 // resolves to nil, as a blank Template does. NaN or a value of any other type
 // is an error naming the field, not a field left empty. The type is checked
 // before Normalize, which walks the whole of a list or an object.
-func numberField(fields map[string]any, key string) (float64, error) {
+func numberField(fields map[string]any, key string) (n float64, err error) {
 	value := fields[key]
 	if value == nil {
-		return 0, nil
+		return n, nil
 	}
 	if t := expressions.TypeOf(value); t != expressions.TypeNumber {
-		return 0, fmt.Errorf("runner: %s is %s, not a number", key, t)
+		return n, fmt.Errorf("runner: %s is %s, not a number", key, t)
 	}
-	n := expressions.Normalize(value).(float64)
+	n = expressions.Normalize(value).(float64)
 	if math.IsNaN(n) {
-		return 0, fmt.Errorf("runner: %s is not a number", key)
+		return n, fmt.Errorf("runner: %s is not a number", key)
 	}
 	return n, nil
 }
