@@ -6,7 +6,10 @@ import {
   type Diagnostic,
   displayVerb,
   latestVersions,
+  MANUAL_INPUTS_FIELD,
+  MANUAL_VERB,
   parseUse,
+  SCHEDULE_VERB,
   type ScopeEntry,
 } from '@hatua/model'
 import {
@@ -18,28 +21,35 @@ import {
   type ManifestEntry,
   manifestsIn,
   type Trigger,
+  timeZones,
   type Variable,
 } from '@hatua/schema'
 import {
   addDeclaration,
   addTrigger,
+  addTriggerInput,
   addVariable,
   type ContractSide,
   declareConnection,
+  type EditCommand,
   type EditingState,
   isUsableName,
   type ManifestState,
   removeDeclaration,
   removeTrigger,
+  removeTriggerInput,
   removeVariable,
   renameBlock,
   renameDeclaration,
+  renameTriggerInput,
   renameVariable,
   sequence,
   setBlockName,
   setDeclarationLabel,
   setDeclarationType,
   setTriggerField,
+  setTriggerInputLabel,
+  setTriggerInputType,
   setTriggerName,
   setVariableType,
   setVariableValue,
@@ -54,6 +64,7 @@ import {
   useEffect,
   useId,
   useMemo,
+  useRef,
   useState,
   useSyncExternalStore,
 } from 'react'
@@ -63,8 +74,10 @@ import { cx } from '../primitives/classNames'
 import { Select } from '../primitives/Select'
 import { useEditingStore, useManifestStore, useValidationStore } from '../theme/HatuaProvider'
 import { useReadOnly } from '../theme/readOnly'
-import { RemoveButton } from '../units/RemoveButton'
-import { CommittedInput, Fields, splitByField } from './Fields'
+import { CommittedInput } from '../units/CommittedInput'
+import { DECLARED_TYPES, DeclarationRow, labelFor, mintKey } from '../units/DeclarationRow'
+import { NameInput, RowCard, RowField, RowSummary } from '../units/RowCard'
+import { Fields, splitByField } from './Fields'
 import styles from './Workflow.module.css'
 import css from './Workflow.module.css?inline'
 
@@ -92,7 +105,8 @@ import css from './Workflow.module.css?inline'
  *
  * ## The Triggers section is the surface, not the form
  *
- * A Trigger's fields are drawn by `<Fields>`, which is the same component the
+ * The core Triggers have editors of their own, chosen by verb. Any other
+ * Trigger's fields are drawn by `<Fields>`, which is the same component the
  * step editor mounts: the fields are declared by the same schema and differ
  * only in which key of the document they are written back to. So editing a
  * Trigger and editing a Step are one form, and where that form appears is a
@@ -377,8 +391,15 @@ export function Workflow({ className, board = null, onBoardRename, ...rest }: Wo
                   manifests={served}
                   problems={problems}
                   onAdd={(manifest) =>
-                    store?.apply(addTrigger({ use: manifest.use, name: declaredName(manifest) }))
+                    store?.apply(
+                      addTrigger({
+                        use: manifest.use,
+                        name: declaredName(manifest),
+                        with: manifest.use === SCHEDULE_VERB ? localZone() : undefined,
+                      }),
+                    )
                   }
+                  onEdit={(command) => store?.apply(command)}
                   onRemove={(id) => store?.apply(removeTrigger(id))}
                   connections={definition.connections ?? []}
                   scope={scope}
@@ -430,185 +451,6 @@ function Section({ heading, children }: { heading: string; children: ReactNode }
 }
 
 /**
- * One captioned control inside a row card.
- *
- * The caption is a `<span>` and **not** a `<label>`. Every control here already
- * carries an accessible name saying which row it belongs to — `Name of thread`,
- * `Type of digest_to` — and a real `<label>` would put four controls on one
- * panel all answering to "Name". So the caption is what a reader sees, the
- * `aria-label` is what a reader hears, and the first is a prefix of the second.
- *
- * Without it the rows are three boxes of identical shape: a key, a label and a
- * type read as one six-box run the moment a second row appears, and nothing on
- * screen says which box is which.
- */
-function RowField({
-  caption,
-  aside,
-  children,
-}: {
-  caption: string
-  /** A control belonging to the row rather than to the box — the bin. */
-  aside?: ReactNode
-  children: ReactNode
-}) {
-  return (
-    <div className={styles.field}>
-      <div className={styles.fieldHead}>
-        <span className={styles.label}>{caption}</span>
-        {aside}
-      </div>
-      {children}
-    </div>
-  )
-}
-
-/**
- * One row of the panel — a Trigger, a parameter, an output, a variable — as a
- * card that folds.
- *
- * **Folded, the row is one line and not just its name.** A contract with six
- * parameters is a page of boxes expanded and six lines folded, and a line
- * carrying only the name spends the width without answering the question the
- * user came with: the summary is `Thread · thread · text`, which is the whole
- * declaration. The canvas already says a Board's root this way — `2 params · 1
- * output` — so it is the panel agreeing with the map rather than a new idea.
- *
- * **Open by default.** Folding is a user managing clutter; a tab that opens
- * folded hides the editor from somebody who came to edit, and a Block with one
- * parameter would hide its only field for nothing.
- *
- * The state is the card's own. Nothing outside this panel draws a declaration,
- * so there is no second surface to keep in step — which is the whole reason the
- * canvas's collapse is lifted into `views/Build` and this is not. It resets
- * when the row's key changes, because the key is the React key: that is a row
- * somebody has just renamed and is still working on.
- *
- * The chevron is a button of its own rather than the whole header. The summary
- * holds a key a user may want to select, and text inside a button cannot be
- * selected — and an icon button with an `aria-label` is what the bin beside it
- * already is.
- */
-function RowCard({
-  title,
-  summary,
-  caption,
-  name,
-  note,
-  removeLabel,
-  onRemove,
-  children,
-}: {
-  /** Which row this is, for the fold and remove controls to name. */
-  title: string
-  /** The whole row on one line, for when it is folded. */
-  summary: ReactNode
-  /** The first field's caption, which the header carries while open. */
-  caption: string
-  /** The first field's control. */
-  name: ReactNode
-  /**
-   * What is wrong with this row, if anything.
-   *
-   * Outside the fold and not inside it: a folded row that hid its own
-   * diagnostic would let somebody tidy a problem off their screen, and the
-   * fold is for managing height rather than for silencing the checker.
-   *
-   * Given the fold's state, because a row whose body is on screen has somewhere
-   * better to put a diagnostic that names a field — under the control it is
-   * about — and a folded one has not. The invariant is what the row SAYS, not
-   * where it says it.
-   */
-  note?: ReactNode | ((open: boolean) => ReactNode)
-  removeLabel: string
-  onRemove: () => void
-  children?: ReactNode
-}) {
-  const readOnly = useReadOnly()
-  const [open, setOpen] = useState(true)
-  const bodyId = useId()
-
-  return (
-    <li className={styles.card}>
-      <div className={styles.cardHead}>
-        <button
-          type="button"
-          className={styles.disclosure}
-          aria-expanded={open}
-          // Only while the body exists. Pointing at an id that is not rendered
-          // gives a screen reader a region it cannot navigate to.
-          aria-controls={open ? bodyId : undefined}
-          aria-label={`Collapse ${title}`}
-          onClick={() => setOpen((was) => !was)}
-        >
-          {/*
-            Drawn rather than typed, for the reason the canvas's is: a Host
-            chooses the face this renders in and the theme's own draws `▾` at
-            four pixels wide. It turns to point at the row it is holding shut
-            instead of swapping for a second character, so the two states are
-            one shape at two angles.
-          */}
-          <svg
-            className={cx(styles.chevron, !open && styles.shut)}
-            viewBox="0 0 10 10"
-            width="10"
-            height="10"
-            focusable="false"
-            aria-hidden="true"
-          >
-            <path
-              d="M2 4 5 7 8 4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
-        </button>
-        {open ? <span className={styles.label}>{caption}</span> : summary}
-        {/* On the header's line rather than beside the box below, so the box
-            keeps the whole width — a key, a Template and a friendly name each
-            need it, and a bin in a second column takes 32px off every one. */}
-        {/* Not drawn once the session has ended: a bin exists only to change
-            the document, so an inert one is a control with nothing behind it.
-            What it would have removed stays readable. */}
-        {readOnly ? null : <RemoveButton label={removeLabel} onClick={onRemove} />}
-      </div>
-      {typeof note === 'function' ? note(open) : note}
-      {open ? (
-        <div id={bodyId} className={styles.cardBody}>
-          {name}
-          {children}
-        </div>
-      ) : null}
-    </li>
-  )
-}
-
-/**
- * A folded row on one line: what it is called, then what it is.
- *
- * The name gives way before the rest does. A long name is the half a reader
- * recognises from its start and can hover or unfold to finish; a key truncated
- * to nothing is the row losing the thing that identifies it.
- */
-function RowSummary({ name, meta, mono }: { name: string; meta: string; mono?: boolean }) {
-  return (
-    <p className={styles.summary}>
-      {/* `title` because a 304px panel cannot always hold three facts on one
-          line, and the name is the one that gives way: the key beside it is
-          what every call site writes, so the row stays identifiable while the
-          prose is a hover and an unfold away. */}
-      <span className={cx(styles.summaryName, mono && styles.mono)} title={name}>
-        {name}
-      </span>
-      <span className={styles.summaryMeta}>{meta}</span>
-    </p>
-  )
-}
-
-/**
  * Why a name cannot be used here, or `null` when it can.
  *
  * Two rules, one message at a time. The **shape** comes from `@hatua/schema`'s
@@ -631,75 +473,6 @@ const refuseName =
 /** A workflow's slug is a non-empty string and not an `identifier`; see `setWorkflowSlug`. */
 const refuseSlug = (next: string): string | null =>
   next.trim() === '' ? 'A workflow needs a slug.' : null
-
-/**
- * A name box that refuses a name the document cannot hold, and says so.
- *
- * Every command that writes a name throws on one it cannot use — a duplicate
- * key, or a name the schema's `identifier` refuses — and `EditingStore.apply`
- * turns a throw into a no-op. That is the right thing to do with a command
- * built against a tree that has moved on, and the wrong thing to do to a person
- * typing: the field appears to reject characters at random and says nothing
- * about why.
- *
- * So the box asks the same question the command will and declines to commit.
- * The name goes back to the one that is still true and the reason sits under
- * the field, which is the half that was missing: a box that reverts and says
- * nothing is indistinguishable from one that is broken.
- */
-function NameInput({
-  value,
-  refuse,
-  onCommit,
-  className,
-  ...rest
-}: {
-  value: string
-  /** Why the typed name cannot be used, or null. */
-  refuse: (next: string) => string | null
-  onCommit: (next: string) => void
-  label: string
-  mono?: boolean
-} & Omit<ComponentPropsWithRef<'input'>, 'value' | 'onChange' | 'onBlur'>) {
-  const readOnly = useReadOnly()
-  const [clash, setClash] = useState<string | null>(null)
-  const noteId = useId()
-
-  return (
-    // One element and not a fragment. Every row this sits in is a grid — a key
-    // box beside a bin button — so a loose message would take the bin's column
-    // and push it onto a line of its own.
-    <div className={cx(styles.unique, className)}>
-      <CommittedInput
-        {...rest}
-        disabled={readOnly}
-        // `aria-describedby` only while there is something to describe:
-        // pointing at an element that is not rendered describes nothing and
-        // gives a screen reader a dangling reference.
-        aria-describedby={clash ? noteId : rest['aria-describedby']}
-        aria-invalid={clash ? true : undefined}
-        value={value}
-        onCommit={(next) => {
-          const why = refuse(next)
-          if (why) {
-            setClash(why)
-            return
-          }
-          setClash(null)
-          onCommit(next)
-        }}
-      />
-      {clash ? (
-        // `role="status"` rather than `alert`: this is a correction to
-        // something the user is in the middle of, not an interruption, and the
-        // same line ADR-0009 draws for a Trigger that is not filled in.
-        <p className={styles.problems} id={noteId} role="status">
-          {clash}
-        </p>
-      ) : null}
-    </div>
-  )
-}
 
 /**
  * The name and the slug — of the workflow at the root Board, of the Block
@@ -787,6 +560,7 @@ function Triggers({
   onName,
   onField,
   onDeclareConnection,
+  onEdit,
 }: {
   triggers: readonly Trigger[]
   catalogue: ManifestState
@@ -800,6 +574,7 @@ function Triggers({
   onName: (id: string, name: string) => void
   onField: (id: string, key: string, value: string | number | boolean) => void
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
+  onEdit: (command: EditCommand) => void
 }) {
   const byUse = useMemo(
     () => new Map(manifests.map((manifest) => [manifest.use, manifest])),
@@ -844,6 +619,7 @@ function Triggers({
             onName={onName}
             onField={onField}
             onDeclareConnection={onDeclareConnection}
+            onEdit={onEdit}
           />
         ))}
       </ul>
@@ -930,6 +706,7 @@ function TriggerCard({
   onName,
   onField,
   onDeclareConnection,
+  onEdit,
 }: {
   trigger: Trigger
   manifest: Manifest | undefined
@@ -940,6 +717,7 @@ function TriggerCard({
   onName: (id: string, name: string) => void
   onField: (id: string, key: string, value: string | number | boolean) => void
   onDeclareConnection: (triggerId: string, key: string, name: string, ref: string) => void
+  onEdit: (command: EditCommand) => void
 }) {
   const readOnly = useReadOnly()
   const values = (trigger.with ?? {}) as Record<string, unknown>
@@ -1002,7 +780,23 @@ function TriggerCard({
         {displayVerb(trigger.use)} · {trigger.id}
       </p>
 
-      {manifest ? (
+      {/* The core Triggers have editors of their own, chosen by verb: neither
+          a list of declarations nor a time zone is a manifest field kind. */}
+      {trigger.use === MANUAL_VERB ? (
+        <ManualInputs
+          triggerId={trigger.id}
+          value={values[MANUAL_INPUTS_FIELD]}
+          problems={byField.get(MANUAL_INPUTS_FIELD)}
+          onEdit={onEdit}
+        />
+      ) : trigger.use === SCHEDULE_VERB ? (
+        <ScheduleFields
+          cron={values.cron}
+          zone={values.timezone}
+          problems={byField}
+          onChange={(key, next) => onField(trigger.id, key, next)}
+        />
+      ) : manifest ? (
         <Fields
           manifest={manifest}
           values={values}
@@ -1028,6 +822,221 @@ function TriggerCard({
   )
 }
 
+/** A value out of `with:`, which the document holds as anything, as a box shows it. */
+const shown = (value: unknown): string => {
+  if (value === undefined || value === null) return ''
+  return typeof value === 'object' ? JSON.stringify(value) : String(value)
+}
+
+const asMapping = (value: unknown): Record<string, unknown> | null =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
+
+/**
+ * A manual Trigger's inputs, read from `with.inputs` as the document holds it.
+ *
+ * The raw list and not `manualInputs()`, which drops an entry with no key: the
+ * commands address an input by its position in the document, and a blank row is
+ * one somebody is there to fill in.
+ */
+function ManualInputs({
+  triggerId,
+  value,
+  problems,
+  onEdit,
+}: {
+  triggerId: string
+  value: unknown
+  problems: readonly Diagnostic[] | undefined
+  onEdit: (command: EditCommand) => void
+}) {
+  const readOnly = useReadOnly()
+  const list: readonly unknown[] = Array.isArray(value) ? value : []
+  // `inputs:` with nothing under it is an empty list; anything else that is not
+  // a list is something the commands cannot add to.
+  const unlisted = value !== undefined && value !== null && !Array.isArray(value)
+  const keys = list.map((entry) => shown(asMapping(entry)?.k))
+
+  const lastKey = useRef<HTMLInputElement>(null)
+  const addButton = useRef<HTMLButtonElement>(null)
+  // Where focus goes once the list is the length an edit should leave it. A
+  // refused command leaves the length alone, and so leaves focus alone.
+  const wanted = useRef<{ length: number; target: 'key' | 'add' } | null>(null)
+  useEffect(() => {
+    const next = wanted.current
+    wanted.current = null
+    if (next?.length !== list.length) return
+    const element = next.target === 'key' ? lastKey.current : addButton.current
+    element?.focus()
+  })
+
+  const remove = (index: number) => {
+    wanted.current = { length: list.length - 1, target: 'add' }
+    onEdit(removeTriggerInput(triggerId, index))
+  }
+
+  return (
+    <>
+      <p className={styles.blurb}>Inputs: what a person is asked for when they start it.</p>
+
+      {unlisted ? (
+        <p className={styles.empty}>
+          The inputs are not written as a list, so they can only be changed in the text.
+        </p>
+      ) : null}
+
+      {list.length > 0 ? (
+        <ul className={styles.declarations}>
+          {list.map((entry, index) => {
+            const fields = asMapping(entry)
+            const position = index + 1
+            // Keyed by position and not by `k`, which a hand-written list may
+            // leave blank or repeat.
+            if (!fields && entry !== null) {
+              return (
+                <RowCard
+                  // biome-ignore lint/suspicious/noArrayIndexKey: an input is addressed by its position
+                  key={index}
+                  title={`input ${position}`}
+                  caption={`Input ${position}`}
+                  summary={<RowSummary name={`Input ${position}`} meta={shown(entry)} />}
+                  removeLabel={`Remove input ${position}`}
+                  onRemove={() => remove(index)}
+                  name={
+                    <p className={styles.empty}>
+                      This input is not written as a set of fields, so it can only be changed in the
+                      text.
+                    </p>
+                  }
+                />
+              )
+            }
+            return (
+              <DeclarationRow
+                // biome-ignore lint/suspicious/noArrayIndexKey: an input is addressed by its position
+                key={index}
+                position={position}
+                declaration={{
+                  k: keys[index] ?? '',
+                  label: shown(fields?.label),
+                  t: shown(fields?.t),
+                }}
+                refuseKey={refuseName(
+                  keys.filter((_, other) => other !== index),
+                  'Another input already uses this name.',
+                )}
+                keyRef={index === list.length - 1 ? lastKey : undefined}
+                onRemove={() => remove(index)}
+                onRename={(to) => onEdit(renameTriggerInput(triggerId, index, to))}
+                onLabel={(label) => onEdit(setTriggerInputLabel(triggerId, index, label))}
+                onType={(t) => onEdit(setTriggerInputType(triggerId, index, t as Declaration['t']))}
+              />
+            )
+          })}
+        </ul>
+      ) : null}
+
+      <FieldNote problems={problems} />
+
+      {unlisted ? null : (
+        <Button
+          ref={addButton}
+          size="sm"
+          disabled={readOnly}
+          onClick={() => {
+            const k = mintKey('input', keys)
+            wanted.current = { length: list.length + 1, target: 'key' }
+            onEdit(addTriggerInput(triggerId, { k, label: labelFor(k), t: 'text' }))
+          }}
+        >
+          Add input
+        </Button>
+      )}
+    </>
+  )
+}
+
+/**
+ * A schedule's cron line and time zone. Neither is a Template: a schedule is
+ * read before anything has run, so there is nothing for a Reference to name.
+ */
+function ScheduleFields({
+  cron,
+  zone,
+  problems,
+  onChange,
+}: {
+  cron: unknown
+  zone: unknown
+  problems: ReadonlyMap<string, readonly Diagnostic[]>
+  onChange: (key: string, value: string) => void
+}) {
+  const readOnly = useReadOnly()
+  const cronId = useId()
+  const zoneId = useId()
+  // An absent or empty zone means UTC.
+  const chosen = shown(zone) || 'UTC'
+
+  return (
+    <>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor={cronId}>
+          Cron
+        </label>
+        <CommittedInput
+          id={cronId}
+          label="Cron"
+          value={shown(cron)}
+          placeholder="0 7 * * 1-5"
+          mono
+          disabled={readOnly}
+          onCommit={(next) => onChange('cron', next)}
+        />
+        <FieldNote problems={problems.get('cron')} />
+      </div>
+      <div className={styles.field}>
+        <label className={styles.label} htmlFor={zoneId}>
+          Timezone
+        </label>
+        <Select
+          id={zoneId}
+          className={styles.control}
+          value={chosen}
+          disabled={readOnly}
+          onChange={(event) => onChange('timezone', event.target.value)}
+        >
+          {/* A zone outside the list stays selectable, so it is not reported as
+              another one. */}
+          {timeZones.includes(chosen) ? null : <option value={chosen}>{chosen}</option>}
+          {timeZones.map((name) => (
+            <option key={name} value={name}>
+              {name}
+            </option>
+          ))}
+        </Select>
+        <FieldNote problems={problems.get('timezone')} />
+      </div>
+    </>
+  )
+}
+
+/** What the checker says about one of these editors' fields, under its control. */
+function FieldNote({ problems }: { problems: readonly Diagnostic[] | undefined }) {
+  if (!problems?.length) return null
+  return (
+    <p className={styles.problems} role="status">
+      {problems.map((problem) => problem.message).join(' ')}
+    </p>
+  )
+}
+
+/** The `with:` a new schedule starts from: the browser's time zone, when it is one known here. */
+const localZone = (): Record<string, string> | undefined => {
+  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone
+  return timeZones.includes(timezone) ? { timezone } : undefined
+}
+
 /** What a new row is written with, and why it is written with anything at all. */
 const SIDES = [
   {
@@ -1051,29 +1060,6 @@ const SIDES = [
     seed: 'output',
   },
 ] as const
-
-/**
- * The friendly name a minted key deserves: `new_parameter_2` → `New parameter 2`.
- *
- * Derived rather than left equal to the key, because a row seeded with the key
- * in both boxes is two identical boxes holding identical text, and the caption
- * is then the only thing telling them apart. Derived rather than constant so
- * two new rows do not arrive under one name.
- */
-function labelFor(key: string): string {
-  const words = key.replace(/_/g, ' ')
-  return words.charAt(0).toUpperCase() + words.slice(1)
-}
-
-/** `new_parameter`, then `new_parameter_2` — the shape `addVariable` mints. */
-function mintKey(seed: string, taken: readonly string[]): string {
-  const first = `new_${seed}`
-  if (!taken.includes(first)) return first
-  for (let n = 2; ; n++) {
-    const key = `new_${seed}_${n}`
-    if (!taken.includes(key)) return key
-  }
-}
 
 /**
  * A Block's contract: what it takes, and what it publishes.
@@ -1132,8 +1118,10 @@ function Contract({
                   <DeclarationRow
                     key={declaration.k}
                     declaration={declaration}
-                    taken={keys.filter((k) => k !== declaration.k)}
-                    clash={clash}
+                    refuseKey={refuseName(
+                      keys.filter((k) => k !== declaration.k),
+                      clash,
+                    )}
                     onRemove={() => onRemove(side, declaration.k)}
                     onRename={(to) => onRename(side, declaration.k, to)}
                     onLabel={(label) => onLabel(side, declaration.k, label)}
@@ -1159,92 +1147,6 @@ function Contract({
     </Section>
   )
 }
-
-/**
- * One parameter or one output: a friendly name, the key every Reference names,
- * and the declared type.
- *
- * **The name is first and the key is second**, which is the order a Trigger's
- * card already uses and the order they are read in: the name is what shows on
- * the call site's field and in the reference tree, and the key is what a
- * Template writes. Both are editable and neither explains the other, so both
- * are captioned — a name box above a key box with nothing saying which is which
- * is two identical boxes, and a new row seeded with the key in both is two
- * identical boxes holding identical text.
- */
-function DeclarationRow({
-  declaration,
-  taken,
-  clash,
-  onRemove,
-  onRename,
-  onLabel,
-  onType,
-}: {
-  declaration: Declaration
-  taken: readonly string[]
-  /** What to say when the typed key is one of `taken`. */
-  clash: string
-  onRemove: () => void
-  onRename: (to: string) => void
-  onLabel: (label: string) => void
-  onType: (t: string) => void
-}) {
-  const readOnly = useReadOnly()
-  return (
-    <RowCard
-      title={declaration.k}
-      caption="Name"
-      summary={<RowSummary name={declaration.label} meta={`${declaration.k} · ${declaration.t}`} />}
-      removeLabel={`Remove ${declaration.k}`}
-      onRemove={onRemove}
-      name={
-        <CommittedInput
-          label={`Name of ${declaration.k}`}
-          value={declaration.label}
-          disabled={readOnly}
-          onCommit={(next) => next && onLabel(next)}
-        />
-      }
-    >
-      <RowField caption="Key">
-        <NameInput
-          label={`Key of ${declaration.k}`}
-          value={declaration.k}
-          mono
-          refuse={refuseName(taken, clash)}
-          onCommit={(next) => next !== declaration.k && onRename(next)}
-        />
-      </RowField>
-
-      <RowField caption="Type">
-        <Select
-          aria-label={`Type of ${declaration.k}`}
-          className={styles.control}
-          value={declaration.t}
-          disabled={readOnly}
-          onChange={(event) => onType(event.target.value)}
-        >
-          {DECLARED_TYPES.map((t) => (
-            <option key={t} value={t}>
-              {t}
-            </option>
-          ))}
-        </Select>
-      </RowField>
-    </RowCard>
-  )
-}
-
-/**
- * The types a `t` may name, in the order the schema lists them.
- *
- * One list for a variable and a declaration because the schema spells their `t`
- * identically "so one function reads both" — the six values, and `item`
- * deliberately absent from either, because `item` resolves by following a loop's
- * `list` back to a source output and neither of these is the output of anything.
- */
-const DECLARED_TYPES = ['text', 'number', 'boolean', 'datetime', 'object', 'list'] as const
 
 /**
  * The workflow's variables: a key, a declared type and a Template, per row.

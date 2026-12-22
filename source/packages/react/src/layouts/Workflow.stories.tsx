@@ -427,3 +427,40 @@ export const ABlockWithPlentyDeclared: Story = {
   args: { board: 'busy' },
   parameters: wired(serving(WITH_BLOCKS)),
 }
+
+const CORE_TRIGGERS = `id: wf_morning
+name: "Morning inbox triage"
+version: 4
+status: draft
+
+triggers:
+  - id: t1
+    use: core.manual@1
+    name: "Run by hand"
+    with:
+      inputs:
+        - { k: order_id, label: "Order number", t: text }
+        - { k: notify, label: "Notify the customer", t: boolean }
+  - id: t2
+    use: core.schedule@1
+    name: "Every weekday morning"
+    with:
+      cron: "0 9 * * 1-5"
+      timezone: Europe/Lisbon
+
+steps: []
+`
+
+/** A manual Trigger's inputs and a schedule's cron and time zone, each with its own editor. */
+export const CoreTriggerEditors: Story = { parameters: wired(serving(CORE_TRIGGERS)) }
+
+/** A hand-written Trigger whose values the checker refuses, each reported where it is. */
+export const CoreTriggersUnfinished: Story = {
+  parameters: wired(
+    serving(
+      CORE_TRIGGERS.replace('k: notify, ', '')
+        .replace('0 9 * * 1-5', 'weekdays')
+        .replace('Europe/Lisbon', 'Lisbon'),
+    ),
+  ),
+}

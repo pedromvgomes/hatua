@@ -14,8 +14,8 @@ import type {
   WorkflowStore,
 } from '@hatua/services'
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
-import { HatuaProvider } from '../theme/HatuaProvider'
+import { describe, expect, it, vi } from 'vitest'
+import { HatuaProvider, useEditingStore } from '../theme/HatuaProvider'
 import { boardTabLabel, Workflow } from './Workflow'
 
 /**
@@ -137,6 +137,16 @@ function host(yaml = SOURCE, overrides: Partial<WorkflowStore> = {}): Host {
     },
     ...overrides,
   }
+}
+
+/** A Host's own control, ending the session without going through a toolbar. */
+function Ends() {
+  const store = useEditingStore()
+  return (
+    <button type="button" onClick={() => void store?.release()}>
+      end it
+    </button>
+  )
 }
 
 const serving = (manifests: Manifest[]): ManifestSource => ({
@@ -1496,5 +1506,236 @@ blocks:
     fireEvent.click(await screen.findByRole('button', { name: 'Add parameter' }))
     const fold = await screen.findByRole('button', { name: 'Collapse new_parameter' })
     expect(fold.getAttribute('aria-expanded')).toBe('true')
+  })
+})
+
+describe('the core Triggers’ own editors', () => {
+  const withTriggers = (triggers: string) =>
+    `id: wf_morning\nname: n\nversion: 1\nstatus: draft\ntriggers:\n${triggers}steps: []\n`
+
+  const manual = (withBlock: string) =>
+    withTriggers(`  - id: t1\n    use: core.manual@1\n    name: "Run by hand"\n${withBlock}`)
+
+  const TWO_INPUTS = manual(`    with:
+      inputs:
+        - { k: order_id, label: "Order number", t: text }
+        - { k: notify, label: "Notify", t: boolean }
+`)
+
+  const schedule = (withBlock: string) =>
+    withTriggers(`  - id: t1\n    use: core.schedule@1\n    name: "Weekdays"\n${withBlock}`)
+
+  const box = async (label: string) => (await screen.findByLabelText(label)) as HTMLInputElement
+  const written = async (source: Host) => {
+    await waitFor(() => expect(source.writes.length).toBeGreaterThan(0), AUTOSAVED)
+    return source.writes.at(-1) as string
+  }
+
+  it('draws a row per input, with the types in plain words', async () => {
+    mount(host(TWO_INPUTS))
+
+    expect((await box('Key of input 1')).value).toBe('order_id')
+    expect((await box('Label of input 2')).value).toBe('Notify')
+    const picker = screen.getByRole('combobox', { name: 'Type of input 2' })
+    expect([...picker.querySelectorAll('option')].map((o) => o.textContent)).toEqual([
+      'text',
+      'number',
+      'yes / no',
+      'date and time',
+      'object',
+      'list',
+    ])
+    expect((picker as HTMLSelectElement).value).toBe('boolean')
+    expect(screen.getByText('Inputs: what a person is asked for when they start it.')).toBeDefined()
+  })
+
+  it('writes a key, a label and a type into the input at that position', async () => {
+    const source = host(TWO_INPUTS)
+    mount(source)
+
+    type(await box('Key of input 2'), 'tell')
+    type(await box('Label of input 2'), 'Tell them')
+    fireEvent.change(screen.getByRole('combobox', { name: 'Type of input 2' }), {
+      target: { value: 'datetime' },
+    })
+
+    await waitFor(
+      () => expect(source.writes.at(-1)).toContain('{ k: tell, label: "Tell them", t: datetime }'),
+      AUTOSAVED,
+    )
+    expect(source.writes.at(-1)).toContain('k: order_id')
+  })
+
+  it('adds an input at the end and puts focus in its Key', async () => {
+    const source = host(manual(''))
+    mount(source)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Add input' }))
+    expect((await box('Key of input 1')).value).toBe('new_input')
+    expect((await box('Label of input 1')).value).toBe('New input')
+    expect(document.activeElement).toBe(screen.getByLabelText('Key of input 1'))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Add input' }))
+    expect(document.activeElement).toBe(screen.getByLabelText('Key of input 2'))
+    expect((await box('Key of input 2')).value).toBe('new_input_2')
+    expect(await written(source)).toContain('k: new_input_2')
+  })
+
+  it('removes the input at that position and puts focus on Add input', async () => {
+    // A blank entry holds position 1, which `manualInputs` would not count.
+    const source = host(
+      manual(`    with:\n      inputs:\n        -\n        - { k: a, label: A, t: text }\n`),
+    )
+    mount(source)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Remove input 2' }))
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Add input' }))
+    expect(await written(source)).not.toContain('k: a')
+    expect(screen.getByLabelText('Key of input 1')).toBeDefined()
+  })
+
+  it('does not key a row by its key, so a repeated one keeps both rows', async () => {
+    mount(
+      host(
+        manual(
+          `    with:\n      inputs:\n        - { k: a, label: First, t: text }\n        - { k: a, label: Second, t: text }\n`,
+        ),
+      ),
+    )
+
+    expect((await box('Label of input 1')).value).toBe('First')
+    expect((await box('Label of input 2')).value).toBe('Second')
+    expect((await screen.findByText(/more than one input/i, {}, AUTOSAVED)) !== null).toBe(true)
+  })
+
+  it('refuses a key another input holds, and says why', async () => {
+    mount(host(TWO_INPUTS))
+
+    type(await box('Key of input 2'), 'order_id')
+
+    expect(screen.getByText('Another input already uses this name.')).toBeDefined()
+    expect((await box('Key of input 2')).value).toBe('notify')
+  })
+
+  it.each([
+    ['text where the list goes', '    with:\n      inputs: nope\n'],
+    ['a map where the list goes', '    with:\n      inputs: { a: 1 }\n'],
+    ['nothing under inputs', '    with:\n      inputs:\n'],
+    ['a null entry', '    with:\n      inputs:\n        - null\n'],
+    ['a scalar entry', '    with:\n      inputs:\n        - 7\n'],
+    ['odd values', '    with:\n      inputs:\n        - { k: [1], label: {}, t: colour }\n'],
+  ])('draws the card for %s', async (_, withBlock) => {
+    mount(host(manual(withBlock)))
+    expect(await screen.findByLabelText('Name of Run by hand')).toBeDefined()
+  })
+
+  it('shows a type outside the list rather than another one', async () => {
+    mount(host(manual('    with:\n      inputs:\n        - { k: a, label: A, t: colour }\n')))
+    expect((await box('Type of input 1')).value).toBe('colour')
+  })
+
+  it('offers no Add input where the inputs are not a list', async () => {
+    mount(host(manual('    with:\n      inputs: nope\n')))
+    expect(await screen.findByText(/not written as a list/)).toBeDefined()
+    expect(screen.queryByRole('button', { name: 'Add input' })).toBeNull()
+  })
+
+  it('offers inputs on the manual Trigger alone', async () => {
+    mount(host(schedule('')))
+    await screen.findByLabelText('Cron')
+    expect(screen.queryByRole('button', { name: 'Add input' })).toBeNull()
+  })
+
+  it('edits the cron as plain text and the zone from a list', async () => {
+    const source = host(schedule('    with:\n      cron: "0 9 * * 1-5"\n'))
+    mount(source)
+
+    const cron = await box('Cron')
+    expect(cron.value).toBe('0 9 * * 1-5')
+    expect(screen.queryByRole('button', { name: 'Insert into Cron' })).toBeNull()
+    const zone = screen.getByRole('combobox', { name: 'Timezone' }) as HTMLSelectElement
+    expect(zone.value).toBe('UTC')
+
+    type(cron, '0 7 * * *')
+    fireEvent.change(zone, { target: { value: 'Europe/Lisbon' } })
+    await waitFor(
+      () => expect(source.writes.at(-1)).toContain('timezone: Europe/Lisbon'),
+      AUTOSAVED,
+    )
+    expect(source.writes.at(-1)).toContain('0 7 * * *')
+  })
+
+  it('keeps a zone outside the list selected', async () => {
+    mount(host(schedule('    with:\n      cron: "0 9 * * *"\n      timezone: Mars/Base\n')))
+    expect((await box('Timezone')).value).toBe('Mars/Base')
+  })
+
+  it.each([
+    ['Europe/Lisbon', true],
+    ['Mars/Base', false],
+  ])('writes the browser’s zone %s into a new schedule only if listed', async (zone, listed) => {
+    const real = Intl.DateTimeFormat.prototype.resolvedOptions
+    const spy = vi
+      .spyOn(Intl.DateTimeFormat.prototype, 'resolvedOptions')
+      .mockImplementation(function (this: Intl.DateTimeFormat) {
+        return { ...real.call(this), timeZone: zone }
+      })
+    const source = host('id: wf\nname: n\nversion: 1\nstatus: draft\nsteps: []\n')
+    mount(source)
+
+    const picker = await screen.findByRole('combobox', { name: 'Trigger type' })
+    fireEvent.change(picker, { target: { value: 'core.schedule@1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add trigger' }))
+
+    const yaml = await written(source)
+    expect(yaml.includes(`timezone: ${zone}`)).toBe(listed)
+    spy.mockRestore()
+  })
+
+  /** The block a control sits in, its diagnostic included. */
+  const under = (control: HTMLElement) => control.closest('div')?.textContent ?? ''
+
+  it('shows each diagnostic under the field it names', async () => {
+    mount(host(schedule('    with:\n      cron: nope\n      timezone: Mars/Base\n')))
+
+    const cron = await box('Cron')
+    const zone = screen.getByRole('combobox', { name: 'Timezone' })
+    await waitFor(() => expect(under(cron)).toMatch(/schedule/i), AUTOSAVED)
+    expect(under(zone)).toMatch(/time zone/i)
+  })
+
+  it('shows what is wrong with the inputs beside them, and on a folded card', async () => {
+    mount(host(manual('    with:\n      inputs:\n        - { label: A, t: text }\n')))
+
+    const problem = await screen.findByText(/has no name/i, {}, AUTOSAVED)
+    expect(problem.getAttribute('role')).toBe('status')
+    fireEvent.click(screen.getByRole('button', { name: 'Collapse Run by hand' }))
+    expect(screen.getByText(/has no name/i)).toBeDefined()
+  })
+
+  it('refuses every edit once the session has ended', async () => {
+    const both = withTriggers(
+      '  - id: t1\n    use: core.manual@1\n    with:\n      inputs:\n        - { k: a, label: A, t: text }\n  - id: t2\n    use: core.schedule@1\n',
+    )
+    render(
+      <HatuaProvider
+        ports={{ workflows: host(both).port, manifests: serving(CATALOGUE) }}
+        workflowId="wf_morning"
+      >
+        <Ends />
+        <Workflow />
+      </HatuaProvider>,
+    )
+
+    await screen.findByLabelText('Cron')
+    fireEvent.click(screen.getByRole('button', { name: 'end it' }))
+
+    await waitFor(async () => expect((await box('Cron')).disabled).toBe(true))
+    for (const label of ['Key of input 1', 'Label of input 1', 'Type of input 1', 'Timezone']) {
+      expect((await box(label)).disabled).toBe(true)
+    }
+    expect(screen.getByRole('button', { name: 'Add input' })).toHaveProperty('disabled', true)
+    expect(screen.queryByRole('button', { name: 'Remove input 1' })).toBeNull()
   })
 })

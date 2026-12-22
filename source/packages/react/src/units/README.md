@@ -87,6 +87,9 @@ numbers stayed the same — drawing a Fork's first Branch last.
 | `JoinMarker`     | Where a Fork's Branches come back together.                                                                |
 | `RootNode`       | The node above the first Step — the Triggers, or a Block's contract.                                       |
 | `IconCoin`       | A Component's icon, as the Host serves it, in a fixed square.                                              |
+| `RowCard`        | One row of a panel as a card that folds, with its captioned boxes and the key box that refuses a name.     |
+| `DeclarationRow` | A Block's parameter or output, or a manual Trigger's input: its name, key and type.                        |
+| `CommittedInput` | A text box that holds what is being typed and commits it on blur.                                          |
 | `CanvasControls` | The canvas's toolbar: `−`, the current percentage, `+`, and fit.                                           |
 | `SegmentBar`     | The actions over the selected Steps, and how many there are.                                               |
 
