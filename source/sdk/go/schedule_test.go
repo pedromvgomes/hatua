@@ -31,6 +31,20 @@ func TestAHostsScheduleManifestDoesNotLiftTheScheduleRules(t *testing.T) {
 	}
 }
 
+func TestAScheduleRequiresACronOnceWhateverManifestDeclaresIt(t *testing.T) {
+	fieldless := []Manifest{{Kind: KindTrigger, Use: ScheduleVerb, Name: "Schedule"}}
+	// No manifests reads the SDK's own, which requires the cron.
+	for _, manifests := range [][]Manifest{fieldless, nil} {
+		for _, with := range []map[string]any{nil, {"cron": "  "}} {
+			found := ValidateDefinition(scheduled(with), manifests).ByTrigger["nightly"]
+			if len(found) != 1 || found[0].Code != CodeFieldRequired || found[0].FieldKey != "cron" {
+				t.Errorf("%d manifests, %v: expected the cron required, got %+v",
+					len(manifests), with, found)
+			}
+		}
+	}
+}
+
 // yaml.v3 drops a leading newline when it writes a string, so the corpus, whose
 // every definition is written back, cannot hold this one.
 func TestALeadingNewlineIsNotASpaceBeforeACron(t *testing.T) {

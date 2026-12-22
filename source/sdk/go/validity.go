@@ -331,7 +331,18 @@ func MissingRequiredFields(doc Definition, byUse map[string]Manifest) []Diagnost
 	})
 
 	for _, trigger := range doc.Triggers {
+		before := len(out)
 		fromManifest(Diagnostic{TriggerID: trigger.ID}, trigger.Use, trigger.With)
+
+		// Structural, as a set_var's fields are: a schedule needs a cron (ADR-0031)
+		// under a Host's manifest that omits, hides or leaves it optional.
+		if trigger.Use == ScheduleVerb && unfilled(trigger.With["cron"]) &&
+			!slices.ContainsFunc(out[before:], func(d Diagnostic) bool { return d.FieldKey == "cron" }) {
+			out = append(out, raise(CodeFieldRequired,
+				Diagnostic{TriggerID: trigger.ID, FieldKey: "cron"},
+				map[string]string{"label": "Schedule"},
+			))
+		}
 	}
 
 	return out

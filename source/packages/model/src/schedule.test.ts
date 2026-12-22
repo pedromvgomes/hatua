@@ -25,6 +25,20 @@ describe('a core.schedule Trigger', () => {
     expect(refused).toEqual([])
   })
 
+  it.each([
+    ['omitted', {}],
+    ['blank', { cron: '  ' }],
+  ])('requires a cron that is %s once, whatever manifest declares it', (_, values) => {
+    const fieldless = indexManifests([
+      { kind: 'trigger', use: 'core.schedule@1', name: 'Schedule', fields: [], outputs: [] },
+    ])
+    // An empty index reads the schema's own manifest, which requires the cron.
+    for (const manifests of [fieldless, indexManifests([])]) {
+      const { byTrigger } = validateDefinition(scheduled(values), manifests)
+      expect(byTrigger.get('nightly')).toMatchObject([{ code: 'FIELD_REQUIRED', fieldKey: 'cron' }])
+    }
+  })
+
   it('is held to its schedule under a Host’s own manifest', () => {
     const host = indexManifests([
       { kind: 'trigger', use: 'core.schedule@1', name: 'Schedule', fields: [], outputs: [] },

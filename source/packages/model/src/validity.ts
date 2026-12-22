@@ -229,11 +229,21 @@ export function missingRequiredFields(
   }
 
   for (const trigger of doc.triggers ?? []) {
-    fromManifest(
-      { triggerId: trigger.id },
-      trigger.use,
-      (trigger.with ?? {}) as Record<string, unknown>,
-    )
+    const values = (trigger.with ?? {}) as Record<string, unknown>
+    const before = out.length
+    fromManifest({ triggerId: trigger.id }, trigger.use, values)
+
+    // Structural, as a set_var's fields are: a schedule needs a cron (ADR-0031)
+    // under a Host's manifest that omits, hides or leaves it optional.
+    if (
+      trigger.use === SCHEDULE_VERB &&
+      unfilled(own(values, 'cron')) &&
+      !out.slice(before).some(({ fieldKey }) => fieldKey === 'cron')
+    ) {
+      out.push(
+        raise('FIELD_REQUIRED', { triggerId: trigger.id, fieldKey: 'cron' }, { label: 'Schedule' }),
+      )
+    }
   }
 
   return out
