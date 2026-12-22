@@ -27,6 +27,13 @@ describe('renameTriggerOutput', () => {
     )
   })
 
+  it('rewrites every Reference in a Template when the new key differs in length', () => {
+    const source = '{{ triggers.t1.old }} {{ triggers.t1["old"] }} {{ triggers["t1"].old }}'
+    expect(renameTriggerOutput(source, 't1', 'old', 'renamed')).toBe(
+      '{{ triggers.t1.renamed }} {{ triggers.t1["renamed"] }} {{ triggers["t1"].renamed }}',
+    )
+  })
+
   it('keeps what is read below the input', () => {
     expect(rename('{{ triggers.t1.old[0].old }} {{ triggers.t1.old[].old }}')).toBe(
       '{{ triggers.t1.new[0].old }} {{ triggers.t1.new[].old }}',
