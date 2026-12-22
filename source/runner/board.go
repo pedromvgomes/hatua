@@ -897,8 +897,12 @@ func (b *boardRun) fork(ctx context.Context, scope *Scope, step hatua.Step, path
 // cancels the context its siblings run on with a *siblingFailed: a sibling's
 // Step stopped by it ends with a *cancelError the record and the journal name
 // as stopped by a sibling, never as a cancelled run, and a Branch still waiting
-// for a slot never starts, its Steps left for the record to skip. Every later
-// error, a sibling's cancellation included, is discarded. A failed fork merges
+// for a slot never starts, its Steps left for the record to skip. A later error,
+// a sibling's cancellation included, is discarded, unless it is uncatchable and
+// a Branch raised it itself (see raisedUncatchable) while the error the fork
+// holds is not: the fork then fails with the later one, because a `core.try`
+// around it would otherwise retry or handle a run that has been told to stop.
+// Of two such errors the first stays. A failed fork merges
 // nothing, not even the writes of the Branches that had finished: a `core.try`
 // around it continues from the variables as they stood before the fork.
 //
@@ -928,8 +932,10 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 
 	var (
 		mu sync.Mutex
-		// failure is the first error a Branch reported, and panicked the first
-		// panic a Branch raised, with raised telling a nil panic value from none.
+		// failure is the error the fork fails with: the first a Branch
+		// reported, or the first raisedUncatchable one when there is any.
+		// panicked is the first panic a Branch raised, with raised telling a nil
+		// panic value from none.
 		failure  error
 		panicked any
 		raised   bool
@@ -938,9 +944,12 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 	report := func(err error) {
 		mu.Lock()
 		defer mu.Unlock()
-		if failure == nil && !raised {
+		switch {
+		case failure == nil && !raised:
 			failure = err
 			stop()
+		case failure != nil && b.raisedUncatchable(err) && !b.raisedUncatchable(failure):
+			failure = err
 		}
 	}
 
@@ -1024,6 +1033,15 @@ func (b *boardRun) forkConcurrently(ctx context.Context, scope *Scope, step hatu
 	return flowNext, b.complete(ctx, step, path, nil)
 }
 
+// raisedUncatchable reports whether err is one no `core.try` catches that the
+// walk raised itself. A Step a sibling Branch's failure stopped is not one: its
+// *cancelError is uncatchable within the Branch, but the failure that stopped
+// it may be catchable around the fork.
+func (b *boardRun) raisedUncatchable(err error) bool {
+	uncatchable := !isCatchable(err) || b.persist.ownsLoss(err) || b.persist.ownsStop(err)
+	return uncatchable && !stoppedBySibling(err)
+}
+
 // takeRunBranch takes a token for one Branch goroutine from the run's budget,
 // and reports whether it did. It never waits: a spent budget reports false at
 // once. A boardRun with no budget always takes one.
@@ -1065,7 +1083,8 @@ func acquire(ctx context.Context, slots chan struct{}) bool {
 // siblingFailed is the cause a concurrent fork cancels its Branches' context
 // with once one of them has failed. A Step it stops ends with a *cancelError,
 // which nothing in the Branch catches or retries, and which the fork discards:
-// the fork's error is the first failure, never a sibling's cancellation.
+// the fork's error is the first failure, or an uncatchable error a Branch
+// raised after it, never a sibling's cancellation.
 type siblingFailed struct {
 	fork Path
 }
