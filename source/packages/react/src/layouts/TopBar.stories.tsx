@@ -573,9 +573,9 @@ export const LongIdentity: Story = {
 }
 
 /**
- * The Host wired storage and no catalogue. Nothing is counted before the press —
- * and **Publish** still works, on the floor alone: a document that does not project,
- * or whose schedule a runner cannot read, is refused (ADR-0023).
+ * The Host wired storage and no `ManifestSource`. The catalogue holds the core
+ * manifests alone, so the rules run: the `component.email.send` Step is not
+ * available, is counted, and blocks **Publish** (ADR-0023).
  */
 export const NoCatalogue: Story = {
   parameters: wired(serving(SOURCE), null),

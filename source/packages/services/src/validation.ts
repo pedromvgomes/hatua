@@ -257,11 +257,10 @@ export function publishBlockers(
    * manifest endpoint hangs refusing, while one that returns a 500 published a
    * workflow no rule had run against.
    *
-   * What still proceeds is a Host that wired no catalogue at all: it has no
-   * `ValidationStore`, this function returns above, and `publish()` is left with
-   * its floor — a correct configuration, which ADR-0022 is about. A Host that
-   * wired one and cannot serve it is a broken one, and the honest answer is to
-   * say so and let the press be repeated.
+   * A Host that wired no `ManifestSource` is not this case: its catalogue is
+   * ready with the core manifests, so the rules run. A Host that wired one and
+   * cannot serve it is a broken one, and the honest answer is to say so and let
+   * the press be repeated.
    *
    * A wait that ran out settles the same way, for the same reason: it is not a
    * different kind of silence from a catalogue that failed.

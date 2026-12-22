@@ -359,10 +359,11 @@ export interface EditingOptions {
    * is not a Workflow Definition, or whose schedule could never fire, is still
    * never published.
    *
-   * Optional because the gate needs a catalogue, and a Host that serves no
-   * `ManifestSource` is correctly configured rather than broken (ADR-0022's
-   * argument, at its limit). Such a Host publishes against the floor alone,
-   * which ADR-0023 records rather than leaves to be discovered.
+   * Optional because the gate needs a catalogue, which this store does not hold,
+   * and a caller that builds the store by hand may have none to supply. Only
+   * such a store is held to the floor alone (ADR-0023). `HatuaProvider` always
+   * wires the gate, and a Host that serves no `ManifestSource` is gated against
+   * the core manifests, which `createManifestStore()` holds ready.
    */
   gate?: PublishGate
 }
@@ -1525,8 +1526,7 @@ export function createEditingStore(
        *
        * After the gate, so a Host that has one hears every blocker together and
        * each of them once — the gate's answer already includes these. Without
-       * this, a Host that serves no catalogue publishes a workflow that never
-       * runs.
+       * this, a store built with no gate publishes a workflow that never runs.
        */
       const unschedulable = scheduleRules(still.data)
       if (unschedulable.length > 0) throw new PublishBlocked(unschedulable)

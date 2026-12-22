@@ -694,10 +694,10 @@ describe('what blocks a publish', () => {
 
   /*
    * A catalogue that failed ran no rules, and an empty list says the opposite to
-   * the only caller there is. It is not the narrowing ADR-0022 describes: that
-   * is for a Host which wired no catalogue at all — correctly — and which has no
-   * validation store to ask. One that wired a catalogue and cannot serve it is
-   * broken, and saying so lets the press be repeated.
+   * the only caller there is. It is not the narrowing ADR-0022 describes: a Host
+   * which wired no `ManifestSource` has a ready catalogue of core manifests and
+   * its rules run. One that wired a source and cannot serve it is broken, and
+   * saying so lets the press be repeated.
    */
   it('refuses when the catalogue failed, rather than reporting a clean workflow', async () => {
     const editing = createEditingStore(workflowPort(MISSING), 'wf')
