@@ -847,6 +847,9 @@ func TestTheRunStateKeepsTheInputOfAParkedTryWaitAndSignal(t *testing.T) {
 
 	p.deliver("run_secret", "s1", "approval", nil)
 	wantWaiting(t, p.resume("run_secret"), map[string]hatua.StepStatus{"approve": hatua.StepSucceeded, "pause": hatua.StepWaiting})
+	if got, ok := stored().Waits["guard.approve"]; ok {
+		t.Errorf("stored wait of the succeeded signal = %#v, want none", got)
+	}
 	if got := stored().Waits["guard.pause"].Input; !reflect.DeepEqual(got, want["pause"]) {
 		t.Errorf("stored wait input = %#v, want %#v", got, want["pause"])
 	}

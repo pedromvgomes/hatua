@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -4324,9 +4325,14 @@ func TestEngineRefusesAVersionItCannotRunBeforeAnyStepRuns(t *testing.T) {
 func TestARecorderPanicOnTheWaitingRecordLeavesAwaitReportingTheParkedRun(t *testing.T) {
 	store := NewMemoryStore()
 	reported := make(chan error, 4)
+	var parkedStepTold atomic.Bool
 	runner := newStoreRunner(t, store, standardHandlers(&recorder{}),
 		WithSchedulerClock((&manualClock{}).clock()),
 		WithRecorder(func(x hatua.Execution) {
+			// The Step is recorded waiting while the run still walks.
+			if x.Status == hatua.RunRunning && slices.ContainsFunc(x.Steps, func(s hatua.StepRun) bool { return s.Status == hatua.StepWaiting }) {
+				parkedStepTold.Store(true)
+			}
 			if x.Status == hatua.RunWaiting {
 				panic("the recorder broke")
 			}
@@ -4352,6 +4358,9 @@ func TestARecorderPanicOnTheWaitingRecordLeavesAwaitReportingTheParkedRun(t *tes
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the error hook was not told of the panic")
+	}
+	if !parkedStepTold.Load() {
+		t.Error("the recorder was not told of the parked Step while the run was running")
 	}
 	if got := scheduleOf(t, store, runID); got != ScheduleParked {
 		t.Fatalf("Schedule = %q, want %q", got, ScheduleParked)

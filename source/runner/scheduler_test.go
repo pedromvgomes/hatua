@@ -1239,6 +1239,9 @@ func TestAWorkerThatFindsTheSessionHeldKeepsTheRunsWakeTimer(t *testing.T) {
 		t.Fatalf("result = %s, want waiting", result.Status)
 	}
 	stop()
+	if got := armedClockTimers(clock); len(got) != 0 {
+		t.Errorf("armed timers after Serve returned = %d, want none", len(got))
+	}
 	park := storedPark(store, "run").park
 	if park.Wake.IsZero() {
 		t.Fatalf("stored park = %+v, want a wake time", park)

@@ -644,7 +644,7 @@ func TestPruneLeavesIndexedExactlyThePathsHoldingTheAttemptNumbersItKeeps(t *tes
 	}
 }
 
-func TestAPersisterWithoutASessionStoresNoListNoParamsAndNoWaitInput(t *testing.T) {
+func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 	items := []any{"a", map[string]any{"k": "v"}}
 	params := map[string]any{"who": "Ada"}
 
