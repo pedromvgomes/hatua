@@ -22,6 +22,8 @@ exemptions:
       - source/package-lock.json
       - source/runner/go.mod
       - source/runner/go.sum
+      - source/runner/otel/go.mod
+      - source/runner/otel/go.sum
       - source/sdk/go/go.mod
       - source/sdk/go/go.sum
     versions: patch-and-minor

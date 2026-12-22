@@ -53,7 +53,7 @@ endif
 endif
 
 # The Go modules, each built from its own go.mod: toleo releases them as modules of their own.
-GO_MODULES := source/sdk/go source/runner
+GO_MODULES := source/sdk/go source/runner source/runner/otel
 go_selected := $(if $(MODULE),$(MODULE),$(GO_MODULES))
 
 # The npm packages, each released by toleo as a module of its own.
@@ -63,7 +63,7 @@ NPM_MODULES := source/packages/schema source/packages/expressions source/package
 npm_selected := $(if $(MODULE),$(MODULE),$(NPM_MODULES))
 
 # What `pnpm codegen` writes, relative to source/.
-GENERATED := packages/schema/src/generated packages/model/src/generated sdk/go/core.gen.go sdk/go/diagnostics.gen.go
+GENERATED := packages/schema/src/generated packages/model/src/generated sdk/go/core.gen.go sdk/go/diagnostics.gen.go sdk/go/timezones.gen.go
 
 .PHONY: help
 help: ## List the targets
@@ -291,10 +291,12 @@ go-tidy: $(addprefix go-tidy/,$(go_selected)) ## Fail when a go.mod is not tidy 
 
 # Against the module's own go.mod and the released siblings' checksums, not the workspace. A release
 # pull request moves a module's require to a sibling version that is tagged only once it merges, so
-# while the release plan is present the versions it names are served by the proxy
-# `toleo init --release` sets up.
+# while the plan names an untagged Go version, those versions are served by the proxy
+# `toleo init --release` sets up. That proxy builds them from the working tree, so for a tagged
+# version it would contradict go.sum as soon as the module's source moves on.
 go-tidy/%:
-	if [ -f .toleo/release.yaml ]; then
+	pending="$$(git ls-remote --tags --refs origin | sed 's|.*refs/tags/||' | .github/scripts/go-siblings/pending.sh .)"
+	if [ -n "$$pending" ]; then
 	  eval "$$(env -u GITHUB_ENV toleo init --release --json | jq -r '.data.env | to_entries[] | "export \(.key)=\(.value | @sh)"')"
 	fi
 	cd $*

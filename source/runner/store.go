@@ -2,6 +2,7 @@ package runner
 
 import (
 	"context"
+	"slices"
 	"time"
 )
 
@@ -15,6 +16,8 @@ import (
 // the session fences the stale one out, and the version compare-and-set on
 // Commit refuses its write even when the fence is late. Lookup and Due read
 // without a Session, and what they say may be stale the instant they return.
+// Deliver is the one write made without a Session: it only appends to a run's
+// inbox of Signals, which a Commit consumes from.
 //
 // A Store is safe for concurrent use. Nothing in it encrypts: a Store keeps
 // what it is given, and a caller handles the sensitivity of what it saves.
@@ -59,10 +62,16 @@ type Store interface {
 
 	// Due returns the ids of at most limit runs a worker may take, the run whose
 	// Schedule changed longest ago first. A run is due when it has no live
-	// Session and its Schedule is ScheduleQueued or ScheduleRunning; a stopped
-	// run is never due. A Session is live until it is closed or its ttl passes
-	// on the Store's own clock, so a crashed worker's lapsed Session and a clean
+	// Session and its Schedule is ScheduleQueued or ScheduleRunning, or it is
+	// ScheduleParked and either its Park's Wake is set and not after now or its
+	// inbox holds a SignalEntry whose Name is its Park's Signal; a stopped run
+	// is never due. A Session is live until it is closed or its ttl passes on
+	// the Store's own clock, so a crashed worker's lapsed Session and a clean
 	// shutdown's closed one both leave a running run due.
+	//
+	// Due reads a parked run's inbox on each call rather than keeping a flag
+	// that Deliver or Commit sets, so a Signal delivered after a walk read the
+	// inbox and before its Commit parked the run still makes the run due.
 	//
 	// A run a worker cannot resume for a reason of its own — a missing Sealer
 	// key or Handler, or a definition its SDK does not load — stays due until a
@@ -80,6 +89,56 @@ type Store interface {
 	// now is the Runner's clock. It decides wake times only, never whether a
 	// Session is live. limit is greater than zero; a smaller one returns none.
 	Due(ctx context.Context, now time.Time, limit int) ([]string, error)
+
+	// Deliver adds signal to the inbox of runID, without a Session: it neither
+	// waits for nor disturbs one that holds the run. It is durable when it
+	// returns nil, and the inbox keeps the order entries were delivered in.
+	//
+	// It is idempotent per signal.ID for as long as the run has not succeeded:
+	// a signal whose id the run was delivered before, whether still in the
+	// inbox or already consumed by a Commit, is ignored and Deliver returns
+	// nil, so a caller retries a Deliver whose outcome it did not see without
+	// a Signal being consumed twice. A signal with an empty ID or Name is
+	// refused with an error.
+	//
+	// It fails with ErrRunNotFound when no Run State is stored for runID, and
+	// with ErrRunFinished when the run's Schedule is ScheduleSucceeded, whose
+	// inbox is dropped. A ScheduleFailed run keeps what is delivered, so a
+	// Resume of it finds the Signal.
+	//
+	// A delivery id is scoped to runID for as long as the Store holds the
+	// run. Whatever removes the run's state, such as a Forget, ends that scope:
+	// a Deliver of the same id to a run stored again under runID is accepted.
+	// A Host that reuses a run id makes its delivery ids unique across the
+	// reuse, and does not retry a Deliver to a run id after the run was
+	// removed.
+	//
+	// The Store keeps a copy of signal made as copyValue does: every map and
+	// slice of the payload is new, and a value behind a pointer or inside a
+	// struct is shared. A payload is immutable once delivered.
+	Deliver(ctx context.Context, runID string, signal SignalEntry) error
+}
+
+// SignalEntry is one Signal in a run's inbox: a named message a Host sent the
+// run, kept until a Commit consumes it or the run succeeds.
+type SignalEntry struct {
+	// ID identifies the delivery, and is what makes Deliver idempotent: a
+	// second Deliver of the same ID to the same run is ignored for as long as
+	// the Store holds the run.
+	ID string `json:"id"`
+	// Name is what a `core.signal` Step waits on.
+	Name string `json:"name"`
+	// Payload becomes the output of the Step that consumes the Signal. It is
+	// immutable once delivered: a Store copies its maps and slices, and shares
+	// a value behind a pointer or inside a struct.
+	Payload map[string]any `json:"payload,omitempty"`
+}
+
+// clone copies e's Payload as copyValue does: every map and slice is new, and
+// a value behind a pointer or inside a struct is shared.
+func (e SignalEntry) clone() SignalEntry {
+	e.Payload = copyMap(e.Payload)
+	return e
 }
 
 // Schedule is where a run stands in the queue a Store keeps beside its Run
@@ -92,7 +151,9 @@ const (
 	// ScheduleRunning is a run a worker has taken and is walking, or was walking
 	// when it stopped; it is due again once no live Session holds it.
 	ScheduleRunning Schedule = "running"
-	// ScheduleParked is a run waiting for a wake time or a Signal.
+	// ScheduleParked is a run waiting for a wake time or a Signal, which the
+	// Park of the Commit that parked it names; it is due again once that
+	// condition holds.
 	ScheduleParked Schedule = "parked"
 	// ScheduleSucceeded is a run that finished successfully. It is stopped.
 	ScheduleSucceeded Schedule = "succeeded"
@@ -109,11 +170,43 @@ func (s Schedule) valid() bool {
 	return false
 }
 
-// Change is what a Commit records beside the Run State: the run's Schedule
-// after it, and the ids of the Signals it consumed from the run's inbox.
+// Change is what a Commit records beside the Run State.
 type Change struct {
+	// Schedule is the run's Schedule after the Commit.
 	Schedule Schedule
+	// Park is the wake condition of a run the Commit parks. It is set exactly
+	// when Schedule is ScheduleParked.
+	Park Park
+	// Consumed is the IDs of the inbox entries the Commit removes, each a
+	// SignalEntry the committing step read through Session.Inbox. Each names
+	// an entry the inbox holds, at most once.
 	Consumed []string
+}
+
+// Park is when a parked run is due again: once Wake is not after the
+// Runner's now, or once its inbox holds a SignalEntry named Signal, whichever
+// comes first. A `core.wait` parks with Wake alone; a `core.signal` with
+// Signal, and with Wake as its deadline when it has a `timeout`. Wake is an
+// absolute time, so a parked run's condition means the same to every worker
+// and across a restart.
+type Park struct {
+	// Wake is the wake time or deadline, zero for none.
+	Wake time.Time
+	// Signal is the Name of the SignalEntry the run waits for, empty for none.
+	Signal string
+}
+
+// IsZero reports whether p names no condition.
+func (p Park) IsZero() bool {
+	return p.Wake.IsZero() && p.Signal == ""
+}
+
+// ready reports whether a run parked on p is due at now with inbox.
+func (p Park) ready(now time.Time, inbox []SignalEntry) bool {
+	if !p.Wake.IsZero() && !p.Wake.After(now) {
+		return true
+	}
+	return p.Signal != "" && slices.ContainsFunc(inbox, func(e SignalEntry) bool { return e.Name == p.Signal })
 }
 
 // Session is one worker's exclusive hold on one run's execution, given by
@@ -153,10 +246,19 @@ type Session interface {
 
 	// Commit is the atomic unit of a run's persistence. In one indivisible
 	// write it replaces the Run State with state, sets the run's Schedule to
-	// change.Schedule, appends entries to the journal in the order given, and
-	// deletes the Checkpoint saved under the
-	// Path of every entry whose Status is succeeded. Either all of it is
-	// stored or none of it is.
+	// change.Schedule and its Park to change.Park, removes from the inbox
+	// every entry change.Consumed names, appends entries to the journal in the
+	// order given, and deletes the Checkpoint saved under the Path of every
+	// entry whose Status is succeeded. A Commit whose Schedule is
+	// ScheduleSucceeded drops the whole inbox. Either all of it is stored or
+	// none of it is.
+	//
+	// Consuming in the same write as the step's success is what keeps a
+	// Signal from being lost or applied twice: a Commit the Store refuses
+	// leaves the entry in the inbox for the next attempt, and one it accepts
+	// leaves no entry for a resume to consume again. A Deliver made while the
+	// Session holds the run lands in the inbox beside the entries the Commit
+	// consumes and is kept.
 	//
 	// expectedVersion is the Version of the Run State the caller last loaded
 	// or committed, NoRunStateVersion when it expects none to exist, and
@@ -167,13 +269,26 @@ type Session interface {
 	// ErrSessionLost when this Session no longer holds the run. A state whose
 	// Version is not expectedVersion+1, or whose RunID is not the run this
 	// Session was started on, or a change whose Schedule is not one of the
-	// constants above, is refused with an error.
+	// constants above, whose Park is set when its Schedule is not
+	// ScheduleParked or zero when it is, or whose Consumed names an ID the
+	// inbox does not hold or names one twice, is refused with an error.
 	//
 	// The Store keeps a copy of state and entries: a caller may change either
 	// once Commit returns without changing what was stored. A transactional
 	// Store makes each Commit one transaction and holds none open between
 	// calls.
 	Commit(ctx context.Context, expectedVersion int64, state RunState, change Change, entries []JournalEntry) error
+
+	// Inbox returns the entries Deliver has added to the run's inbox and no
+	// Commit has consumed, oldest delivery first, so the first entry of a Name
+	// is the one a step waiting on that Name consumes. It returns none for a
+	// run with nothing delivered, and a Deliver may add an entry the instant
+	// it returns.
+	//
+	// Every caller treats the entries as read-only: a Payload may be the map the
+	// Store holds, which Deliver made immutable, so a change to it changes what a
+	// later Step consumes. The Runner copies the one payload it consumes.
+	Inbox(ctx context.Context) ([]SignalEntry, error)
 
 	// SaveCheckpoint stores data as the Checkpoint of the step at path,
 	// replacing any saved there before. It is durable when it returns nil. It

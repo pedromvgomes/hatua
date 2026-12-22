@@ -47,6 +47,12 @@ The count is shown before anything is pressed, so the answer is available withou
 holds for every Host in every configuration, including one that builds the store by hand. Publishing
 something that is not a **Workflow Definition** is indefensible under any reading.
 
+**So is a schedule a runner would refuse.** A missing cron, a cron that cannot be read and an unknown
+time zone are decided by the document alone, so they belong to the floor too, raised by the same
+`@hatua/model` rules and carrying the same diagnostics the gate would. They run after the gate, whose
+answer already includes them, so a Host with a catalogue sees every blocker together and each one
+once.
+
 **The diagnostic gate is injected**, because it genuinely needs the catalogue, and a Host may
 legitimately have supplied none. Confining "can be absent" to the half that unavoidably depends on a
 port is what stops the floor from being unwirable.
@@ -56,6 +62,7 @@ port is what stops the floor from being unwirable.
 | State | Publish |
 | --- | --- |
 | `definition` is null | **refused** |
+| a schedule has no cron, an unreadable one or an unknown time zone | **refused** |
 | catalogue still arriving | **waits**, then refuses if it never arrives |
 | catalogue **failed** | **refused** |
 | `connections: 'pending'` | **waits**, then proceeds with two codes unchecked |
@@ -97,8 +104,8 @@ absent answer **narrows** the check and never withholds it. The alternative is t
 wired no `ConnectionSource` — a correct configuration, not a broken one — can never publish
 anything, which is a worse failure than an unchecked code. The last row is the same rule at its
 limit and is worth stating plainly: **a Host that serves no `ManifestSource` publishes against the
-floor alone**, because with no catalogue every Step is an unknown component and the gate has nothing
-to say that is not noise.
+floor alone** — a document that projects, and schedules a runner can read — because with no catalogue
+every Step is an unknown component and the gate has nothing to say that is not noise.
 
 ## Why the gate is late-bound
 

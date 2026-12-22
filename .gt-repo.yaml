@@ -15,7 +15,7 @@
 # this file stops tracking gt, which is why sync removes the ones that merely
 # restate it. Run 'gt repo config' to see the resolved spec, defaults included.
 
-gt_version: 5.1.0
+gt_version: 5.2.0
 dependabot:
   - ecosystem: github-actions
     directory: /
@@ -49,6 +49,12 @@ dependabot:
       requirement itself when it releases the SDK (ADR-0034), so a bump of it
       here is not a routine update; this entry is otherwise for its other
       dependencies.
+  - ecosystem: gomod
+    directory: /source/runner/otel
+    note: |
+      The runner's OpenTelemetry adapter, a module of its own (ADR-0041). toleo
+      moves its requirements on hatua.dev/go and hatua.dev/runner when it
+      releases them, so this entry is for its other dependencies.
 dependabot_auto_merge:
   enabled: true
 gt_bot_app:

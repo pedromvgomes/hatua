@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -45,7 +46,83 @@ type conformanceCase struct {
 	Payload       map[string]any          `yaml:"payload"`
 	Run           map[string]any          `yaml:"run"`
 	Host          map[string][]hostResult `yaml:"host"`
-	Expect        conformanceExpect       `yaml:"expect"`
+	// Script is what happens to the run once Submit has run it to its end or to
+	// a park, one entry at a time, each played once the run has settled again.
+	Script []scriptStep      `yaml:"script"`
+	Expect conformanceExpect `yaml:"expect"`
+}
+
+// scriptStep is one entry of a case's script: some actions, then an optional
+// check. The actions are a restart, the clock advanced, a Signal delivered
+// through Runner.Signal and Runner.Resume called, played in that order; an
+// entry with no action only checks.
+//
+// After its actions the run is carried on if the Store lists it as due, and the
+// entry waits for it to settle: to park, to fail or to succeed. Actions that
+// leave the run undue, a Signal its `core.signal` is not waiting for or an
+// advance short of its wake time, leave it as it was.
+type scriptStep struct {
+	Signal *scriptSignal
+	// Advance is milliseconds the clock moves forward.
+	Advance int64
+	// Resume calls Runner.Resume.
+	Resume bool
+	// Restart replaces the Runner with a fresh one over the same Store, which
+	// carries on nothing until a later entry makes the run due.
+	Restart bool
+	// Status, when set, is the status the run has once the entry has played.
+	Status string
+	// Refused, when set, is a substring of the error the Signal or the resume
+	// must fail with; the run is not carried on.
+	Refused string
+}
+
+// scriptSignal is the Signal a script delivers: written as its name alone, or
+// as a mapping with a payload.
+type scriptSignal struct {
+	Name    string         `yaml:"name"`
+	Payload map[string]any `yaml:"payload"`
+}
+
+func (s *scriptSignal) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		s.Name = node.Value
+		return nil
+	}
+	type plain scriptSignal
+	return node.Decode((*plain)(s))
+}
+
+// UnmarshalYAML reads an entry written as a bare `resume` or `restart`, or as
+// a mapping of its fields.
+func (s *scriptStep) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind == yaml.ScalarNode {
+		switch node.Value {
+		case "resume":
+			s.Resume = true
+		case "restart":
+			s.Restart = true
+		default:
+			return fmt.Errorf("line %d: %q is not a script action; a bare entry is resume or restart", node.Line, node.Value)
+		}
+		return nil
+	}
+	var fields struct {
+		Signal  *scriptSignal `yaml:"signal"`
+		Advance int64         `yaml:"advance"`
+		Resume  bool          `yaml:"resume"`
+		Restart bool          `yaml:"restart"`
+		Status  string        `yaml:"status"`
+		Refused string        `yaml:"refused"`
+	}
+	if err := node.Decode(&fields); err != nil {
+		return err
+	}
+	*s = scriptStep(fields)
+	if !s.Restart && !s.Resume && s.Signal == nil && s.Advance == 0 && s.Status == "" {
+		return fmt.Errorf("line %d: a script entry has an action or a status", node.Line)
+	}
+	return nil
 }
 
 // hostResult is what one call to a scripted Handler returns: Output, or Error
@@ -84,8 +161,9 @@ func (e *scriptedError) ErrorType() string {
 
 // conformanceExpect is what a run must produce.
 type conformanceExpect struct {
-	// Status is "succeeded" or "failed", or "refused" for a run Runner.Submit
-	// refuses before any Step runs: one that returns an error and no run.
+	// Status is "succeeded", "failed" or "waiting" as the run, with its script
+	// played, ends, or "refused" for a run Runner.Submit refuses before any
+	// Step runs: one that returns an error and no run.
 	Status string `yaml:"status"`
 	// Trace lists the ids of the Steps that completed, in order. A Step that
 	// failed is not in it; Error.Step names it.
@@ -228,15 +306,20 @@ func runConformanceCase(t *testing.T, path string) {
 	}
 	var emitted []hatua.Execution
 	opts = append(opts, WithRecorder(func(x hatua.Execution) { emitted = append(emitted, x) }))
-	engine := newServed(t, reg, manifests, NewMemoryStore(), opts...)
+	host := &corpusHost{t: t, reg: reg, manifests: manifests, store: NewMemoryStore(), clock: newParkClock(), opts: opts}
+	host.boot()
 
-	result, runErr := engine.Run(context.Background(), def, RunInput{
-		RunID:   "run_conformance",
+	const runID = "run_conformance"
+	result, runErr := host.srv.Run(context.Background(), def, RunInput{
+		RunID:   runID,
 		Trigger: c.Trigger,
 		Payload: c.Payload,
 		Run:     c.Run,
-		Now:     time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC),
+		Now:     host.clock.Now(),
 	})
+	for i, step := range c.Script {
+		result, runErr = host.play(i, step, runID, result, runErr)
+	}
 	for _, problem := range script.problems() {
 		t.Error(problem)
 	}
@@ -276,6 +359,112 @@ func runConformanceCase(t *testing.T, path string) {
 	}
 }
 
+// corpusHost is the Runner a case runs on: a served Runner over a Store, on a
+// clock that moves only when a script advances it and whose timers never fire,
+// so a run is walked only when a step of the case makes it due.
+type corpusHost struct {
+	t         *testing.T
+	reg       *Registry
+	manifests []hatua.Manifest
+	store     *MemoryStore
+	clock     *parkClock
+	opts      []Option
+	srv       *served
+}
+
+// boot replaces the Runner with a fresh one over the same Store. The Handlers,
+// and the script they consume, are the same.
+func (h *corpusHost) boot() {
+	h.t.Helper()
+	refusals := make(chan error, 16)
+	opts := []RunnerOption{
+		WithPollInterval(servedPollInterval),
+		WithSchedulerClock(h.clock.clock()),
+		WithErrorHook(func(_ string, err error) {
+			select {
+			case refusals <- err:
+			default:
+			}
+		}),
+	}
+	for _, opt := range h.opts {
+		opts = append(opts, opt)
+	}
+	runner, err := NewRunner(h.reg, h.manifests, h.store, opts...)
+	if err != nil {
+		h.t.Fatalf("NewRunner: %v", err)
+	}
+	h.srv = &served{engine: runner.engine, runner: runner, t: h.t, refusals: refusals}
+	h.t.Cleanup(h.srv.stop)
+}
+
+// play performs entry i of the script on the run runID, which is settled with
+// result and runErr, and returns what it is once the entry has played.
+func (h *corpusHost) play(i int, step scriptStep, runID string, result Result, runErr error) (Result, error) {
+	h.t.Helper()
+	ctx := context.Background()
+	h.srv.stop()
+	for len(h.srv.refusals) > 0 {
+		<-h.srv.refusals
+	}
+	var err error
+	var wasSchedule Schedule
+	var wasInbox []SignalEntry
+	if step.Refused != "" {
+		var err error
+		if wasSchedule, _, err = h.store.Lookup(ctx, runID); err != nil {
+			h.t.Fatalf("script[%d]: Lookup: %v", i, err)
+		}
+		wasInbox = storedInbox(h.store, runID)
+	}
+	if step.Restart {
+		h.boot()
+	}
+	if step.Advance != 0 {
+		h.clock.advance(time.Duration(step.Advance) * time.Millisecond)
+	}
+	if step.Signal != nil {
+		err = h.srv.runner.Signal(ctx, runID, step.Signal.Name, step.Signal.Payload)
+	}
+	if step.Resume && err == nil {
+		err = h.srv.runner.Resume(ctx, runID)
+	}
+	switch {
+	case step.Refused != "":
+		if err == nil || !strings.Contains(err.Error(), step.Refused) {
+			h.t.Fatalf("script[%d] failed with %v, want an error containing %q", i, err, step.Refused)
+		}
+		if schedule, _, lookupErr := h.store.Lookup(ctx, runID); lookupErr != nil || schedule != wasSchedule {
+			h.t.Errorf("script[%d]: the refusal left Schedule %q (%v), want %q", i, schedule, lookupErr, wasSchedule)
+		}
+		if inbox := storedInbox(h.store, runID); !reflect.DeepEqual(inbox, wasInbox) {
+			h.t.Errorf("script[%d]: the refusal left inbox %v, want %v", i, inbox, wasInbox)
+		}
+		if step.Status != "" && string(result.Status) != step.Status {
+			h.t.Errorf("script[%d]: status = %q, want %q", i, result.Status, step.Status)
+		}
+		return result, runErr
+	case err != nil:
+		h.t.Fatalf("script[%d]: %v", i, err)
+	}
+	due, err := h.store.Due(ctx, h.clock.Now(), 1000)
+	if err != nil {
+		h.t.Fatalf("script[%d]: Due: %v", i, err)
+	}
+	if slices.Contains(due, runID) {
+		h.srv.runner.forget(runID)
+		h.srv.serve()
+		if result, err = h.srv.Await(ctx, runID); err != nil {
+			h.t.Fatalf("script[%d]: %v", i, err)
+		}
+		runErr = result.Err
+	}
+	if step.Status != "" && string(result.Status) != step.Status {
+		h.t.Errorf("script[%d]: status = %q, want %q", i, result.Status, step.Status)
+	}
+	return result, runErr
+}
+
 // checkExecution holds the record a run ends with to the case's expectation,
 // to the SDK's loader, and to the stream of copies the run handed the Host:
 // the first shows a run just begun, the last is the record the run ends with,
@@ -308,6 +497,12 @@ func checkExecution(t *testing.T, want *expectedExecution, got hatua.Execution, 
 	}
 	if last := emitted[len(emitted)-1]; !reflect.DeepEqual(last, got) {
 		t.Errorf("last emission = %+v, want Result.Execution %+v", last, got)
+	}
+	if got.Status == hatua.RunWaiting {
+		if got.FinishedAt != "" {
+			t.Errorf("final record is waiting with finish %q, want none", got.FinishedAt)
+		}
+		return
 	}
 	if got.Status == hatua.RunRunning || got.FinishedAt == "" {
 		t.Errorf("final record is %s with finish %q, want a finished run", got.Status, got.FinishedAt)

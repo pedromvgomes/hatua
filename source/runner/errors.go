@@ -30,6 +30,9 @@ const (
 	// ErrorTypeTimeout is the type of a Handler call that failed once the
 	// deadline its Step's Policy sets had passed: a *TimeoutError.
 	ErrorTypeTimeout = "timeout"
+	// ErrorTypeSignalTimeout is the type of a `core.signal` whose `timeout`
+	// passed before the Signal it waits for arrived: a *SignalTimeoutError.
+	ErrorTypeSignalTimeout = "signal_timeout"
 )
 
 // The codes a run's record gives the failures no `core.try` catches, in place
@@ -41,6 +44,9 @@ const (
 	ErrorCodeCancelled = "cancelled"
 	// ErrorCodeRepeatCeiling is the code of a *RepeatCeilingError.
 	ErrorCodeRepeatCeiling = "repeat_ceiling"
+	// ErrorCodeAttemptsLimit is the code of a `core.try` whose `attempts` is
+	// above the most attempts a try runs.
+	ErrorCodeAttemptsLimit = "attempts_limit"
 	// ErrorCodeSessionLost is the code of a run stopped because its own
 	// Execution Session was lost.
 	ErrorCodeSessionLost = "session_lost"
@@ -65,6 +71,9 @@ var (
 	// ErrNoRunState reports a run that has never committed a Run State, so
 	// there is nothing to load or resume.
 	ErrNoRunState = errors.New("runner: no run state is stored for the run")
+	// ErrRunNotFound reports a Store.Deliver to a run with no Run State
+	// stored: there is no run to keep the Signal for.
+	ErrRunNotFound = errors.New("runner: run not found")
 )
 
 // SessionLostError reports a run stopped because its Execution Session was
@@ -306,10 +315,11 @@ func errorType(err error, owner *runOwner) string {
 }
 
 // isCatchable reports whether a `core.try` may catch err, as far as err alone
-// says: every Step error is, unless a *cancelError or a *RepeatCeilingError is
-// anywhere in its chain. Those end the run wherever they are raised: no
-// `core.try` catches one, and none retries the region it came from, because a
-// handler that caught one would keep running a run that has been told to stop.
+// says: every Step error is, unless a *cancelError, a *RepeatCeilingError or an
+// *attemptsLimitError is anywhere in its chain. Those end the run wherever they
+// are raised: no `core.try` catches one, and none retries the region it came
+// from, because a handler that caught one would keep running a run that has
+// been told to stop.
 //
 // The run's own lost Session and the run's own `core.stop` are uncatchable
 // too, but only the run can tell its own from another's, so a try asks its
@@ -323,7 +333,19 @@ func errorType(err error, owner *runOwner) string {
 func isCatchable(err error) bool {
 	var cancelled *cancelError
 	var ceiling *RepeatCeilingError
-	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling)
+	var limit *attemptsLimitError
+	return !errors.As(err, &cancelled) && !errors.As(err, &ceiling) && !errors.As(err, &limit)
+}
+
+// attemptsLimitError reports a `core.try` whose `attempts` is above
+// maxTryAttempts. No `core.try` catches it (see isCatchable).
+type attemptsLimitError struct {
+	attempts float64
+}
+
+// Error names the attempts declared and the most a try runs.
+func (e *attemptsLimitError) Error() string {
+	return fmt.Sprintf("runner: attempts %v is above the most attempts of %d", e.attempts, maxTryAttempts)
 }
 
 // TimeoutError reports a Handler call that failed once the deadline its Step's
@@ -346,6 +368,22 @@ func (e *TimeoutError) Unwrap() error { return e.Err }
 
 // ErrorType is ErrorTypeTimeout.
 func (e *TimeoutError) ErrorType() string { return ErrorTypeTimeout }
+
+// SignalTimeoutError reports a `core.signal` whose deadline, its `timeout`
+// counted from when the Step first waited, passed with no Signal named Signal
+// in the run's inbox. It is an ordinary failure: a `core.try` around the Step
+// catches it, its handler reading the type ErrorTypeSignalTimeout.
+type SignalTimeoutError struct {
+	Signal string
+}
+
+// Error names the Signal that did not arrive.
+func (e *SignalTimeoutError) Error() string {
+	return fmt.Sprintf("The signal %q did not arrive in time.", e.Signal)
+}
+
+// ErrorType is ErrorTypeSignalTimeout.
+func (e *SignalTimeoutError) ErrorType() string { return ErrorTypeSignalTimeout }
 
 // NonRetryableError marks a Handler's error as one its Step's Policy does not
 // retry: the Step fails at once, whatever attempts remain. It changes nothing

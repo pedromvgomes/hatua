@@ -58,6 +58,10 @@ func (s *spyStore) Lookup(ctx context.Context, runID string) (Schedule, bool, er
 	return s.inner.Lookup(ctx, runID)
 }
 
+func (s *spyStore) Deliver(ctx context.Context, runID string, signal SignalEntry) error {
+	return s.inner.Deliver(ctx, runID, signal)
+}
+
 // accepted returns a copy of the Commits accepted so far.
 func (s *spyStore) accepted() []spyCommit {
 	s.mu.Lock()
@@ -1905,7 +1909,7 @@ func TestRunWithAStoreChecksTheDefinitionItReloads(t *testing.T) {
 	engine, _ := storeEngine(t, standardHandlers(rec), store)
 	def := loadDefinition(t, flowDefinition)
 	def.Steps[0].With["name"] = nullYAML("Ada")
-	if _, err := engine.check(def); err != nil {
+	if _, err := engine.check(def, false); err != nil {
 		t.Fatalf("check of the definition as given = %v, want it accepted", err)
 	}
 
@@ -2024,5 +2028,44 @@ func TestAResumeRefusedBeforeItsFirstStepReturnsTheRefusal(t *testing.T) {
 				t.Fatalf("Handlers called = %v, want none", calls)
 			}
 		})
+	}
+}
+
+func TestResumeOfATryHoldingABudgetAboveTheMostAttemptsRunsAtMostTheMostAttempts(t *testing.T) {
+	def := loadDefinition(t, `
+id: wf_try_budget
+name: Try budget
+version: 1
+status: published
+triggers:
+  - id: start
+    use: core.manual@1
+steps:
+  - id: guard
+    use: core.try@1
+    with: { attempts: 2 }
+    steps:
+      - { id: lookup, use: component.crm.lookup@1, with: { name: fail } }
+    handler:
+      - { id: warn, use: component.mail.send@1, with: { to: warn } }
+`)
+	store := NewMemoryStore()
+	storeRunState(t, store, def, RunState{
+		RunID: "run_1", Trigger: "start",
+		Payload: startInput().Payload, Run: startInput().Run, Now: startInput().Now,
+		Tries: map[Path]TryState{"guard": {Attempt: 1, Attempts: 1 << 40, Input: map[string]any{}}},
+	})
+	h := newResumeHarness("")
+	engine, _ := storeEngine(t, h.handlers(), store)
+
+	result, err := engine.Resume(context.Background(), "run_1")
+	if err != nil || result.Status != StatusSucceeded {
+		t.Fatalf("Resume = %s, %v; want succeeded through the handler", result.Status, err)
+	}
+	if got := h.calls["guard.lookup"]; got != maxTryAttempts {
+		t.Errorf("lookup called %d times, want %d: the stored budget is held to the most attempts", got, maxTryAttempts)
+	}
+	if got := h.calls["guard.warn"]; got != 1 {
+		t.Errorf("handler calls by path = %v, want the handler run once", h.calls)
 	}
 }

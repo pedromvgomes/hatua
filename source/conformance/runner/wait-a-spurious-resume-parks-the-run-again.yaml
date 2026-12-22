@@ -1,0 +1,45 @@
+# Resuming a parked run before its wake time walks it again to the same park:
+# the wake time does not move and nothing after the wait runs.
+description: a resume before the wake time parks the run again
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_spurious
+  name: Spurious resume
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: before, use: component.mail.send@1, with: { to: before } }
+    - { id: pause, use: core.wait@1, with: { for: 60000 } }
+    - { id: after, use: component.mail.send@1, with: { to: after } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to before }
+
+script:
+  - { advance: 30000, status: waiting }
+  - { resume: true, status: waiting }
+
+expect:
+  status: waiting
+  trace: [before]
+  execution:
+    status: waiting
+    steps:
+      before: succeeded
+      pause: waiting
+      after: pending

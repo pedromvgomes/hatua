@@ -38,6 +38,15 @@ const testTTL = 30 * time.Second
 
 var running = Change{Schedule: ScheduleRunning}
 
+// changeTo is a Change to schedule; a parked one waits for a Signal named
+// "approval", which keeps it out of Due until one is delivered.
+func changeTo(schedule Schedule) Change {
+	if schedule == ScheduleParked {
+		return Change{Schedule: schedule, Park: Park{Signal: "approval"}}
+	}
+	return Change{Schedule: schedule}
+}
+
 func newTestStore() (*MemoryStore, *fakeClock) {
 	clock := newFakeClock()
 	return NewMemoryStore(WithMemoryStoreClock(clock.Now)), clock
@@ -307,7 +316,7 @@ func TestMemoryStoreLookupReadsWithoutASessionAndLeavesTheHoldInPlace(t *testing
 	if _, found, _ := store.Lookup(ctx, "run-1"); found {
 		t.Fatal("Lookup found a run with a Checkpoint and no Run State")
 	}
-	if err := session.Commit(ctx, NoRunStateVersion, testState(0), Change{Schedule: ScheduleParked}, nil); err != nil {
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), changeTo(ScheduleParked), nil); err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
 	if schedule, found, err := store.Lookup(ctx, "run-1"); err != nil || !found || schedule != ScheduleParked {
@@ -587,6 +596,12 @@ func TestMemoryStoreCancelledContext(t *testing.T) {
 	if ids, err := store.Due(ctx, time.Time{}, 10); !errors.Is(err, context.Canceled) || ids != nil {
 		t.Fatalf("Due = %v, %v; want no runs and context.Canceled", ids, err)
 	}
+	if err := store.Deliver(ctx, "queued", signalEntry("s1", "approval")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Deliver = %v, want context.Canceled", err)
+	}
+	if inbox := inboxOf(t, store, "queued"); len(inbox) != 0 {
+		t.Fatalf("inbox after a cancelled Deliver = %v, want empty", inbox)
+	}
 }
 
 // assertSessionLost fails unless every method but Close refuses session with
@@ -605,6 +620,9 @@ func assertSessionLost(t *testing.T, session Session) {
 	}
 	if _, _, err := session.LoadCheckpoint(ctx, "lost"); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("LoadCheckpoint = %v, want ErrSessionLost", err)
+	}
+	if _, err := session.Inbox(ctx); !errors.Is(err, ErrSessionLost) {
+		t.Errorf("Inbox = %v, want ErrSessionLost", err)
 	}
 	if err := session.Renew(ctx); !errors.Is(err, ErrSessionLost) {
 		t.Errorf("Renew = %v, want ErrSessionLost", err)
@@ -742,7 +760,7 @@ func commitSchedule(t *testing.T, store *MemoryStore, runID string, schedule Sch
 	session := startSession(t, store, runID)
 	state := testState(0)
 	state.RunID = runID
-	if err := session.Commit(context.Background(), NoRunStateVersion, state, Change{Schedule: schedule}, nil); err != nil {
+	if err := session.Commit(context.Background(), NoRunStateVersion, state, changeTo(schedule), nil); err != nil {
 		t.Fatalf("Commit(%q): %v", runID, err)
 	}
 	if closeAfter {
@@ -847,7 +865,7 @@ func moveSchedule(t *testing.T, store *MemoryStore, runID string, schedule Sched
 	}
 	next := stored
 	next.Version++
-	if err := session.Commit(ctx, stored.Version, next, Change{Schedule: schedule}, nil); err != nil {
+	if err := session.Commit(ctx, stored.Version, next, changeTo(schedule), nil); err != nil {
 		t.Fatalf("Commit(%q, %s): %v", runID, schedule, err)
 	}
 	if err := session.Close(ctx); err != nil {
@@ -960,5 +978,387 @@ func TestMemoryStoreDueLimitBelowTheEligibleCountReturnsTheOldest(t *testing.T) 
 	}
 	if got := due(t, store, -1); len(got) != 0 {
 		t.Fatalf("Due limit -1 = %v, want none", got)
+	}
+}
+
+func signalEntry(id, name string) SignalEntry {
+	return SignalEntry{ID: id, Name: name, Payload: map[string]any{"id": id}}
+}
+
+// inboxOf reads runID's inbox through a fresh Session it closes afterwards.
+func inboxOf(t *testing.T, store *MemoryStore, runID string) []SignalEntry {
+	t.Helper()
+	session := startSession(t, store, runID)
+	defer session.Close(context.Background())
+	inbox, err := session.Inbox(context.Background())
+	if err != nil {
+		t.Fatalf("Inbox(%q): %v", runID, err)
+	}
+	return inbox
+}
+
+// storedInbox returns a copy of runID's inbox read under the store's mutex, nil
+// when the run is not stored or holds none.
+func storedInbox(store *MemoryStore, runID string) []SignalEntry {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	run := store.runs[runID]
+	if run == nil || len(run.inbox) == 0 {
+		return nil
+	}
+	out := make([]SignalEntry, len(run.inbox))
+	for i, entry := range run.inbox {
+		out[i] = entry.clone()
+	}
+	return out
+}
+
+func entryIDs(entries []SignalEntry) []string {
+	out := make([]string, len(entries))
+	for i, entry := range entries {
+		out[i] = entry.ID
+	}
+	return out
+}
+
+func deliver(t *testing.T, store *MemoryStore, runID string, entry SignalEntry) {
+	t.Helper()
+	if err := store.Deliver(context.Background(), runID, entry); err != nil {
+		t.Fatalf("Deliver(%q, %q): %v", runID, entry.ID, err)
+	}
+}
+
+// commitNext commits the next Run State of the run session holds, as loaded,
+// with change.
+func commitNext(t *testing.T, session Session, change Change) error {
+	t.Helper()
+	ctx := context.Background()
+	stored, _, err := session.Load(ctx)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	next := stored
+	next.Version++
+	return session.Commit(ctx, stored.Version, next, change, nil)
+}
+
+func TestMemoryStoreCommitRefusesAParkThatDisagreesWithTheSchedule(t *testing.T) {
+	store, _ := newTestStore()
+	session := startSession(t, store, "run-1")
+	ctx := context.Background()
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), Change{Schedule: ScheduleParked}, nil); err == nil {
+		t.Fatal("Commit parked with no Park succeeded")
+	}
+	if err := session.Commit(ctx, NoRunStateVersion, testState(0), Change{Schedule: ScheduleRunning, Park: Park{Signal: "approval"}}, nil); err == nil {
+		t.Fatal("Commit running with a Park succeeded")
+	}
+	if _, found, _ := store.Lookup(ctx, "run-1"); found {
+		t.Fatal("a refused Commit stored a Run State")
+	}
+}
+
+func TestMemoryStoreDueReturnsAParkedRunOnceItIsReady(t *testing.T) {
+	store, _ := newTestStore()
+	at := time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC)
+	parks := map[string]Park{
+		"timer":    {Wake: at},
+		"signal":   {Signal: "approval"},
+		"deadline": {Wake: at, Signal: "approval"},
+		"other":    {Signal: "other"},
+	}
+	for _, id := range []string{"timer", "signal", "deadline", "other"} {
+		commitSchedule(t, store, id, ScheduleRunning, true)
+		session := startSession(t, store, id)
+		if err := commitNext(t, session, Change{Schedule: ScheduleParked, Park: parks[id]}); err != nil {
+			t.Fatalf("park %q: %v", id, err)
+		}
+		session.Close(context.Background())
+	}
+	dueAt := func(now time.Time) []string {
+		t.Helper()
+		got, err := store.Due(context.Background(), now, 10)
+		if err != nil {
+			t.Fatalf("Due: %v", err)
+		}
+		return got
+	}
+
+	if got := dueAt(at.Add(-time.Second)); len(got) != 0 {
+		t.Fatalf("Due before the wake time = %v, want none", got)
+	}
+	if got := dueAt(at); !slices.Equal(got, []string{"timer", "deadline"}) {
+		t.Fatalf("Due at the wake time = %v, want [timer deadline]", got)
+	}
+	deliver(t, store, "signal", signalEntry("s1", "approval"))
+	deliver(t, store, "deadline", signalEntry("s2", "approval"))
+	deliver(t, store, "other", signalEntry("s3", "approval"))
+	if got := dueAt(at.Add(-time.Second)); !slices.Equal(got, []string{"signal", "deadline"}) {
+		t.Fatalf("Due with matching Signals = %v, want [signal deadline]", got)
+	}
+}
+
+func TestMemoryStoreDeliverRefusesWhatHasNoInbox(t *testing.T) {
+	store, _ := newTestStore()
+	ctx := context.Background()
+	if err := store.Deliver(ctx, "unknown", signalEntry("s1", "approval")); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("Deliver to an unknown run = %v, want ErrRunNotFound", err)
+	}
+	session := startSession(t, store, "checkpointed")
+	if err := session.SaveCheckpoint(ctx, "a", []byte("x")); err != nil {
+		t.Fatalf("SaveCheckpoint: %v", err)
+	}
+	if err := store.Deliver(ctx, "checkpointed", signalEntry("s1", "approval")); !errors.Is(err, ErrRunNotFound) {
+		t.Fatalf("Deliver to a run with no Run State = %v, want ErrRunNotFound", err)
+	}
+	commitSchedule(t, store, "run-1", ScheduleQueued, true)
+	for _, entry := range []SignalEntry{{Name: "approval"}, {ID: "s1"}} {
+		if err := store.Deliver(ctx, "run-1", entry); err == nil {
+			t.Fatalf("Deliver of %+v succeeded, want it refused", entry)
+		}
+	}
+}
+
+func TestMemoryStoreASucceededRunDropsItsInboxAndRefusesDelivery(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	moveSchedule(t, store, "run-1", ScheduleSucceeded)
+	store.mu.Lock()
+	run := store.runs["run-1"]
+	kept, delivered := len(run.inbox), len(run.delivered)
+	store.mu.Unlock()
+	if kept != 0 || delivered != 0 {
+		t.Fatalf("succeeded run keeps %d entries and %d delivered ids, want none", kept, delivered)
+	}
+	if err := store.Deliver(context.Background(), "run-1", signalEntry("s2", "approval")); !errors.Is(err, ErrRunFinished) {
+		t.Fatalf("Deliver to a succeeded run = %v, want ErrRunFinished", err)
+	}
+}
+
+func TestMemoryStoreAFailedRunKeepsWhatIsDeliveredForAResume(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleFailed, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	moveSchedule(t, store, "run-1", ScheduleQueued)
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox after re-queueing = %v, want [s1]", got)
+	}
+}
+
+func TestMemoryStoreInboxIsInDeliveryOrderAndANewSlice(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	if got := inboxOf(t, store, "run-1"); got != nil {
+		t.Fatalf("inbox of a run with nothing delivered = %v, want none", got)
+	}
+	entry := signalEntry("s2", "approval")
+	deliver(t, store, "run-1", entry)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	deliver(t, store, "run-1", signalEntry("s3", "other"))
+	entry.Payload["id"] = "changed"
+
+	inbox := inboxOf(t, store, "run-1")
+	if got := entryIDs(inbox); !slices.Equal(got, []string{"s2", "s1", "s3"}) {
+		t.Fatalf("inbox = %v, want delivery order [s2 s1 s3]", got)
+	}
+	inbox[0] = SignalEntry{}
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s2", "s1", "s3"}) {
+		t.Fatalf("inbox after changing a returned slice = %v, want it unchanged", got)
+	}
+	if got := inboxOf(t, store, "run-1")[0].Payload["id"]; got != "s2" {
+		t.Fatalf("stored payload = %v, want s2: the store shares a map with the sender", got)
+	}
+}
+
+func TestMemoryStoreADeliveryIDIsScopedToTheStoredRun(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox = %v, want s1 once within one life", got)
+	}
+	if err := store.Forget("run-1"); err != nil {
+		t.Fatalf("Forget: %v", err)
+	}
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox = %v, want s1 accepted by the run stored again", got)
+	}
+}
+
+func TestMemoryStoreDeliverIgnoresARepeatedIDBeforeAndAfterItIsConsumed(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	deliver(t, store, "run-1", SignalEntry{ID: "s1", Name: "approval", Payload: map[string]any{"id": "again"}})
+	inbox := inboxOf(t, store, "run-1")
+	if got := entryIDs(inbox); !slices.Equal(got, []string{"s1"}) || inbox[0].Payload["id"] != "s1" {
+		t.Fatalf("inbox = %v, want the first delivery of s1 alone", inbox)
+	}
+
+	session := startSession(t, store, "run-1")
+	if err := commitNext(t, session, Change{Schedule: ScheduleRunning, Consumed: []string{"s1"}}); err != nil {
+		t.Fatalf("Commit consuming s1: %v", err)
+	}
+	session.Close(context.Background())
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if got := inboxOf(t, store, "run-1"); len(got) != 0 {
+		t.Fatalf("inbox after redelivering a consumed id = %v, want empty", got)
+	}
+}
+
+func TestMemoryStoreCommitConsumesOnlyWhatItNamesAndOnlyWhenItIsStored(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	for _, id := range []string{"s1", "s2", "s3"} {
+		deliver(t, store, "run-1", signalEntry(id, "approval"))
+	}
+	session := startSession(t, store, "run-1")
+	defer session.Close(context.Background())
+	ctx := context.Background()
+
+	for _, consumed := range [][]string{{"s1", "unknown"}, {"s2", "s2"}} {
+		if err := commitNext(t, session, Change{Schedule: ScheduleRunning, Consumed: consumed}); err == nil {
+			t.Fatalf("Commit consuming %v succeeded", consumed)
+		}
+	}
+	state, _, _ := session.Load(ctx)
+	if err := session.Commit(ctx, state.Version-1, state, Change{Schedule: ScheduleRunning, Consumed: []string{"s1"}}, nil); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("stale Commit = %v, want ErrVersionConflict", err)
+	}
+	if got, _ := session.Inbox(ctx); !slices.Equal(entryIDs(got), []string{"s1", "s2", "s3"}) {
+		t.Fatalf("inbox after refused Commits = %v, want all three", entryIDs(got))
+	}
+
+	if err := commitNext(t, session, Change{Schedule: ScheduleRunning, Consumed: []string{"s2"}}); err != nil {
+		t.Fatalf("Commit consuming s2: %v", err)
+	}
+	if got, _ := session.Inbox(ctx); !slices.Equal(entryIDs(got), []string{"s1", "s3"}) {
+		t.Fatalf("inbox = %v, want [s1 s3]", entryIDs(got))
+	}
+}
+
+func TestMemoryStoreASessionTakenOverCannotConsumeASignalTwice(t *testing.T) {
+	store, clock := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	ctx := context.Background()
+
+	stale := startSession(t, store, "run-1")
+	staleState, _, _ := stale.Load(ctx)
+	if got, _ := stale.Inbox(ctx); !slices.Equal(entryIDs(got), []string{"s1"}) {
+		t.Fatalf("stale inbox = %v, want [s1]", entryIDs(got))
+	}
+	clock.Advance(testTTL)
+
+	fresh := startSession(t, store, "run-1")
+	if err := commitNext(t, fresh, Change{Schedule: ScheduleRunning, Consumed: []string{"s1"}}); err != nil {
+		t.Fatalf("fresh Commit: %v", err)
+	}
+	fresh.Close(ctx)
+	next := staleState
+	next.Version++
+	if err := stale.Commit(ctx, staleState.Version, next, Change{Schedule: ScheduleRunning, Consumed: []string{"s1"}}, nil); !errors.Is(err, ErrSessionLost) {
+		t.Fatalf("stale Commit = %v, want ErrSessionLost", err)
+	}
+
+	// The same holds when the stale writer's fence is late: the version
+	// compare-and-set refuses it.
+	late := startSession(t, store, "run-1")
+	defer late.Close(ctx)
+	if err := late.Commit(ctx, staleState.Version, next, Change{Schedule: ScheduleRunning, Consumed: []string{"s1"}}, nil); !errors.Is(err, ErrVersionConflict) {
+		t.Fatalf("late Commit = %v, want ErrVersionConflict", err)
+	}
+}
+
+func TestMemoryStoreASignalDeliveredBetweenTheInboxCheckAndTheParkIsDue(t *testing.T) {
+	store, _ := newTestStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	ctx := context.Background()
+
+	session := startSession(t, store, "run-1")
+	if inbox, err := session.Inbox(ctx); err != nil || len(inbox) != 0 {
+		t.Fatalf("Inbox = %v, %v; want empty", inbox, err)
+	}
+	deliver(t, store, "run-1", signalEntry("s1", "approval"))
+	if err := commitNext(t, session, Change{Schedule: ScheduleParked, Park: Park{Signal: "approval"}}); err != nil {
+		t.Fatalf("park: %v", err)
+	}
+	if got := due(t, store, 10); len(got) != 0 {
+		t.Fatalf("Due while the parking Session is live = %v, want none", got)
+	}
+	session.Close(ctx)
+	if got := due(t, store, 10); !slices.Equal(got, []string{"run-1"}) {
+		t.Fatalf("Due = %v, want the parked run whose Signal arrived as it parked", got)
+	}
+	if got := entryIDs(inboxOf(t, store, "run-1")); !slices.Equal(got, []string{"s1"}) {
+		t.Fatalf("inbox = %v, want [s1] kept", got)
+	}
+}
+
+// A consumer that takes the oldest entry of each Inbox read in its own Commit,
+// racing deliverers that send every id twice, consumes each id exactly once
+// and in the order the inbox held them.
+func TestMemoryStoreConsumesRacingDeliveriesExactlyOnceInOrder(t *testing.T) {
+	const deliverers, perDeliverer = 8, 50
+	ctx := context.Background()
+	store := NewMemoryStore()
+	commitSchedule(t, store, "run-1", ScheduleRunning, true)
+	session, err := store.StartSession(ctx, "run-1", time.Hour)
+	if err != nil {
+		t.Fatalf("StartSession: %v", err)
+	}
+	defer session.Close(ctx)
+
+	var wg sync.WaitGroup
+	for d := range deliverers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perDeliverer {
+				entry := signalEntry(fmt.Sprintf("d%d-%03d", d, i), "approval")
+				for range 2 {
+					if err := store.Deliver(ctx, "run-1", entry); err != nil {
+						t.Errorf("Deliver: %v", err)
+					}
+				}
+			}
+		}()
+	}
+
+	var consumed []string
+	for len(consumed) < deliverers*perDeliverer {
+		inbox, err := session.Inbox(ctx)
+		if err != nil {
+			t.Fatalf("Inbox: %v", err)
+		}
+		if len(inbox) == 0 {
+			continue
+		}
+		if err := commitNext(t, session, Change{Schedule: ScheduleRunning, Consumed: []string{inbox[0].ID}}); err != nil {
+			t.Fatalf("Commit consuming %q: %v", inbox[0].ID, err)
+		}
+		consumed = append(consumed, inbox[0].ID)
+	}
+	wg.Wait()
+
+	if inbox, _ := session.Inbox(ctx); len(inbox) != 0 {
+		t.Fatalf("inbox after consuming every id = %v, want empty", entryIDs(inbox))
+	}
+	seen := map[string]bool{}
+	next := map[int]int{}
+	for _, id := range consumed {
+		if seen[id] {
+			t.Fatalf("%q consumed twice", id)
+		}
+		seen[id] = true
+		var d, i int
+		fmt.Sscanf(id, "d%d-%d", &d, &i)
+		if i != next[d] {
+			t.Fatalf("%q consumed out of its deliverer's order", id)
+		}
+		next[d]++
 	}
 }

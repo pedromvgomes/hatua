@@ -55,6 +55,7 @@ func stateAt(paths []Path) RunState {
 		Loops:    map[Path]LoopState{},
 		Tries:    map[Path]TryState{},
 		Frames:   map[Path]Frame{},
+		Waits:    map[Path]WaitState{},
 		Attempts: map[Path]int{},
 	}
 	for _, path := range paths {
@@ -64,6 +65,7 @@ func stateAt(paths []Path) RunState {
 		state.Loops[path] = LoopState{}
 		state.Tries[path] = TryState{}
 		state.Frames[path] = Frame{}
+		state.Waits[path] = WaitState{}
 		state.Attempts[path] = 1
 	}
 	return state
@@ -93,6 +95,7 @@ func checkHeld(t *testing.T, state RunState, want, wantAttempts []Path) {
 		"loops":   slices.Sorted(maps.Keys(state.Loops)),
 		"tries":   slices.Sorted(maps.Keys(state.Tries)),
 		"frames":  slices.Sorted(maps.Keys(state.Frames)),
+		"waits":   slices.Sorted(maps.Keys(state.Waits)),
 	}
 	for name, got := range held {
 		if !slices.Equal(got, want) {
@@ -379,6 +382,12 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	if _, ok := p.frameAt("s"); ok {
 		t.Error("frameAt found a Block call")
 	}
+	if _, ok := p.waitAt("s"); ok {
+		t.Error("waitAt found a parked Step")
+	}
+	if inbox, err := p.inbox(ctx); len(inbox) != 0 || err != nil {
+		t.Errorf("inbox = %v, %v; want none", inbox, err)
+	}
 	for i := range 2 {
 		if n, err := p.beginAttempt(ctx, "s"); n != 1 || err != nil {
 			t.Errorf("beginAttempt #%d = %d, %v; want 1, nil", i+1, n, err)
@@ -395,9 +404,12 @@ func TestANilPersisterKeepsNothingAndNumbersEveryAttemptOne(t *testing.T) {
 	p.enterLoop("s", []any{"a"})
 	p.enterBody(nil, "s")
 	p.leaveBody(nil, "s")
-	p.retry(nil, "s")
+	p.retry(nil, "s", 2)
 	p.handling(nil, nil, hatua.Step{}, "s", map[string]any{"message": "x"})
 	p.enterFrame("s", "greet", nil, &variables{})
+	p.parkAt("s", WaitState{Signal: "go"})
+	p.dropWait("s")
+	p.consume("signal-1")
 	for name, err := range map[string]error{
 		"passed":   p.passed(ctx, nil, nil, hatua.Step{}, "s", 1),
 		"branched": p.branched(ctx, nil, nil, hatua.Step{}, "s", 1),
@@ -571,6 +583,9 @@ func TestAPruneOfAnAncestorDropsEachEntryAPersisterMakes(t *testing.T) {
 		"a for_each's list":      func(p *persister, path Path) { p.enterLoop(path, []any{"a"}) },
 		"a loop's pass boundary": func(p *persister, path Path) { _ = p.passed(ctx, nil, nil, hatua.Step{}, path, 1) },
 		"a repeat's held until":  func(p *persister, path Path) { _ = p.untilHeld(ctx, nil, nil, hatua.Step{}, path, 1) },
+		"a try's budget":         func(p *persister, path Path) { p.enterTry(path, 2, 0, nil) },
+		"a try's later attempt":  func(p *persister, path Path) { p.retry(nil, path, 2) },
+		"a parked Step":          func(p *persister, path Path) { p.parkAt(path, WaitState{Signal: "go"}) },
 		"a try's handling": func(p *persister, path Path) {
 			p.handling(nil, nil, hatua.Step{}, path, map[string]any{"message": "x"})
 		},
@@ -641,6 +656,10 @@ func TestAPersisterWithoutASessionStoresNoListAndNoParams(t *testing.T) {
 	}
 	if got := bare.state.Frames["hello"]; !reflect.DeepEqual(got, Frame{Block: "greet"}) {
 		t.Errorf("frame without a session = %#v, want no params stored", got)
+	}
+	bare.parkAt("approve", WaitState{Signal: "go", Input: params})
+	if got := bare.state.Waits["approve"]; !reflect.DeepEqual(got, WaitState{Signal: "go"}) {
+		t.Errorf("wait without a session = %#v, want no input stored", got)
 	}
 
 	session, err := NewMemoryStore().StartSession(context.Background(), "run_1", time.Minute)

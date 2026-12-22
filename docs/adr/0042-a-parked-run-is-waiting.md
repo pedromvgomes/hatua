@@ -3,7 +3,8 @@
 A run parked at `core.wait` or `core.signal` is neither running nor finished, and a person reading a
 run needs to see which **Step** it is parked at. The **Workflow Execution** gains the status
 `waiting` on the run and on the **Step**: the parked **Step**, and every container above it, carries
-`waiting`; the run is `running` again once it resumes and ends `succeeded` or `failed` as before. A
+`waiting`. A **Block** call is a doorway into another **Board** and its **Steps** never appear in the
+caller's record, so a run parked inside a **Block** shows the call itself as the waiting **Step**; the run is `running` again once it resumes and ends `succeeded` or `failed` as before. A
 **Step** that was `waiting` becomes `succeeded`, or `failed` with the catchable error code
 `signal_timeout` when a `core.signal` **Step**'s `timeout` passes. Cancellation is still `failed` with
 code `cancelled`.
@@ -14,9 +15,11 @@ This supersedes the sentence in
 **Run State** stays opaque to the **Store** and the record stays derived from it, so the status
 changes no persistence contract.
 
-The **Run State** carries the run's start time and each succeeded step's record, so a resumed run's
-**Workflow Execution** is continuous: the record emitted when it parks and the one it ends with share
-one history.
+The **Run State** carries the run's start time and the record of each succeeded **Step** that a resume
+does not rebuild, so a resumed run's **Workflow Execution** is continuous in its statuses and timing. A
+**Loop** keeps no body for a pass that ended before the resume, so that pass appears as an index and a
+`succeeded` status without its **Steps**: the **Run State** written at a pass boundary stays the same
+size however many passes have run.
 
 A `core.wait` or `core.signal` that can run inside a `concurrent` **Fork** **Branch** is an invalid
 definition. A parked **Branch** needs a third **Branch** outcome and a per-**Branch** resume state, and

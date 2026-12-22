@@ -47,7 +47,8 @@ reverse. Each module is served from its directory of this repository through go-
   stage builds each module from its own `go.mod`, which is where that proof is made.
   `toleo check` is not part of ordinary pull-request CI. A release pull request names a sibling
   version that is tagged only once it merges, so the sibling check accepts the versions in
-  `.toleo/release.yaml`, and `go-tidy` resolves them from the proxy `toleo init --release` serves.
+  `.toleo/release.yaml`, and while a Go version it plans is untagged `go-tidy` resolves them from the
+  proxy `toleo init --release` serves.
 
 ## Operations are make targets
 

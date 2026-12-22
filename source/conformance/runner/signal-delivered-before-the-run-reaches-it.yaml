@@ -1,0 +1,45 @@
+# A Signal delivered while the run is parked elsewhere waits in its inbox, and the
+# first `core.signal` of its name consumes it without parking.
+description: a signal delivered before the run reaches its core.signal is consumed there
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_early
+  name: Early signal
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: pause, use: core.wait@1, with: { for: 1000 } }
+    - { id: approve, use: core.signal@1, with: { name: approval } }
+    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to Grace }
+
+script:
+  - { signal: { name: approval, payload: { by: Grace } }, status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [pause, approve, notify]
+  execution:
+    status: succeeded
+    steps:
+      pause: succeeded
+      approve: succeeded
+      notify: { status: succeeded, resolved_input: { to: Grace } }

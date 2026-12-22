@@ -1,0 +1,48 @@
+# A `core.wait` parks the run until its wake time, counted on the Runner's
+# clock from when the Step began. A run short of it stays parked; the Steps
+# before the wait do not run again when it wakes.
+description: a wait parks the run until its wake time passes
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_wait
+  name: Wait
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: before, use: component.mail.send@1, with: { to: before } }
+    - { id: pause, use: core.wait@1, with: { for: 60000 } }
+    - { id: after, use: component.mail.send@1, with: { to: after } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to before }
+    - output: { sent: to after }
+
+script:
+  - { status: waiting }
+  - { advance: 30000, status: waiting }
+  - { advance: 30000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [before, pause, after]
+  execution:
+    status: succeeded
+    steps:
+      before: succeeded
+      pause: succeeded
+      after: succeeded

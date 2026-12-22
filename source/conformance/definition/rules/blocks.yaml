@@ -50,7 +50,7 @@ scenarios:
       name: W
       version: 1
       status: draft
-      triggers: [{ id: nightly, use: core.schedule@1 }]
+      triggers: [{ id: nightly, use: core.schedule@1, with: { cron: "0 7 * * 1-5" } }]
       steps:
         - { id: s1, use: component.email.send@1, with: { to: "me@dane.dev" } }
     expect: []

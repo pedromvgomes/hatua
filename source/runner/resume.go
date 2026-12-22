@@ -95,7 +95,8 @@ var errRunStopped = errors.New("runner: run has stopped")
 //     of the list it stored: *InvalidRunStateError;
 //   - the definition is refused as Run refuses it: *InvalidDefinitionError,
 //     *UnsupportedStepError, *MissingHandlersError
-//     or *UnsafeIDError;
+//     or *UnsafeIDError, except that a diagnostic about a schedule Trigger's
+//     cron or time zone refuses no resume;
 //   - a Branch of a concurrent fork in progress holds progress whose writes
 //     to variables cannot be re-derived: *UnresumableBranchError (see
 //     "What is resumable" below).
@@ -158,7 +159,11 @@ var errRunStopped = errors.New("runner: run has stopped")
 //     runs its body from its first attempt, with a fresh budget of
 //     `attempts`;
 //   - a Block call in progress is re-entered with the params and variables it
-//     stored.
+//     stored;
+//   - a `core.wait` or `core.signal` that parked the run reads its wake time,
+//     deadline and Signal name as stored: it completes, consuming the Signal,
+//     or fails with a *SignalTimeoutError, or parks the run again on the same
+//     condition when neither holds yet.
 //
 // What is resumable inside a concurrent fork's Branch is what a re-walk from
 // the fork's starting variables re-derives. By the construct the Run State
@@ -211,9 +216,10 @@ var errRunStopped = errors.New("runner: run has stopped")
 //
 // When due is set resume is a worker's resume of a run Due listed, and it
 // refuses with errRunStopped, before any Step runs, a run whose Schedule the
-// Session loaded is neither ScheduleQueued nor ScheduleRunning, the two
-// Schedules Store.Due lists. Without that, a worker holding a stale Due result
-// walks a failed or parked run, since such a run's Run State is unfinished.
+// Session loaded is neither ScheduleQueued nor ScheduleRunning, nor
+// ScheduleParked with its condition met, the Schedules Store.Due lists.
+// Without that, a worker holding a stale Due result walks a failed run, or a
+// parked one not yet due, since such a run's Run State is unfinished.
 //
 // running, when set, is called while the Session is held: with the run's
 // persister once the run is committed running, before any Step runs, or with
@@ -346,8 +352,14 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 	if state.Status != "" {
 		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", ErrRunFinished, runID, state.Status)
 	}
-	if due && schedule != ScheduleQueued && schedule != ScheduleRunning {
-		return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
+	if due {
+		ready, err := e.dueSchedule(ctx, session, state, schedule)
+		if err != nil {
+			return RunState{}, hatua.Definition{}, nil, fmt.Errorf("runner: resume run %q: %w", runID, err)
+		}
+		if !ready {
+			return RunState{}, hatua.Definition{}, nil, fmt.Errorf("%w: run %q %s", errRunStopped, runID, schedule)
+		}
 	}
 	def, err := snapshot(runID, state.Definition)
 	if err != nil {
@@ -365,7 +377,7 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 	if err := validLoops(def, runID, state.Loops); err != nil {
 		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
-	handlers, err := e.check(def)
+	handlers, err := e.check(def, true)
 	if err != nil {
 		return RunState{}, hatua.Definition{}, nil, err
 	}
@@ -373,6 +385,42 @@ func (e *engine) resumable(ctx context.Context, session Session, runID string, d
 		return RunState{}, hatua.Definition{}, nil, e.stopUnresumable(ctx, session, state, err, running)
 	}
 	return state, def, handlers, nil
+}
+
+// dueSchedule reports whether a run Store.Due may list is due as the Session
+// loaded it: queued or running, or parked with a wake time not after the
+// Runner's clock or a Signal in its inbox that a parked Step waits for. A
+// stale Due result names a parked run whose condition has not come as readily
+// as a failed one.
+//
+// A wake time that has passed answers without reading the inbox, so a timed
+// wait does not depend on the Store's Inbox. The read it falls back to is
+// bounded by a Session ttl: one that stalls until ctx ends would hold a
+// worker's slot and a renewable Session for as long as Serve runs.
+func (e *engine) dueSchedule(ctx context.Context, session Session, state RunState, schedule Schedule) (bool, error) {
+	switch schedule {
+	case ScheduleQueued, ScheduleRunning:
+		return true, nil
+	case ScheduleParked:
+		now := e.wakeClock()
+		for _, wait := range state.Waits {
+			if !wait.Wake.IsZero() && !wait.Wake.After(now) {
+				return true, nil
+			}
+		}
+		inboxCtx, cancel := context.WithTimeout(ctx, e.sessionTTL)
+		inbox, err := session.Inbox(inboxCtx)
+		cancel()
+		if err != nil {
+			return false, fmt.Errorf("read inbox: %w", err)
+		}
+		for _, wait := range state.Waits {
+			if (Park{Wake: wait.Wake, Signal: wait.Signal}).ready(now, inbox) {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // snapshot loads source, the definition a Run State holds, refusing with an
@@ -410,6 +458,11 @@ func snapshot(runID, source string) (hatua.Definition, error) {
 //     variables are a snapshot a sibling's commit may take between a write and
 //     the commit of its success, as a Branch's are.
 //
+// A `core.try` the Run State holds only its budget for is no such position: a
+// re-walk runs its body from the first attempt against that budget, which
+// re-derives every write. A try is held of its own once it is handling or
+// past its first attempt, and otherwise only through what is held beneath it.
+//
 // A container holding no `core.set_var`, and a Block call that has completed,
 // writes none of the Branch's variables, and is resumed as anywhere else.
 // Forks and positions are checked in order, outermost Step first, so the same
@@ -431,9 +484,14 @@ func rederivable(def hatua.Definition, runID string, state RunState) error {
 	held := map[Path]struct{}{}
 	for _, keys := range []iter.Seq[Path]{
 		maps.Keys(state.Outputs), maps.Keys(state.Forks), maps.Keys(state.Loops),
-		maps.Keys(state.Tries), maps.Keys(state.Frames), maps.Keys(state.Attempts),
+		maps.Keys(state.Frames), maps.Keys(state.Attempts),
 	} {
 		for path := range keys {
+			held[path] = struct{}{}
+		}
+	}
+	for path, try := range state.Tries {
+		if try.Handling || try.Attempt > 1 {
 			held[path] = struct{}{}
 		}
 	}

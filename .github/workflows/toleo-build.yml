@@ -35,7 +35,10 @@
 # A release attaches no files to its Release, so `assets` is always `[]`. The modules are of two
 # kinds, told apart by what is at the module's path: a go.mod or a package.json.
 #
-# A Go module is served to the go command from its directory of this repository. What it builds is what CI builds:
+# A Go module is served to the go command from its directory of this repository, under an import
+# path that go-vanity serves. The build fails unless the path's go-import tag names this repository
+# and that directory: a tag pushed for a path nothing serves cannot be resolved, and
+# `toleo publish --finalize --verify` fails with the tag already there. What it builds is what CI builds:
 # `make go-check`, run from the module's own go.mod as a consumer of the release does.
 # `toleo init --release` sets GOWORK=off and serves the planned versions of the sibling modules
 # from a local proxy, so a sibling released in the same plan resolves before it is published.
@@ -134,6 +137,22 @@ jobs:
         with:
           go-version-file: ${{ matrix.entry.path }}/go.mod
           cache: false
+
+      - if: steps.kind.outputs.kind == 'go'
+        name: The import path is served from this directory
+        env:
+          MODULE: ${{ matrix.entry.path }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          path="$(go mod edit -json "${MODULE}/go.mod" | jq -r .Module.Path)"
+          repo="https://github.com/${REPO}"
+          if ! page="$(curl --fail --silent --show-error --location --proto '=https' --retry 3 --max-time 30 "https://${path}?go-get=1")" ||
+            ! sed -n 's/.*<meta name="go-import" content="\([^"]*\)".*/\1/p' <<< "$page" |
+              grep -qxF -e "${path} git ${repo} ${MODULE}" -e "${path} git ${repo}.git ${MODULE}"; then
+            echo "::error::${path} is not served from ${MODULE}: vipengele/go-vanity must list the module at that directory before it can be released"
+            exit 1
+          fi
 
       - if: steps.kind.outputs.kind == 'go'
         name: Build as a consumer would

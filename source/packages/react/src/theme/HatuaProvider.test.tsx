@@ -1,6 +1,7 @@
-import type { ManifestSource } from '@hatua/services'
-import { render, screen } from '@testing-library/react'
+import type { EditToken, ManifestSource, WorkflowStore } from '@hatua/services'
+import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
+import { TopBar } from '../layouts/TopBar'
 import { HatuaProvider, useManifestStore, usePortalContainer } from './HatuaProvider'
 
 function StoreProbe() {
@@ -119,5 +120,44 @@ describe('HatuaProvider', () => {
     // store on it would throw away a loaded catalogue on every keystroke.
     expect(new Set(seen).size).toBe(1)
     seen = []
+  })
+
+  it('says why a schedule stops Publish when no catalogue is wired', async () => {
+    const token = 'tok' as EditToken
+    const lease = { token, expiresAt: '2099-01-01T00:00:00.000Z' }
+    const publish = vi.fn(async () => ({ version: 2, publishedAt: '2026-01-01T00:00:00.000Z' }))
+    const workflows: WorkflowStore = {
+      openDraft: async () => ({
+        token,
+        lease,
+        resumed: false,
+        yaml: `id: wf
+name: Nightly
+version: 1
+status: draft
+triggers:
+  - { id: nightly, use: core.schedule@1, with: { cron: "@daily" } }
+steps: []
+`,
+      }),
+      saveDraft: async () => {},
+      renewLease: async () => lease,
+      publish,
+      releaseDraft: async () => {},
+      discardDraft: async () => {},
+      listVersions: async () => ({ items: [] }),
+      loadVersion: async () => '',
+    }
+    render(
+      <HatuaProvider ports={{ workflows }} workflowId="wf">
+        <TopBar />
+      </HatuaProvider>,
+    )
+    fireEvent.click(await screen.findByRole('button', { name: 'Publish' }))
+
+    const problems = await screen.findByRole('dialog', { name: 'Problems' })
+    expect(problems.querySelectorAll('li')).toHaveLength(1)
+    expect(problems.textContent).toMatch(/cron|schedule/i)
+    expect(publish).not.toHaveBeenCalled()
   })
 })

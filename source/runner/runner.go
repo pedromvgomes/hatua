@@ -133,8 +133,9 @@ func WithAwaitRetention(n int) RunnerOption {
 	return runnerOption(func(c *runnerConfig) { c.awaitRetention = n })
 }
 
-// WithSchedulerClock gives the Runner the Clock its timers and wake times read; the
-// wall clock when not given. NewRunner refuses a Clock missing either function
+// WithSchedulerClock gives the Runner the Clock its timers and wake times read,
+// a `core.wait`'s wake time and a `core.signal`'s deadline included; the wall
+// clock when not given. NewRunner refuses a Clock missing either function
 // with ErrNilClock.
 func WithSchedulerClock(clock Clock) RunnerOption {
 	return runnerOption(func(c *runnerConfig) { c.clock = clock })
@@ -158,6 +159,20 @@ type Runner struct {
 	// serving is set while Serve runs, and wake tells it a run was queued.
 	serving atomic.Bool
 	wake    chan struct{}
+	// woken is the runs a Signal's or a wake timer's wake named since Serve last
+	// read it, guarded by wokenMu: Serve takes the set as it reads the wake, so
+	// a wake meant for one run makes Serve poll again for that run alone.
+	// stopping, also guarded by wokenMu, is set while a Serve whose context is
+	// done drains its workers: that Serve reads no more wakes, so an id
+	// recorded then would stay in the set until Serve returns.
+	wokenMu  sync.Mutex
+	woken    map[string]bool
+	stopping bool
+	// endHandled, nil outside tests, is called by Serve's loop each time it
+	// has handled a worker's end, with the run and whether that end polls. It
+	// is a test seam: it lets a test wait for Serve's decision rather than
+	// sleep past it.
+	endHandled func(runID string, polled bool)
 	// hooks holds a token for each error-hook call that has not returned, and
 	// holds WithMaxConcurrentRuns of them: a report that finds it full is
 	// dropped rather than given a goroutine of its own.
@@ -234,6 +249,7 @@ func NewRunner(reg *Registry, manifests []hatua.Manifest, store Store, opts ...R
 	if err != nil {
 		return nil, err
 	}
+	engine.wakeClock = cfg.clock.Now
 	return &Runner{
 		engine:         engine,
 		store:          store,
@@ -437,8 +453,104 @@ func (r *Runner) Resume(ctx context.Context, runID string) error {
 	if err := r.queue(ctx, runID); err != nil {
 		return err
 	}
-	signal(r.wake)
+	// A named wake: a run whose last worker is still in flight is polled for
+	// again as that worker ends, rather than at the next poll interval.
+	r.wakeFor(runID)
 	return nil
+}
+
+// ErrNoSignalID reports a Signal sent under WithSignalID with an empty id.
+var ErrNoSignalID = errors.New("runner: signal id is empty")
+
+// SignalOption configures one Runner.Signal call.
+type SignalOption func(*signalOptions)
+
+type signalOptions struct {
+	id    string
+	named bool
+}
+
+// WithSignalID names the delivery id, the key the Store keeps a Signal once
+// under. The id is scoped to the run id for as long as the run is stored:
+// Forget, or any removal of the run's state, ends that scope. A Host that
+// reuses a run id makes its delivery ids unique across the reuse, for example
+// by including an instance number, and does not retry a delivery to a run id
+// after the run was forgotten, since a replacement run accepts it. Ids Signal
+// generates are unique per call.
+func WithSignalID(id string) SignalOption {
+	return func(o *signalOptions) { o.id, o.named = id, true }
+}
+
+// Signal delivers a Signal named name, carrying payload, to the run runID, and
+// wakes a Serve running on the Runner, so a run parked on a `core.signal` of
+// that name is carried on at once. A run that is not parked keeps the Signal in
+// its inbox for the first `core.signal` of that name it reaches; a failed run
+// keeps it for the Resume that carries it on. It refuses:
+//
+//   - an empty runID: ErrNoRunID;
+//   - a run no Run State is stored for: ErrRunNotFound;
+//   - a run that succeeded: ErrRunFinished.
+//
+// A delivery is named by its id. WithSignalID names it, and a call that
+// repeats an id the run was already delivered is a no-op, so a Host retries a
+// call whose outcome it did not see without the Signal being consumed twice.
+// Without WithSignalID every call carries a fresh random id, so two calls with
+// the same name and payload are two Signals and a retry is not recognised. An
+// empty id is refused with ErrNoSignalID. An id is scoped to the run id only
+// while the run is stored; see WithSignalID.
+//
+// The Store copies payload as copyValue does: every map and slice is new, and
+// a value behind a pointer or inside a struct is shared, so a payload is
+// immutable once sent. Signal first brings its values into the expression
+// value space, where every number is a float64.
+func (r *Runner) Signal(ctx context.Context, runID, name string, payload map[string]any, opts ...SignalOption) error {
+	if runID == "" {
+		return ErrNoRunID
+	}
+	var o signalOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	id := rand.Text()
+	if o.named {
+		id = o.id
+	}
+	if id == "" {
+		return ErrNoSignalID
+	}
+	if err := r.store.Deliver(ctx, runID, SignalEntry{ID: id, Name: name, Payload: normalizeMap(payload)}); err != nil {
+		return err
+	}
+	r.wakeFor(runID)
+	return nil
+}
+
+// wakeFor wakes a Serve running on the Runner for the run runID. A Runner
+// that is not serving, or whose Serve is draining its workers to return,
+// records nothing, so a Host signalling runs it never serves does not grow
+// the set; a Serve that starts later polls at once. serving and stopping are
+// read under wokenMu, which Serve holds as it sets stopping and as it clears
+// both on return, so a wake racing either cannot leave an id behind it.
+func (r *Runner) wakeFor(runID string) {
+	r.wokenMu.Lock()
+	if r.serving.Load() && !r.stopping {
+		if r.woken == nil {
+			r.woken = map[string]bool{}
+		}
+		r.woken[runID] = true
+	}
+	r.wokenMu.Unlock()
+	signal(r.wake)
+}
+
+// takeWoken returns the runs woken since it was last called, and empties the
+// set.
+func (r *Runner) takeWoken() map[string]bool {
+	r.wokenMu.Lock()
+	defer r.wokenMu.Unlock()
+	woken := r.woken
+	r.woken = nil
+	return woken
 }
 
 // queue is Resume without the wake, for the reason submit is Submit without it.
@@ -475,9 +587,9 @@ func (r *Runner) queue(ctx context.Context, runID string) error {
 	return nil
 }
 
-// Await returns the Result of the run runID once this Runner has ended it,
-// whether that was before or after the call. It returns ctx's error when ctx
-// ends first. A Result is kept for the WithAwaitRetention most recent runs the
+// Await returns the Result of the run runID once this Runner has ended or
+// parked it, whether that was before or after the call: a parked run's Status
+// is StatusWaiting. It returns ctx's error when ctx ends first. A Result is kept for the WithAwaitRetention most recent runs the
 // Runner ended, so a run another Runner ended, one the Runner has not ended
 // yet, and one older than the retention wait until ctx ends. A run this Runner
 // queues again, by Resume or by a Submit that creates it anew, has its kept

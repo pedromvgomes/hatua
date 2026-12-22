@@ -266,6 +266,24 @@ func (r *record) finish(w *walk, step hatua.Step, err error) {
 	r.changed()
 }
 
+// park marks step waiting: it parked the run, or holds the Step that did. Its
+// flat children keep their status, so a Step not yet reached stays pending
+// rather than skipped: the run carries on to it once it resumes.
+func (r *record) park(w *walk, step hatua.Step) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	entry := r.entry(w, step)
+	if entry == nil {
+		return
+	}
+	entry.durationMS = since(entry.started, r.clock())
+	entry.status, entry.err = hatua.StepWaiting, nil
+	r.changed()
+}
+
 // cancelBefore marks step, which a cancelled run stopped before starting,
 // failed with err: it is the Step the run stopped at, and the record has no
 // other place to say why.
@@ -575,6 +593,22 @@ func (r *record) announce() {
 // that panics while the pass closes therefore leaves it closed, and cannot make
 // a second call end the pass enclosing it.
 func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
+	r.closePass(w, pass, func() {
+		pass.status, pass.err = outcome(err, r.lost(err), r.owner)
+		pass.steps.skipPending()
+	})
+}
+
+// parkPass ends pass, which beginPass started on w, as waiting: a Step in it
+// parked the run. Its Steps not yet reached stay pending, as park leaves a
+// container's.
+func (r *record) parkPass(w *walk, pass *iterationEntry) {
+	r.closePass(w, pass, func() { pass.status, pass.err = hatua.StepWaiting, nil })
+}
+
+// closePass is endPass and parkPass, which mark pass's status through mark
+// before it leaves the stack.
+func (r *record) closePass(w *walk, pass *iterationEntry, mark func()) {
 	if r == nil || pass == nil {
 		return
 	}
@@ -590,8 +624,7 @@ func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
 	if at < 0 {
 		return
 	}
-	pass.status, pass.err = outcome(err, r.lost(err), r.owner)
-	pass.steps.skipPending()
+	mark()
 	if len(passes) == 1 {
 		delete(r.passes, w)
 	} else {
@@ -601,15 +634,36 @@ func (r *record) endPass(w *walk, pass *iterationEntry, err error) {
 	r.changed()
 }
 
-// end closes the record: the run's status, its outcome, why it failed, when it
-// finished, and every Step still pending skipped. failure is the error that
-// stopped a run that did not succeed, recorded as outcome records it on a
-// Step, so the run's `error` is the one its failing Step carries and is
-// redacted alike.
+// end closes the record, as settle does, and hands the Host the closed record.
 func (r *record) end(status Status, ended map[string]any, failure error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.settleLocked(status, ended, failure)
+	r.changed()
+}
+
+// settle closes the record without handing the Host anything: the run's
+// status, its outcome, why it failed, when it finished, and every Step still
+// pending skipped. failure is the error that stopped a run that did not
+// succeed, recorded as outcome records it on a Step, so the run's `error` is
+// the one its failing Step carries and is redacted alike. announce hands the
+// Host the settled record.
+//
+// A run that waits has not finished: the record is `waiting`, with no
+// `finished_at`, and every Step it has not reached stays pending.
+func (r *record) settle(status Status, ended map[string]any, failure error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.settleLocked(status, ended, failure)
+}
+
+// settleLocked is settle for a caller holding mu.
+func (r *record) settleLocked(status Status, ended map[string]any, failure error) {
 	r.finished = r.clock()
+	if status == StatusWaiting {
+		r.status = hatua.RunWaiting
+		return
+	}
 	r.outcome = copyMap(ended)
 	r.status = hatua.RunFailed
 	if status == StatusSucceeded {
@@ -618,7 +672,6 @@ func (r *record) end(status Status, ended map[string]any, failure error) {
 		_, r.err = outcome(failure, r.lost(failure), r.owner)
 	}
 	r.root.skipPending()
-	r.changed()
 }
 
 // skipPending marks every entry still pending skipped, in every pass of every
@@ -661,7 +714,7 @@ func (r *record) executionLocked() hatua.Execution {
 		Outcome:   copyMap(r.outcome),
 		Error:     copyError(r.err),
 	}
-	if r.status != hatua.RunRunning {
+	if r.status == hatua.RunSucceeded || r.status == hatua.RunFailed {
 		x.FinishedAt = stamp(r.finished)
 		x.DurationMS = since(r.started, r.finished)
 	}
@@ -730,6 +783,7 @@ func outcome(err error, lost bool, owner *runOwner) (hatua.StepStatus, *hatua.Ru
 // recordedCode is the code the record gives err: ErrorCodeSessionLost when
 // lost reports err as the run's own lost Session, ErrorCodeCancelled for a
 // cancelled run, ErrorCodeRepeatCeiling for a breached repeat ceiling,
+// ErrorCodeAttemptsLimit for a try whose `attempts` is above maxTryAttempts,
 // ErrorCodeStop for a `core.stop` owner raised, and the error's type as
 // errorType reads it otherwise — ErrorTypeFail for a `core.fail` owner raised,
 // and ErrorTypeError for another run's `core.fail` or `core.stop`.
@@ -747,6 +801,10 @@ func recordedCode(err error, lost bool, owner *runOwner) string {
 	var ceiling *RepeatCeilingError
 	if errors.As(err, &ceiling) {
 		return ErrorCodeRepeatCeiling
+	}
+	var limit *attemptsLimitError
+	if errors.As(err, &limit) {
+		return ErrorCodeAttemptsLimit
 	}
 	if ownedStop(err, owner) != nil {
 		return ErrorCodeStop

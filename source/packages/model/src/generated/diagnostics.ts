@@ -37,6 +37,8 @@ export type DefinitionCode =
   | 'TRIGGER_INPUT_KEY_MISSING'
   | 'TRIGGER_INPUT_KEY_DUPLICATE'
   | 'TRIGGER_INPUT_TYPE_INVALID'
+  | 'TRIGGER_SCHEDULE_CRON_INVALID'
+  | 'TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN'
   | 'CONNECTION_NOT_ESTABLISHED'
   | 'CONNECTION_UNKNOWN'
   | 'CONNECTION_UNRESOLVABLE'
@@ -199,6 +201,18 @@ export const DEFINITION_DIAGNOSTICS: Record<DefinitionCode, DefinitionDiagnostic
     blocks: 'publish',
     message:
       'Choose what kind of value "{name}" takes: text, number, boolean, datetime, object or list.',
+  },
+  TRIGGER_SCHEDULE_CRON_INVALID: {
+    code: 'TRIGGER_SCHEDULE_CRON_INVALID',
+    blocks: 'publish',
+    message:
+      'This schedule cannot be read. Write five parts — minute, hour, day of month, month and day of week — such as 0 7 * * 1-5.',
+  },
+  TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN: {
+    code: 'TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN',
+    blocks: 'publish',
+    message:
+      'This time zone is not known. Use a name such as Europe/Lisbon, or leave it empty for UTC.',
   },
   CONNECTION_NOT_ESTABLISHED: {
     code: 'CONNECTION_NOT_ESTABLISHED',

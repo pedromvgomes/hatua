@@ -156,10 +156,11 @@ func TestIsCatchableReadsTheGoTypeAndNeverTheNamedType(t *testing.T) {
 		err  error
 		want bool
 	}{
-		"a core.fail":             {fail, true},
-		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, true},
-		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, true},
-		"a repeat ceiling":        {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
+		"a core.fail":              {fail, true},
+		"a Host error typed stop":  {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, true},
+		"a Host error typed fail":  {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, true},
+		"a repeat ceiling":         {&RepeatCeilingError{StepID: "loop", Ceiling: 2}, false},
+		"attempts above the limit": {&StepError{StepID: "guard", Use: hatua.TryVerb, Err: &attemptsLimitError{attempts: 1001}}, false},
 	} {
 		if got := isCatchable(c.err); got != c.want {
 			t.Errorf("%s: isCatchable(%v) = %t, want %t", name, c.err, got, c.want)
@@ -221,12 +222,13 @@ func TestRecordedCodeNamesAFailAndAStopAndAHostsOwnTypeAlike(t *testing.T) {
 		err  error
 		want string
 	}{
-		"a core.fail":             {&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}, ErrorTypeFail},
-		"a core.stop":             {stop, ErrorCodeStop},
-		"a core.stop wrapped":     {fmt.Errorf("outer: %w", stop), ErrorCodeStop},
-		"a Host error typed stop": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, ErrorCodeStop},
-		"a Host error typed fail": {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
-		"a cancelled core.stop":   {&cancelError{err: stop}, ErrorCodeCancelled},
+		"a core.fail":              {&StepError{StepID: "refuse", Use: hatua.FailVerb, Err: &failError{message: "refused"}}, ErrorTypeFail},
+		"a core.stop":              {stop, ErrorCodeStop},
+		"a core.stop wrapped":      {fmt.Errorf("outer: %w", stop), ErrorCodeStop},
+		"a Host error typed stop":  {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorCodeStop}}, ErrorCodeStop},
+		"a Host error typed fail":  {&StepError{StepID: "lookup", Use: "component.crm.lookup@1", Err: &typedTestError{kind: ErrorTypeFail}}, ErrorTypeFail},
+		"a cancelled core.stop":    {&cancelError{err: stop}, ErrorCodeCancelled},
+		"attempts above the limit": {&StepError{StepID: "guard", Use: hatua.TryVerb, Err: &attemptsLimitError{attempts: 1001}}, ErrorCodeAttemptsLimit},
 	} {
 		if got := recordedCode(c.err, false, nil); got != c.want {
 			t.Errorf("%s: recordedCode = %q, want %q", name, got, c.want)

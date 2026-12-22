@@ -59,17 +59,18 @@ func LoadDefinition(data []byte) (*Definition, error) {
 
 // maxDefinitionNodes is the most nodes a Workflow Definition may reach through
 // aliases, sized well above any definition the builder writes. yaml.v3's alias
-// check is a ratio per decoder and each Step's `with` gets a decoder of its own,
-// so this bound is what holds the total. A document with no aliases is never
-// charged against it.
+// check is a ratio per decoder, and each Variable and each Trigger's and Step's
+// `with` gets a decoder of its own, so this bound is what holds the total. A
+// document with no aliases is never charged against it.
 const maxDefinitionNodes = 250_000
 
 // withinNodeBudget reports whether the nodes reached through aliases number at
 // most maxDefinitionNodes, counting an anchor once per alias that reaches it.
-// yaml.v3 limits alias expansion per decoder, and each Step's `with` is decoded
-// by a decoder of its own (With.UnmarshalYAML), so without this an anchor
-// aliased from thousands of Steps' `with` expands far past what one decoder
-// allows and exhausts memory. A node is charged only when an alias led to it,
+// yaml.v3 limits alias expansion per decoder, and each Variable and each
+// Trigger's and Step's `with` is decoded by a decoder of its own
+// (Variable.UnmarshalYAML, With.UnmarshalYAML), so without this an anchor
+// aliased from thousands of them expands far past what one decoder allows and
+// exhausts memory. A node is charged only when an alias led to it,
 // so an alias-free document of any size passes. The walk uses an explicit stack
 // and stops once the budget is spent, so an alias cycle or a deep nesting ends
 // it rather than the stack.

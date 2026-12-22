@@ -1,0 +1,36 @@
+# A `core.signal` with a `timeout` fails with `signal_timeout` once the
+# deadline passes with no Signal of its name; nothing after it runs.
+description: an uncaught signal timeout fails the run
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_timeout
+  name: Timeout
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  vars:
+    - { key: seen, t: text, value: "no" }
+  steps:
+    - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+    - { id: after, use: core.set_var@1, with: { key: seen, value: "yes" } }
+
+script:
+  - { advance: 999, status: waiting }
+  - { advance: 1, status: failed }
+
+expect:
+  status: failed
+  trace: []
+  vars: { seen: "no" }
+  error:
+    type: signal_timeout
+    step: approve
+    message: approval
+  execution:
+    status: failed
+    steps:
+      approve: { status: failed, error: { code: signal_timeout, message: approval } }
+      after: skipped

@@ -2,10 +2,14 @@ package runner
 
 import hatua "hatua.dev/go"
 
-// Status says how a run finished.
+// Status says how a run finished, or that it is parked.
 type Status string
 
 const (
+	// StatusWaiting is a run parked at a `core.wait` or `core.signal`: it has
+	// not finished, holds no Session, and carries on once its wake time passes
+	// or the Signal it waits for arrives. Its Err is nil.
+	StatusWaiting Status = "waiting"
 	// StatusSucceeded is a run that ran out of Steps on the root Board, or
 	// stopped at a `core.end`, which carries its outcome.
 	StatusSucceeded Status = "succeeded"
@@ -54,8 +58,8 @@ type Result struct {
 	// the context was cancelled. It is empty
 	// when the run succeeded or was cancelled between Steps.
 	FailedStep string
-	// Err is why the run did not succeed, and the same error Runner.Submit
-	// returns. It is nil when Status is StatusSucceeded.
+	// Err is why the run did not succeed. It is nil when Status is
+	// StatusSucceeded or StatusWaiting.
 	Err error
 	// Ended reports that the run stopped at a `core.end` rather than by
 	// running out of Steps.

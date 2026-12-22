@@ -196,6 +196,867 @@ scenarios:
               - { key: fired, value: "{{ triggers.nightly.at }}", type: datetime }
     expect: []
 
+  - name: a schedule's minute runs from 0 to 59, and its step from 1 to 59
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "59 * * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "0-59 * * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "*/1 * * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "*/59 * * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "0-59/59 * * * *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's hour runs from 0 to 23, and its step from 1 to 23
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* 0 * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* 23 * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* 0-23 * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* */1 * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* */23 * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* 0-23/23 * * *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's day of month runs from 1 to 31, and its step from 1 to 31
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * 1 * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * 31 * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * 1-31 * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * */1 * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * */31 * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * 1-31/31 * *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's month runs from 1 to 12, and its step from 1 to 12
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * 1 *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * 12 *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * 1-12 *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * */1 *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * */12 *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * 1-12/12 *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's day of week runs from 0 to 7, and its step from 1 to 7
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * * 0" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * * 7" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * * 0-7" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * * */1" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * * */7" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * * 0-7/7" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's field is a list of any of the item forms
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - {
+            id: t1,
+            use: core.schedule@1,
+            with: { cron: "0,15,30-40,50-59/3,*/20 0-6/2,12 1,15 1,JUN,OCT-DEC 1,WED,5-7" },
+          }
+        - { id: t2, use: core.schedule@1, with: { cron: "5-5 * * * *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's month and weekday may be named in any case, ranges and step bases included
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * JAN *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * FEB *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * MAR *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * APR *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * MAY *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * JUN *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * JUL *" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "* * * AUG *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "* * * SEP *" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "* * * OCT *" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "* * * NOV *" } }
+        - { id: t12, use: core.schedule@1, with: { cron: "* * * DEC *" } }
+        - { id: t13, use: core.schedule@1, with: { cron: "* * * * SUN" } }
+        - { id: t14, use: core.schedule@1, with: { cron: "* * * * MON" } }
+        - { id: t15, use: core.schedule@1, with: { cron: "* * * * TUE" } }
+        - { id: t16, use: core.schedule@1, with: { cron: "* * * * WED" } }
+        - { id: t17, use: core.schedule@1, with: { cron: "* * * * THU" } }
+        - { id: t18, use: core.schedule@1, with: { cron: "* * * * FRI" } }
+        - { id: t19, use: core.schedule@1, with: { cron: "* * * * SAT" } }
+        - { id: t20, use: core.schedule@1, with: { cron: "* * * jan-Mar/2 mon-FRI" } }
+        - { id: t21, use: core.schedule@1, with: { cron: "* * * 1-DEC SUN-6/2" } }
+        - { id: t22, use: core.schedule@1, with: { cron: "* * * JAN-12 MON-7" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's numbers may carry one leading zero
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "05 07 01 01 01" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "00-09/05 * * * 00" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * * */07" } }
+      steps: []
+    expect: []
+
+  - name: spaces and tabs around and between a schedule's fields are allowed
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "  0 7 * * 1-5  " } }
+        - { id: t2, use: core.schedule@1, with: { cron: "\t0\t7\t*\t*\t1-5\t" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "0  7 \t * *   1-5" } }
+      steps: []
+    expect: []
+
+  - name: a schedule for a date that never occurs is accepted
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 0 31 2 *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0 0 30 FEB *" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's minute outside 0 to 59, or its step outside 1 to 59, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "60 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0-60 * * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "*/0 * * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "*/00 * * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "*/60 * * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "0-59/0 * * * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "0-59/60 * * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+
+  - name: a schedule's hour outside 0 to 23, or its step outside 1 to 23, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* 24 * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* 0-24 * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* */0 * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* */00 * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* */24 * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* 0-23/0 * * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* 0-23/24 * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+
+  - name: a schedule's day of month outside 1 to 31, or its step outside 1 to 31, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * 0 * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * 0-5 * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * 32 * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * 1-32 * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * */0 * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * */00 * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * */32 * *" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "* * 1-31/0 * *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "* * 1-31/32 * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+
+  - name: a schedule's month outside 1 to 12, or its step outside 1 to 12, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * 0 *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * 0-5 *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * 13 *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * 1-13 *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * */0 *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * */00 *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * */13 *" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "* * * 1-12/0 *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "* * * 1-12/13 *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+
+  - name: a schedule's day of week outside 0 to 7, or its step outside 1 to 7, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * * 8" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * * 0-8" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * * */0" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * * */00" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * * */8" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * * 0-7/0" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * * 0-7/8" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+
+  - name: a schedule that is not five fields is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 7 * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0 7 * * 1 2026" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "0 0 7 * * 1" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "*" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "07***" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+
+  - name: whitespace other than spaces and tabs does not separate or surround a schedule's fields
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 7 * *\n1-5" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0 7 * * 1-5\n" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "0 7 * *\r1-5" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "0 7 * * 1-5\r\n" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "0 7 * *\u00a01-5" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "\u00a00 7 * * 1-5" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "0 7 * *\u20031-5" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "0 7 * * 1-5\ufeff" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "0 7 * *\u000b1-5" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "0 7 * *\f1-5" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "0 7 * * 1-5\u0085" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t10, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t11, fieldKey: cron }
+
+  - name: a schedule's list with an empty item is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: ",1 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "1, * * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "1,,2 * * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: ", * * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "1, 2 * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+
+  - name: a schedule's range that runs backwards is refused, and SUN is 0
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "30-10 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* 5-4 * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * DEC-JAN *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * * 5-0" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * * FRI-SUN" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * * SAT-SUN" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * * 7-SUN" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+
+  - name: a schedule's item outside the five forms is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0/15 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * JAN/2 *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * * MON/2" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "*-5 * * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "1-* * * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "1- * * * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "-5 * * * *" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "1-2-3 * * * *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "*/ * * * *" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "/5 * * * *" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "*/5/2 * * * *" } }
+        - { id: t12, use: core.schedule@1, with: { cron: "*/1-5 * * * *" } }
+        - { id: t13, use: core.schedule@1, with: { cron: "** * * * *" } }
+        - { id: t14, use: core.schedule@1, with: { cron: "1* * * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t10, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t11, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t12, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t13, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t14, fieldKey: cron }
+
+  - name: a schedule's step is never a name
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * */JAN *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * * */MON" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * 1-12/FEB *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+
+  - name: a schedule's name is refused outside its own field, in full, or when no such name exists
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "JAN * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* MON * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * SUN * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * MON *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * * JAN" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * JANUARY *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * * MONDAY" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "* * * FOO *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "* * * * MO" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "* * * * MON-FOO" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t10, fieldKey: cron }
+
+  - name: a schedule's number is one or two ASCII digits with no sign
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "005 * * * *" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "*/005 * * * *" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "+5 * * * *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "*/+5 * * * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "*/-5 * * * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "1.5 * * * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "0x5 * * * *" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "1e1 * * * *" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "1_0 * * * *" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "\u0665 * * * *" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "\uff15 * * * *" } }
+        - { id: t12, use: core.schedule@1, with: { cron: "*/\u0665 * * * *" } }
+        - { id: t13, use: core.schedule@1, with: { cron: "\u0967-5 * * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t10, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t11, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t12, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t13, fieldKey: cron }
+
+  - name: a schedule's name written with letters that only fold to ASCII is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "* * * * \u017fUN" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "* * * * \u017fun" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "* * * \u017fEP *" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * * * FR\u0131" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * * * fr\u0130" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * * * \uff33\uff35\uff2e" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+
+  - name: macros, extensions and templates are not schedules
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "@daily" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "@every 5m" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "@reboot" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "* * L * *" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "* * 15W * *" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "* * LW * *" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "* * * * 5L" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "* * * * 1#2" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "* * ? * *" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "0 7 * * ?" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "H * * * *" } }
+        - { id: t12, use: core.schedule@1, with: { cron: "{{ var.cron }}" } }
+        - { id: t13, use: core.schedule@1, with: { cron: "{{ var.minute }} 7 * * 1-5" } }
+        - { id: t14, use: core.schedule@1, with: { cron: "TZ=UTC 0 7 * * *" } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t8, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t9, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t10, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t11, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t12, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t13, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t14, fieldKey: cron }
+
+  - name: a null or blank schedule is absent, so it is only a missing required field
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: null } }
+        - { id: t2, use: core.schedule@1, with: { cron: "" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "  " } }
+        - { id: t4, use: core.schedule@1, with: { cron: "\t" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "\u00a0" } }
+      steps: []
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t5, fieldKey: cron }
+
+  - name: a schedule that is not text is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: 5 } }
+        - { id: t2, use: core.schedule@1, with: { cron: 0 } }
+        - { id: t3, use: core.schedule@1, with: { cron: true } }
+        - { id: t4, use: core.schedule@1, with: { cron: false } }
+        - { id: t5, use: core.schedule@1, with: { cron: 2026-01-31 } }
+        - { id: t6, use: core.schedule@1, with: { cron: [0, 7] } }
+        - { id: t7, use: core.schedule@1, with: { cron: { minute: 0 } } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t2, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t3, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t4, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t5, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t6, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t7, fieldKey: cron }
+
+  - name: an empty list for a schedule is both missing and unreadable
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: [] } }
+      steps: []
+    expect:
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t1, fieldKey: cron }
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+
+  - name: a schedule's time zone is any listed name, aliases included, and none means UTC
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "UTC" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Europe/Lisbon" } }
+        - {
+            id: t3,
+            use: core.schedule@1,
+            with: { cron: "0 7 * * *", timezone: "America/Argentina/Buenos_Aires" },
+          }
+        - { id: t4, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "US/Eastern" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "GMT+0" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT+0" } }
+        - { id: t7, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: null } }
+        - { id: t8, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "GMT" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT+5" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT-14" } }
+      steps: []
+    expect: []
+
+  - name: a schedule's time zone that is not a listed name, letter for letter, is refused
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Europe/Atlantis" } }
+        - { id: t2, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "europe/lisbon" } }
+        - { id: t3, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "utc" } }
+        - { id: t4, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "EUROPE/LISBON" } }
+        - { id: t5, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: " UTC" } }
+        - { id: t6, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "UTC " } }
+        - { id: t7, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "UTC\n" } }
+        - { id: t8, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "\tUTC" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: " " } }
+        - { id: t10, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "\u00a0" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "+01:00" } }
+        - { id: t12, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Local" } }
+        - { id: t13, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "{{ var.zone }}" } }
+        - { id: t14, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "../UTC" } }
+        - { id: t15, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "constructor" } }
+        - { id: t16, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: 0 } }
+        - { id: t17, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: 1 } }
+        - { id: t18, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: true } }
+        - { id: t19, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: false } }
+        - { id: t20, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: [] } }
+        - { id: t21, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: [UTC] } }
+        - { id: t22, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: { name: UTC } } }
+      steps: []
+    expect:
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t1,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t2,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t3,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t4,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t5,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t6,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t7,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t8,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t9,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t10,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t11,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t12,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t13,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t14,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t15,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t16,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t17,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t18,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t19,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t20,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t21,
+          fieldKey: timezone,
+        }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t22,
+          fieldKey: timezone,
+        }
+
+  - name: a schedule's cron and time zone are judged apart
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: t1, use: core.schedule@1, with: { cron: "@daily", timezone: Mars/Base } }
+        - { id: t2, use: core.schedule@1, with: { timezone: Mars/Base } }
+      steps: []
+    expect:
+      - { code: TRIGGER_SCHEDULE_CRON_INVALID, blocks: publish, triggerId: t1, fieldKey: cron }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t1,
+          fieldKey: timezone,
+        }
+      - { code: FIELD_REQUIRED, blocks: publish, triggerId: t2, fieldKey: cron }
+      - {
+          code: TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN,
+          blocks: publish,
+          triggerId: t2,
+          fieldKey: timezone,
+        }
+
+  - name: a Host's own trigger is not held to the core schedule's rules
+    manifests:
+      - kind: trigger
+        use: component.schedule.cron@1
+        name: Schedule
+        fields:
+          - { k: cron, label: Schedule, kind: mono }
+          - { k: timezone, label: Time zone, kind: text }
+        outputs: []
+    definition:
+      id: wf
+      name: W
+      version: 1
+      status: draft
+      triggers:
+        - { id: nightly, use: component.schedule.cron@1, with: { cron: "@daily", timezone: Local } }
+      steps: []
+    expect: []
+
   # ---- a Host's own manifest wins -------------------------------------------
 
   - name: a Host's own manifest under a core verb is used in place of the SDK's

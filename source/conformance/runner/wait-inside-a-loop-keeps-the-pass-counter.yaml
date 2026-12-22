@@ -1,0 +1,59 @@
+# A wait inside a loop's body parks the run with the loop in progress; it
+# carries on at the same pass, and the passes before it do not run again. The
+# record of a pass that ended in an earlier walk keeps no Steps, and the trace
+# lists the Steps the last walk completed.
+description: a wait in a for_each parks mid-pass and carries on at the same pass
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_loop_wait
+  name: Loop wait
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  vars:
+    - { key: items, t: list, value: [a, b] }
+  steps:
+    - id: each
+      use: core.for_each@1
+      with: { list: "{{var.items}}" }
+      steps:
+        - { id: send, use: component.mail.send@1, with: { to: "{{steps.each.item}}" } }
+        - { id: pause, use: core.wait@1, with: { for: 1000 } }
+    - { id: done, use: component.mail.send@1, with: { to: done } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to a }
+    - output: { sent: to b }
+    - output: { sent: to done }
+
+script:
+  - { status: waiting }
+  - { advance: 1000, status: waiting }
+  - { advance: 1000, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [send, pause, each, done]
+  execution:
+    status: succeeded
+    steps:
+      each:
+        status: succeeded
+        iterations:
+          - { status: succeeded }
+          - { status: succeeded, steps: { send: succeeded, pause: succeeded } }
+      done: succeeded

@@ -1,0 +1,42 @@
+# A Signal in the inbox when the run is carried on is consumed even when the
+# deadline has passed too: the timeout fails only a run with no Signal to take.
+description: a signal arriving with the deadline is consumed instead of timing out
+manifests:
+  components:
+    - kind: component
+      use: component.mail.send@1
+      name: Send mail
+      fields:
+        - { k: to, label: To, kind: text, req: true }
+      outputs:
+        - { k: sent, label: Sent, t: text }
+
+trigger: start
+payload: {}
+
+workflow:
+  id: wf_both
+  name: Both
+  version: 1
+  status: published
+  triggers:
+    - { id: start, use: core.manual@1 }
+  steps:
+    - { id: approve, use: core.signal@1, with: { name: approval, timeout: 1000 } }
+    - { id: notify, use: component.mail.send@1, with: { to: "{{steps.approve.payload.by}}" } }
+
+host:
+  component.mail.send@1:
+    - output: { sent: to Grace }
+
+script:
+  - { advance: 5000, signal: { name: approval, payload: { by: Grace } }, status: succeeded }
+
+expect:
+  status: succeeded
+  trace: [approve, notify]
+  execution:
+    status: succeeded
+    steps:
+      approve: succeeded
+      notify: { status: succeeded, resolved_input: { to: Grace } }

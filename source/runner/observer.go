@@ -49,9 +49,9 @@ type RunInfo struct {
 	StartedAt time.Time
 }
 
-// RunEnd is what an Observer is told when a run ends. Status is succeeded or
-// failed, a cancelled run being failed with Failure.Code ErrorCodeCancelled;
-// Failure is set only when it is failed.
+// RunEnd is what an Observer is told when a run ends or parks. Status is
+// succeeded, failed or waiting, a cancelled run being failed with Failure.Code
+// ErrorCodeCancelled; Failure is set only when it is failed.
 type RunEnd struct {
 	RunInfo
 	Status     hatua.RunStatus
