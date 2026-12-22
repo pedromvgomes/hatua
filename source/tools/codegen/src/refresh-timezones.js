@@ -28,7 +28,7 @@ const archive = Buffer.from(await response.arrayBuffer())
 const member = (name) =>
   execFileSync('tar', ['-xzOf', '-', name], { input: archive, encoding: 'utf8' })
 
-const zones = tzdataZones(member('zone.tab'), member('backward'))
+const zones = tzdataZones(member('zone.tab'), member('backward'), member('etcetera'))
 const out = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../../../schemas/timezones.yaml',

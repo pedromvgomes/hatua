@@ -842,6 +842,9 @@ scenarios:
         - { id: t6, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT+0" } }
         - { id: t7, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: null } }
         - { id: t8, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "" } }
+        - { id: t9, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "GMT" } }
+        - { id: t10, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT+5" } }
+        - { id: t11, use: core.schedule@1, with: { cron: "0 7 * * *", timezone: "Etc/GMT-14" } }
       steps: []
     expect: []
 

@@ -24,15 +24,15 @@ const checked = (name) => {
 }
 
 /**
- * Every name in a release's `zone.tab` and `backward` files, plus `UTC`, sorted
- * by code unit. `backward` names zones three ways: both ends of a `Link`, and
- * the name of a `Zone` it defines itself.
+ * Every name in a release's `zone.tab`, `backward` and `etcetera` files, sorted
+ * by code unit. `backward` and `etcetera` name zones three ways: both ends of a
+ * `Link`, and the name of a `Zone` the file defines itself.
  */
-export function tzdataZones(zoneTab, backward) {
-  const names = new Set(['UTC'])
+export function tzdataZones(zoneTab, backward, etcetera) {
+  const names = new Set()
   const rows = (text) => text.split('\n').filter((line) => line && !line.startsWith('#'))
   for (const row of rows(zoneTab)) names.add(checked(row.split('\t')[2]))
-  for (const row of rows(backward)) {
+  for (const row of [backward, etcetera].flatMap(rows)) {
     const [keyword, first, second] = row.split(/\s+/)
     if (keyword === 'Zone') names.add(checked(first))
     if (keyword === 'Link') names.add(checked(first)).add(checked(second))
@@ -43,7 +43,7 @@ export function tzdataZones(zoneTab, backward) {
 export function timeZonesToYaml(release, zones) {
   return [
     '# The IANA time zone names a schedule may name (ADR-0044): every name in the',
-    "# tzdata release's zone.tab and backward files, plus UTC.",
+    "# tzdata release's zone.tab, backward and etcetera files.",
     '#',
     '# Written by tools/codegen/src/refresh-timezones.js; do not edit by hand.',
     `release: ${release}`,

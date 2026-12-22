@@ -63,7 +63,7 @@ source so neither can drift from the other:
   same rule as any other on-screen copy. The schema has no field defaults: where an empty field
   means a value, the hint says which and the placeholder shows it.
 - `timezones.yaml` — the IANA time zone names a schedule may name (ADR-0044): every name in one
-  tzdata release's `zone.tab` and `backward` files, plus `UTC`. It is emitted as `timeZones` in
+  tzdata release's `zone.tab`, `backward` and `etcetera` files. It is emitted as `timeZones` in
   `packages/schema/src/generated/timezones.ts` and behind `TimeZones()` in
   `sdk/go/timezones.gen.go`. It is not edited by hand: from `source/`,
   `node tools/codegen/src/refresh-timezones.js <release>` writes it from that release, and its
