@@ -413,6 +413,10 @@ jobs:
             artifact="npm-${tag//\//-}"
             shopt -s nullglob
             tarballs=("${DIR}/${artifact}"/*.tgz)
+            # download-artifact extracts into DIR itself, not a directory named after the
+            # artifact, when its pattern matches only one. The tarball's name and version are
+            # checked below, so another version's tarball found here is refused.
+            if [ ! -d "${DIR}/${artifact}" ]; then tarballs=("${DIR}"/*.tgz); fi
             shopt -u nullglob
             if [ "${#tarballs[@]}" -ne 1 ]; then
               echo "::error::artifact ${artifact} holds ${#tarballs[@]} tarballs, not one"
