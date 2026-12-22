@@ -728,6 +728,18 @@ function TriggerCard({
    * reader can act on.
    */
   const { byField, aboutTheSubject: aboutTheTrigger } = splitByField(problems)
+  // The fields a core editor draws, or null where `<Fields>` draws the form.
+  const drawn =
+    trigger.use === MANUAL_VERB
+      ? [MANUAL_INPUTS_FIELD]
+      : trigger.use === SCHEDULE_VERB
+        ? ['cron', 'timezone']
+        : null
+  // A Host's manifest for a core verb may require fields its editor does not
+  // draw; without these above the form their diagnostics appear nowhere.
+  const undrawn = drawn
+    ? [...byField].flatMap(([key, held]) => (drawn.includes(key) ? [] : held))
+    : []
 
   return (
     <RowCard
@@ -760,12 +772,14 @@ function TriggerCard({
         */
         (open: boolean) => {
           /*
-           * Open, the form below carries every diagnostic that names a field,
-           * under the control it is about. Folded there is no form, so the row
-           * says all of them here rather than letting the fold tidy a problem
-           * off the screen.
+           * Open, the form below carries each diagnostic that names a field it
+           * draws, under the control it is about, so the row says the rest: what
+           * is about the Trigger itself, and on a core verb what names a field
+           * its editor does not draw. Folded there is no form, so the row says
+           * all of them here rather than letting the fold tidy a problem off the
+           * screen.
            */
-          const shown = open ? aboutTheTrigger : problems
+          const shown = open ? [...aboutTheTrigger, ...undrawn] : problems
           return shown?.length ? (
             <p className={styles.problems} role="status">
               {shown.map((problem) => problem.message).join(' ')}

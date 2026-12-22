@@ -1705,6 +1705,39 @@ describe('the core Triggers’ own editors', () => {
     expect(under(zone)).toMatch(/time zone/i)
   })
 
+  it('says what is missing from a required field the core editor does not draw', async () => {
+    const declared: Manifest = {
+      kind: 'trigger',
+      use: 'core.schedule@1',
+      name: 'Schedule',
+      fields: [
+        { k: 'cron', label: 'Cron', kind: 'text', req: true },
+        { k: 'region', label: 'Region', kind: 'text', req: true },
+      ],
+      outputs: [],
+    }
+    mount(host(schedule('    with:\n      cron: "0 9 * * *"\n')), [declared])
+
+    const problem = await screen.findByText(/Region is required/, {}, AUTOSAVED)
+    expect(problem.getAttribute('role')).toBe('status')
+    expect(screen.getByLabelText('Cron')).toBeDefined()
+  })
+
+  it('says a missing field the core editor draws once, under its control', async () => {
+    const declared: Manifest = {
+      kind: 'trigger',
+      use: 'core.schedule@1',
+      name: 'Schedule',
+      fields: [{ k: 'cron', label: 'Cron', kind: 'text', req: true }],
+      outputs: [],
+    }
+    mount(host(schedule('')), [declared])
+
+    const cron = await box('Cron')
+    await waitFor(() => expect(under(cron)).toMatch(/Cron is required/), AUTOSAVED)
+    expect(screen.getAllByText(/Cron is required/)).toHaveLength(1)
+  })
+
   it('shows what is wrong with the inputs beside them, and on a folded card', async () => {
     mount(host(manual('    with:\n      inputs:\n        - { label: A, t: text }\n')))
 
