@@ -400,11 +400,16 @@ describe('Components', () => {
 
   const NOTE = /nothing in it is a Component/
 
-  it('says why a catalogue of entries with no kind lists only Built-in', async () => {
-    mount(<Components />, {
-      loadManifests: async () =>
-        [{ use: 'component.email.send@1', name: 'Send email' }] as unknown as Manifest[],
-    })
+  const UNREAD = { use: 'component.email.send@1', name: 'Send email' }
+
+  it.each([
+    ['holds an entry with no kind', [UNREAD]],
+    ["holds an entry of kind 'Component'", [{ ...UNREAD, kind: 'Component' }]],
+    ['holds an entry of kind null', [{ ...UNREAD, kind: null }]],
+    ['holds an entry of kind 7', [{ ...UNREAD, kind: 7 }]],
+    ['holds a trigger beside an entry of unknown kind', [CATALOGUE[1], { kind: 'mystery' }]],
+  ])('says why only Built-in is listed when the catalogue %s', async (_, entries) => {
+    mount(<Components />, { loadManifests: async () => entries as unknown as Manifest[] })
 
     expect(await screen.findByText(NOTE)).toBeDefined()
     expect(screen.getByRole('heading', { name: 'Built-in' })).toBeDefined()
@@ -421,7 +426,6 @@ describe('Components', () => {
       ],
     ],
     ['has a readable Component beside a junk entry', [null, CATALOGUE[0]]],
-    ['holds a trigger beside an entry of unknown kind', [CATALOGUE[1], { kind: 'mystery' }]],
     ['holds a trigger beside null', [CATALOGUE[1], null]],
   ])('says nothing about kind when the catalogue %s', async (_, entries) => {
     mount(<Components />, { loadManifests: async () => entries as unknown as Manifest[] })

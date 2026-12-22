@@ -245,17 +245,15 @@ export function Components({
   )
   const groups = useMemo(() => groupsOf(components, query), [components, query])
   /*
-   * Object entries declaring no `kind`, and no Component of the Host's among
-   * the rest. A `null` entry or an unknown `kind` is tolerated and does not count. Without saying so the panel lists the core group alone, which is
-   * also what a Host that declares nothing gets.
+   * Shows the note when an object entry declares no `kind` this build reads and
+   * the Host has no Component among the rest. A `null` or non-object entry does
+   * not count. Without it the panel lists the core group alone, like a Host that
+   * declares nothing.
    */
   const undeclared =
     state.status === 'ready' &&
     manifests.some(
-      (entry: unknown) =>
-        typeof entry === 'object' &&
-        entry !== null &&
-        (entry as { kind?: unknown }).kind === undefined,
+      (entry: unknown) => typeof entry === 'object' && entry !== null && entryKind(entry) === null,
     ) &&
     components.every((manifest) => parseUse(textOf(manifest.use) ?? '')?.root === 'core')
 
