@@ -26,7 +26,7 @@ nested module's directory from the runner's module zip. It declares `bump_on: [s
 whose `require` names it, as an SDK release is a runner release
 ([ADR-0034](0034-go-modules-are-released-by-toleo.md)). Its tag is
 `source/runner/otel/vX.Y.Z`, served by go-vanity ([ADR-0037](0037-the-go-modules-resolve-through-go-vanity.md))
-once the `hatua.dev` registry lists `runner-otel` at that directory.
+once the `hatua.dev` registry lists `runner-otel` at that directory. Until it does, the build stage (`.github/workflows/toleo-build.yml`) refuses the release, so no tag exists for an import path that does not resolve.
 
 **One trace per walk.** A run that parks, fails and is resumed, or is taken over after a crash is walked more than once, possibly by different processes. Each walk's spans belong to the trace of the context the walk runs under, and `run_id` joins the walks of one run. The Host's parent span and sampling decision hold, and nothing about tracing enters the Run State.
 
