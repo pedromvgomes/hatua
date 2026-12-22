@@ -4,10 +4,11 @@
  * schemas/*.schema.yaml -> packages/schema/src/generated/*.ts
  * schemas/core-manifests.yaml -> packages/schema/src/generated/core.ts, sdk/go/core.gen.go
  * schemas/timezones.yaml -> packages/schema/src/generated/timezones.ts, sdk/go/timezones.gen.go
+ * schemas/definition-diagnostics.yaml -> packages/model/src/generated/diagnostics.ts, sdk/go/diagnostics.gen.go
  *
- * Go generation is scaffolded but not wired: sdk/go currently hand-writes its
- * structs against the same schemas and is kept honest by conformance/. The
- * generator lands when the Go SDK grows past its scaffold.
+ * The data files (core manifests, time zones, diagnostics) are generated into
+ * both languages. The Go structs for the *.schema.yaml files are written by hand
+ * in sdk/go and kept honest by conformance/.
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
