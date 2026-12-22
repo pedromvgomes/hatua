@@ -68,8 +68,9 @@ func copyOutputs(outputs []Output) []Output {
 
 // withCoreManifests is the catalogue the validator reads: the Host's manifests,
 // then the SDK's manifest for each core verb the Host does not declare. A Host
-// manifest under a core verb wins over the SDK's, so a Host that already
-// declares one validates exactly as it does without the SDK's set.
+// manifest under a core verb wins over the SDK's. The rules Hatua holds
+// structurally, such as a schedule's cron, apply whatever that manifest
+// declares.
 //
 // The SDK's entries are appended uncopied. Nothing in the validator writes to a
 // manifest, and the result never leaves the package.

@@ -21,8 +21,8 @@ export const indexManifests = (manifests: readonly Manifest[]): ManifestIndex =>
 /**
  * The index the validators read: the caller's manifests, then the schema's
  * manifest for each core verb the caller does not declare. A caller's own
- * `core.*` manifest wins over the schema's, so a Host that already declares one
- * validates exactly as it does without the core set.
+ * `core.*` manifest wins over the schema's. The rules Hatua holds structurally,
+ * such as a schedule's cron, apply whatever that manifest declares.
  *
  * The index handed in is returned as it is when it already declares every core
  * verb. The core set is never written into it: what a caller lists — the

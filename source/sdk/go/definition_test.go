@@ -232,3 +232,147 @@ steps:
 	requireInstant(t, "loaded", doc.Vars[0].Value)
 	roundTrips(t, *doc)
 }
+
+// A plain `<<` under `with` is a field named `<<` to the builder, so reading it
+// as a merge key runs a `with` the builder never showed.
+func TestAMergeKeyUnderWithIsAFieldNamedByIt(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+triggers:
+  - { id: nightly, use: core.schedule@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+steps:
+  - { id: call, use: acme.call@1, with: { cron: "0 7 * * *", <<: { timezone: Local } } }
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := With{"cron": "0 7 * * *", "<<": map[string]any{"timezone": "Local"}}
+	for label, with := range map[string]With{"trigger": doc.Triggers[0].With, "step": doc.Steps[0].With} {
+		if !reflect.DeepEqual(with, want) {
+			t.Errorf("%s: expected %#v, got %#v", label, want, with)
+		}
+	}
+	if found := MalformedSchedules(*doc); len(found) != 0 {
+		t.Errorf("expected no schedule diagnostics, got %+v", found)
+	}
+	roundTrips(t, *doc)
+}
+
+// A plain `<<` in a variable's value is a key named `<<` to the builder.
+func TestAMergeKeyInAVariableValueIsAKeyNamedByIt(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+vars: [{ key: cfg, t: object, value: { a: 1, <<: { b: 2 } } }]
+blocks:
+  - id: holder
+    vars: [{ key: cfg, t: object, value: { a: 1, <<: { b: 2 } } }]
+    steps: []
+steps: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{"a": 1, "<<": map[string]any{"b": 2}}
+	for label, got := range map[string]any{"root": doc.Vars[0].Value, "block": doc.Blocks[0].Vars[0].Value} {
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: expected %#v, got %#v", label, want, got)
+		}
+	}
+	roundTrips(t, *doc)
+}
+
+func TestAnUnquotedTimestampInATextVariableIsItsText(t *testing.T) {
+	doc, err := LoadDefinition([]byte(`
+id: wf
+name: W
+version: 1
+status: draft
+vars: [{ key: on, t: text, value: 2030-01-31 }]
+steps: []
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Vars[0].Value != "2030-01-31" {
+		t.Errorf("expected the text, got %#v", doc.Vars[0].Value)
+	}
+	roundTrips(t, *doc)
+}
+
+func TestAnUnknownVariableKeyIsRefused(t *testing.T) {
+	for name, variable := range map[string]string{
+		"in the variable":         `{ key: a, t: text, value: x, extra: 1 }`,
+		"a merge key":             `{ key: a, t: text, <<: { value: x } }`,
+		"in a declaration":        `{ key: a, t: object, of: [{ k: b, label: B, t: text, extra: 1 }] }`,
+		"in a nested declaration": `{ key: a, t: object, of: [{ k: b, label: B, t: object, of: [{ k: c, label: C, t: text, extra: 1 }] }] }`,
+	} {
+		_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [" + variable + "] }"))
+		if err == nil {
+			t.Errorf("%s: expected a refusal", name)
+		}
+	}
+}
+
+func TestAVariableTheDecoderCannotReadIsRefused(t *testing.T) {
+	for name, c := range map[string]struct{ variable, want string }{
+		"not a mapping":           {`a`, "variable must be a mapping"},
+		"a key of the wrong kind": {`{ key: [a], t: text, value: x }`, "cannot unmarshal !!seq into string"},
+	} {
+		_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [" + c.variable + "] }"))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: expected %q, got %v", name, c.want, err)
+		}
+	}
+}
+
+// An item of `of` that is not a mapping has no keys to check, and the ones
+// after it are still checked.
+func TestAnUnknownKeyAfterANullDeclarationIsRefused(t *testing.T) {
+	_, err := LoadDefinition([]byte("{ id: wf, name: W, version: 1, status: draft, steps: [], vars: [{ key: a, t: object, of: [null, { k: b, label: B, t: text, extra: 1 }] }] }"))
+	if err == nil || !strings.Contains(err.Error(), "field extra not found in declaration") {
+		t.Fatalf("expected the unknown key to be refused, got %v", err)
+	}
+}
+
+func TestAnAnchorSharedByAVariableAndAWithDecodesTheSameInEitherOrder(t *testing.T) {
+	const head = `
+id: wf
+name: W
+version: 1
+status: draft
+blocks:
+  - id: holder
+    vars:
+      - { key: cfg, t: object, value: &shared { <<: { b: 2 } } }
+    steps: []
+`
+	const vars = `
+vars:
+  - { key: cfg, t: object, value: *shared }
+`
+	const steps = `
+steps:
+  - { id: call, use: acme.call@1, with: { cfg: *shared } }
+`
+	want := map[string]any{"<<": map[string]any{"b": 2}}
+	for name, source := range map[string]string{
+		"steps before vars": head + steps + vars,
+		"vars before steps": head + vars + steps,
+	} {
+		doc, err := LoadDefinition([]byte(source))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for label, got := range map[string]any{"variable": doc.Vars[0].Value, "with": doc.Steps[0].With["cfg"]} {
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("%s, %s: expected %#v, got %#v", name, label, want, got)
+			}
+		}
+	}
+}

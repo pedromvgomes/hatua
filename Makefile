@@ -63,7 +63,7 @@ NPM_MODULES := source/packages/schema source/packages/expressions source/package
 npm_selected := $(if $(MODULE),$(MODULE),$(NPM_MODULES))
 
 # What `pnpm codegen` writes, relative to source/.
-GENERATED := packages/schema/src/generated packages/model/src/generated sdk/go/core.gen.go sdk/go/diagnostics.gen.go
+GENERATED := packages/schema/src/generated packages/model/src/generated sdk/go/core.gen.go sdk/go/diagnostics.gen.go sdk/go/timezones.gen.go
 
 .PHONY: help
 help: ## List the targets

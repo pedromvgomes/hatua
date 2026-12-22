@@ -3,6 +3,7 @@ package hatua
 import (
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 
 	"hatua.dev/go/expressions"
@@ -137,6 +138,7 @@ func ValidateDefinition(doc Definition, manifests []Manifest, inputs ...Inputs) 
 	all = append(all, MisplacedPolicies(doc)...)
 	all = append(all, BlockRules(doc)...)
 	all = append(all, MalformedTriggerInputs(doc)...)
+	all = append(all, MalformedSchedules(doc)...)
 	all = append(all, ExpressionRules(doc, manifests, in.Context, in.Functions)...)
 	all = append(all, UnresolvedConnections(doc)...)
 	all = append(all, MismatchedConnections(doc, byUse, in.Connections)...)
@@ -230,9 +232,9 @@ func unfilled(value any) bool {
 	}
 }
 
-// resumeAbsent: scalar absence for the waiting verbs' resume fields — nil or a
-// string of nothing but whitespace. Any other value, an empty list included, is
-// supplied and has to be a valid instant or duration.
+// resumeAbsent: scalar absence for the waiting verbs' resume fields and a
+// schedule's cron — nil or a string of nothing but whitespace. Any other value,
+// an empty list included, is supplied and has to be valid.
 func resumeAbsent(value any) bool {
 	switch held := value.(type) {
 	case nil:
@@ -329,7 +331,18 @@ func MissingRequiredFields(doc Definition, byUse map[string]Manifest) []Diagnost
 	})
 
 	for _, trigger := range doc.Triggers {
+		before := len(out)
 		fromManifest(Diagnostic{TriggerID: trigger.ID}, trigger.Use, trigger.With)
+
+		// Structural, as a set_var's fields are: a schedule needs a cron (ADR-0031)
+		// under a Host's manifest that omits, hides or leaves it optional.
+		if trigger.Use == ScheduleVerb && unfilled(trigger.With["cron"]) &&
+			!slices.ContainsFunc(out[before:], func(d Diagnostic) bool { return d.FieldKey == "cron" }) {
+			out = append(out, raise(CodeFieldRequired,
+				Diagnostic{TriggerID: trigger.ID, FieldKey: "cron"},
+				map[string]string{"label": "Schedule"},
+			))
+		}
 	}
 
 	return out
@@ -940,6 +953,40 @@ func malformedInputs(out []Diagnostic, subject Diagnostic, value any, prefix str
 			out = append(out, raise(CodeTriggerInputTypeInvalid, subject, map[string]string{"name": path}))
 		}
 		out = malformedInputs(out, subject, fields["of"], path+".")
+	}
+	return out
+}
+
+// MalformedSchedules reports a core.schedule trigger whose cron cannot be read or
+// whose time zone is not one Hatua knows (ADR-0044).
+//
+// An absent cron is FIELD_REQUIRED's to report, and an absent or empty time zone
+// means UTC. A zone of nothing but whitespace is not empty: a runner looks the
+// name up as written.
+func MalformedSchedules(doc Definition) []Diagnostic {
+	out := []Diagnostic{}
+	for _, trigger := range doc.Triggers {
+		if trigger.Use != ScheduleVerb {
+			continue
+		}
+		if value := trigger.With["cron"]; !resumeAbsent(value) {
+			if cron, ok := value.(string); !ok || !validCron(cron) {
+				out = append(out, raise(
+					CodeTriggerScheduleCronInvalid,
+					Diagnostic{TriggerID: trigger.ID, FieldKey: "cron"},
+					nil,
+				))
+			}
+		}
+		if value := trigger.With["timezone"]; value != nil && value != "" {
+			if zone, ok := value.(string); !ok || !slices.Contains(timeZones, zone) {
+				out = append(out, raise(
+					CodeTriggerScheduleTimezoneUnknown,
+					Diagnostic{TriggerID: trigger.ID, FieldKey: "timezone"},
+					nil,
+				))
+			}
+		}
 	}
 	return out
 }

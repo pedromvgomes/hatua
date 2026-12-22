@@ -3,10 +3,12 @@
 /**
  * schemas/*.schema.yaml -> packages/schema/src/generated/*.ts
  * schemas/core-manifests.yaml -> packages/schema/src/generated/core.ts, sdk/go/core.gen.go
+ * schemas/timezones.yaml -> packages/schema/src/generated/timezones.ts, sdk/go/timezones.gen.go
+ * schemas/definition-diagnostics.yaml -> packages/model/src/generated/diagnostics.ts, sdk/go/diagnostics.gen.go
  *
- * Go generation is scaffolded but not wired: sdk/go currently hand-writes its
- * structs against the same schemas and is kept honest by conformance/. The
- * generator lands when the Go SDK grows past its scaffold.
+ * The data files (core manifests, time zones, diagnostics) are generated into
+ * both languages. The Go structs for the *.schema.yaml files are written by hand
+ * in sdk/go and kept honest by conformance/.
  */
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -20,6 +22,7 @@ import {
   readDefinitionDiagnostics,
 } from './definition-diagnostics.js'
 import { generateModule } from './json-schema-to-zod.js'
+import { readTimeZones, timeZonesToGo, timeZonesToTs } from './timezones.js'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const ROOT = path.resolve(here, '../../..')
@@ -53,7 +56,16 @@ fs.writeFileSync(path.join(OUT, 'core.ts'), coreManifestsToTs(core), 'utf8')
 fs.writeFileSync(path.join(GO_OUT, 'core.gen.go'), coreManifestsToGo(core), 'utf8')
 console.log(`  ✓ core.ts  (${core.length} manifests, both languages)`)
 
-const BARREL = [...FILES, { file: 'core-manifests.yaml', out: 'core.ts' }]
+const zones = readTimeZones(SCHEMAS)
+fs.writeFileSync(path.join(OUT, 'timezones.ts'), timeZonesToTs(zones), 'utf8')
+fs.writeFileSync(path.join(GO_OUT, 'timezones.gen.go'), timeZonesToGo(zones), 'utf8')
+console.log(`  ✓ timezones.ts  (${zones.length} names, both languages)`)
+
+const BARREL = [
+  ...FILES,
+  { file: 'core-manifests.yaml', out: 'core.ts' },
+  { file: 'timezones.yaml', out: 'timezones.ts' },
+]
 
 // Two schemas naming the same `$def` collide in the barrel below, and the
 // resulting error names the barrel rather than either schema. Catching it here
@@ -98,7 +110,10 @@ let formatted = true
 try {
   execFileSync(
     'gofmt',
-    ['-w', path.join(GO_OUT, 'diagnostics.gen.go'), path.join(GO_OUT, 'core.gen.go')],
+    [
+      '-w',
+      ...['diagnostics.gen.go', 'core.gen.go', 'timezones.gen.go'].map((f) => path.join(GO_OUT, f)),
+    ],
     { stdio: 'pipe' },
   )
 } catch {

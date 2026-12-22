@@ -1,5 +1,5 @@
 import { parseWorkflow, type WorkflowDocument } from '@hatua/document'
-import type { Diagnostic } from '@hatua/model'
+import { type Diagnostic, scheduleRules } from '@hatua/model'
 import type { WorkflowDefinition } from '@hatua/schema'
 import { Logging } from '@vipengele/ts-core-observability/logger'
 import type { EditCommand } from './command'
@@ -355,8 +355,9 @@ export interface EditingOptions {
   /** Quiet period before an edit is written. */
   autosaveDelayMs?: number
   /**
-   * What blocks a **Publish**. Omit and only the floor below applies — a
-   * document that is not a Workflow Definition is still never published.
+   * What blocks a **Publish**. Omit and only the floor applies — a document that
+   * is not a Workflow Definition, or whose schedule could never fire, is still
+   * never published.
    *
    * Optional because the gate needs a catalogue, and a Host that serves no
    * `ManifestSource` is correctly configured rather than broken (ADR-0022's
@@ -1517,6 +1518,18 @@ export function createEditingStore(
           'A version is being shown instead of the draft, so nothing can be published yet. Go back to the draft first.',
         )
       }
+
+      /*
+       * And the rules about the definition that need no catalogue: a schedule a
+       * runner would refuse.
+       *
+       * After the gate, so a Host that has one hears every blocker together and
+       * each of them once — the gate's answer already includes these. Without
+       * this, a Host that serves no catalogue publishes a workflow that never
+       * runs.
+       */
+      const unschedulable = scheduleRules(still.data)
+      if (unschedulable.length > 0) throw new PublishBlocked(unschedulable)
 
       // The current text rather than the last text the Host accepted, and read
       // after the gate rather than before it. Autosave may still have been
