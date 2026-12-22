@@ -848,6 +848,28 @@ export function malformedSchedules(doc: WorkflowDefinition): Diagnostic[] {
 }
 
 /**
+ * What stops a `core.schedule` Trigger firing, for a caller with no catalogue: a
+ * missing cron, one that cannot be read, or an unknown time zone.
+ *
+ * `validateDefinition` raises all of these too, so a caller holding its answer
+ * must not add this one. Narrowing the document to its schedules is what lets
+ * the shared rules run against the schema's own manifests alone: nothing left in
+ * it is a component only a Host could declare.
+ */
+export function scheduleRules(doc: WorkflowDefinition): Diagnostic[] {
+  const schedules: WorkflowDefinition = {
+    ...doc,
+    triggers: (doc.triggers ?? []).filter((trigger) => trigger.use === SCHEDULE_VERB),
+    steps: [],
+    blocks: [],
+  }
+  return [
+    ...missingRequiredFields(schedules, withCoreManifests(new Map())),
+    ...malformedSchedules(schedules),
+  ]
+}
+
+/**
  * Every step list in a tree — the root, each Branch's, each loop body's, and
  * each `core.try`'s handler.
  *

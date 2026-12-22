@@ -1,7 +1,7 @@
 import { timeZones, type WorkflowDefinition } from '@hatua/schema'
 import { describe, expect, it } from 'vitest'
 import { indexManifests } from './connections'
-import { malformedSchedules, validateDefinition } from './validity'
+import { malformedSchedules, scheduleRules, validateDefinition } from './validity'
 
 /**
  * The grammar and zone cases live in `conformance/definition/rules/core-verbs.yaml`.
@@ -51,6 +51,27 @@ describe('a core.schedule Trigger', () => {
       'TRIGGER_SCHEDULE_CRON_INVALID',
       'TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN',
     ])
+  })
+
+  it.each([
+    ['no cron', {}],
+    ['an unreadable cron', { cron: '@daily' }],
+    ['an unknown time zone', { cron: '0 7 * * *', timezone: 'Mars/Base' }],
+    ['nothing wrong', { cron: '0 7 * * *', timezone: 'Europe/Lisbon' }],
+  ])('is judged the same with no catalogue as with one, given %s', (_, values) => {
+    const doc = scheduled(values)
+    expect(scheduleRules(doc)).toEqual(validateDefinition(doc, indexManifests([])).all)
+  })
+
+  it('is all that is judged when there is no catalogue', () => {
+    const doc: WorkflowDefinition = {
+      ...scheduled({ cron: '0 7 * * *' }),
+      steps: [
+        { id: 's1', use: 'component.unknown@1' },
+        { id: 's2', use: 'core.set_var@1' },
+      ],
+    }
+    expect(scheduleRules(doc)).toEqual([])
   })
 
   // The Go SDK's YAML writer drops a leading newline, so the corpus, whose every

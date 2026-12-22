@@ -2013,6 +2013,40 @@ describe('the publish gate', () => {
     expect(host.published).toHaveLength(1)
   })
 
+  const scheduledBy = (values: string) =>
+    SOURCE.replace(
+      'steps:\n',
+      `triggers:\n  - { id: nightly, use: core.schedule@1, with: ${values} }\n\nsteps:\n`,
+    )
+
+  it.each([
+    ['{ cron: "@daily" }', 'TRIGGER_SCHEDULE_CRON_INVALID'],
+    ['{ cron: "0 7 * * *", timezone: Mars/Base }', 'TRIGGER_SCHEDULE_TIMEZONE_UNKNOWN'],
+    ['{}', 'FIELD_REQUIRED'],
+  ])('refuses a schedule of %s with no gate at all', async (values, code) => {
+    const host = recorder({ yaml: scheduledBy(values) })
+    const store = createEditingStore(host.port, 'wf_morning')
+    store.open()
+    await settle()
+
+    const refusal = await store.publish().catch((error: unknown) => error)
+    expect(refusal).toBeInstanceOf(PublishBlocked)
+    expect((refusal as PublishBlocked).diagnostics).toMatchObject([{ code, triggerId: 'nightly' }])
+    expect(host.published).toHaveLength(0)
+  })
+
+  it('publishes a readable schedule with no gate at all', async () => {
+    const host = recorder({
+      yaml: scheduledBy('{ cron: "0 7 * * *", timezone: Europe/Lisbon }'),
+    })
+    const store = createEditingStore(host.port, 'wf_morning')
+    store.open()
+    await settle()
+
+    await store.publish()
+    expect(host.published).toHaveLength(1)
+  })
+
   it('waits for an answer rather than deciding without one', async () => {
     let answer: (found: Diagnostic[]) => void = () => {}
     const pending = new Promise<Diagnostic[]>((resolve) => {
