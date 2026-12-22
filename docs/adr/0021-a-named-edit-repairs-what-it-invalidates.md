@@ -42,7 +42,8 @@ derive, and refuses to invent what it cannot.
 Hatua touches a **Template** only as part of one gesture the user made and can undo in one step.
 
 No repair pass when a document is opened, no rewriting a **Reference** the user did not ask about,
-nothing in the background. A **Workflow Definition** lives in the **Host**'s repository and may be
+nothing in the background. The one exception is the reconciliation of a **Draft**'s pinned versions
+and **Function Lock** (ADR-0041), which touches no **Template**. A **Workflow Definition** lives in the **Host**'s repository and may be
 hand-written (ADR-0001); an edit the user cannot point at is a diff they cannot explain.
 
 ## Rewriting is by span, and declines rather than guesses
