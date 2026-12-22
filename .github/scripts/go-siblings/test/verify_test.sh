@@ -120,5 +120,22 @@ check "v0.0.0 is refused once the sibling has a bare tag" refuse \
 check "v0.0.0 is accepted while the sibling has no tag" accept \
   $'require hatua.dev/go v0.0.0'
 
+# pending.sh: a planned Go version is pending until it is tagged, and nothing else in the plan is.
+expect_pending() {
+  local got
+  got="$("$here/../pending.sh" "$repo" < "$work/tags")"
+  if [[ "$got" != "$2" ]]; then
+    echo "FAIL $1: pending.sh printed '${got}', want '$2'"
+    failures=$((failures + 1))
+  fi
+}
+
+: > "$work/tags"
+expect_pending "without a plan nothing is pending" ""
+plan source/packages/schema @hatua/schema v0.3.0 source/sdk/go hatua.dev/go v0.3.0
+expect_pending "an untagged Go version is pending" "source/sdk/go/v0.3.0"
+echo source/sdk/go/v0.3.0 > "$work/tags"
+expect_pending "a tagged Go version is not pending" ""
+
 ((failures == 0)) && echo "verify_test: ok"
 exit "$failures"
