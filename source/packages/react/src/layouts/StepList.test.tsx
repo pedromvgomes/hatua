@@ -811,7 +811,17 @@ describe('marking a Step that is not filled in', () => {
   it('marks nothing at all until the catalogue has arrived', async () => {
     // Every Step is an unknown component until the manifests land, so painting
     // before then would flash a marker on every row of a good workflow.
-    mount(host(), {}, undefined)
+    render(
+      <HatuaProvider
+        ports={{
+          workflows: host().port,
+          manifests: { loadManifests: () => new Promise(() => {}) },
+        }}
+        workflowId="wf_morning"
+      >
+        <StepList />
+      </HatuaProvider>,
+    )
     await screen.findByText('Fetch mail')
     expect(reports()).toHaveLength(0)
   })

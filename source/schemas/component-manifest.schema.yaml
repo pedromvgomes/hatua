@@ -67,9 +67,8 @@ $defs:
           `data:` URI. The Host serves the artwork, the same way it serves the manifest.
 
           It is a URL rather than a name because a name is only meaningful against a set, and Hatua
-          ships no icon set — a Host adding a component of its own would have nothing to name. An
-          earlier draft of this field said "icon name from the design system's set", which could
-          never resolve to a picture and left the library card drawing the component's initial.
+          ships no icon set for a Host's components — a Host adding a component of its own would have
+          nothing to name.
 
           Square artwork, please: it is rendered into a fixed box and letterboxed if it is not.
           SVG is the obvious choice, and the file is fetched as an image — script inside an SVG
@@ -79,8 +78,9 @@ $defs:
           Host owns the file and Hatua cannot recolour it. Should one URL prove not to be enough,
           this can widen to accept a per-mode pair without breaking a manifest that names one.
 
-          Optional. A component with no icon is drawn with a neutral placeholder rather than a
-          guess, so artwork never blocks declaring a component.
+          Optional. A Host component with no icon is drawn with a neutral placeholder rather than a
+          guess, so artwork never blocks declaring a component. A `core.` verb with no icon is
+          drawn with Hatua's own glyph for it.
       blurb:
         type: string
         description: One sentence, shown on the library card.

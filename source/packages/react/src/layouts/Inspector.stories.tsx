@@ -442,8 +442,8 @@ export const NothingFilledIn: Story = {
 
 /**
  * A Host that wired storage and no catalogue. The Step is still named and still
- * identified, because the document is what declares it; what its fields ARE is
- * the catalogue's to say, and only that is missing.
+ * identified, because the document is what declares it; what its fields ARE only
+ * the Host's manifest says, so its type is reported as unknown.
  */
 export const NoCatalogue: Story = {
   args: { selected: { board: null, steps: ['s1'] } },

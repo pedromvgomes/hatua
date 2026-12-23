@@ -226,8 +226,9 @@ export const AlmostNothingInScope: Story = {
 }
 
 /**
- * A Host that wired storage and no catalogue. What a Step's outputs ARE is the
- * catalogue's to say, so the tree holds what the document itself declares.
+ * A Host that wired storage and no catalogue. What a Host's Step publishes only
+ * its manifest says, so the tree holds what the document and the core manifests
+ * declare.
  */
 export const NoCatalogue: Story = {
   args: { selected: { board: null, steps: ['s3'] } },

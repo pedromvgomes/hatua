@@ -469,12 +469,19 @@ each.
 
 Everything a Step can be, as cards ready to be added to the Workflow Definition.
 
-**Two of the three roots of the verb namespace are here.** A verb's root says who declares it:
-`component.email.send` is a Host's, `block.archive_entry` is this document's, and both are
-Components by the domain's own definition. So the tab lists the Host's Component Manifests *and*
-the Blocks the document declares, and a card does the same thing whichever root it carries — click
-it or drag it onto the canvas and the Step it becomes is written with its verb. One payload for
-both gestures and both roots: the verb, and what to call it.
+**All three roots of the verb namespace are here.** A verb's root says who declares it:
+`core.fork` is Hatua's, `component.email.send` is a Host's and `block.archive_entry` is this
+document's, and all are Components by the domain's own definition. So the tab lists the core
+Component Manifests, the Host's *and* the Blocks the document declares, and a card does the same
+thing whichever root it carries — click it or drag it onto the canvas and the Step it becomes is
+written with its verb. One payload for both gestures and every root: the verb, and what to call it.
+
+**The core entries need no Host.** The catalogue holds the core manifest for every `core.*` verb the
+Host does not declare itself, so a Host that wires no `ManifestSource`, or declares nothing, still
+offers them. They sit in their own group, after the Host's. The tab offers the core verbs a
+definition may use (Branch, Repeat, For each, Attempt, End, Fail, Stop, Map values, Set variable,
+Return, Wait and Wait for a signal), and the designer draws a glyph for each core verb that names no
+`icon`.
 
 Renamed from "Library". **Component** is the glossary term; "Library" appears nowhere in the domain
 language, and the region is `<Components>` so the label and the region name are the same word. That
@@ -608,7 +615,20 @@ rather than dropping the user back to the root mid-edit.
 ### 2. Triggers
 
 The workflow's `triggers[]`. Add, remove, and edit each one's fields; picking a *type* reads the
-same manifest store, filtered to `kind: 'trigger'`.
+same manifest store, filtered to `kind: 'trigger'`. The types offered are the Host's and the two core
+Triggers, **Run by hand** (`core.manual`) and **On a schedule** (`core.schedule`).
+
+A Trigger's fields are drawn from its manifest by the same form the step editor mounts, except for
+the two core Triggers, whose editors are chosen by verb:
+
+- **Run by hand** edits `with.inputs`, one card per input: a name, a friendly label and a type. An
+  input is addressed by its position in the list, so a blank or repeated key is still editable.
+  Renaming a key rewrites every `{{ triggers.<id>.<key> }}` that read it (ADR-0021); removing an input
+  leaves its References for the checker to report. A list or an entry written in some other shape is
+  left to Text Mode.
+- **On a schedule** edits `with.cron`, labelled **Cron**, and `with.timezone`, labelled
+  **Timezone**. Neither is a Template. The time zone is picked from a list, shows `UTC` when the
+  document names none, and a new schedule starts from the browser's zone when the list has it.
 
 **A Trigger is not a Step.** `doc.triggers[]` is a top-level list; `scopeFor` emits `triggers.<id>`
 per trigger, plus a `TRIGGER` builtin when more than one exists so an Expression can branch on which
@@ -1271,18 +1291,20 @@ positions.
 
 | Port | Serves |
 | --- | --- |
-| `ManifestSource` | Components, Triggers, and Run Context declarations — one flat array of `ManifestEntry`, every entry carrying `kind` |
+| `ManifestSource` | Components, Triggers, and Run Context declarations — one flat array of `ManifestEntry`, every entry carrying `kind`. Omit it and the catalogue holds the core Components and Triggers alone |
 | `WorkflowStore` | The Draft, its lease, versions, publish/release/discard |
 | `ExecutionSource` | The **Workflow Executions**: the list, paged, and one record. Omit it and the **Runs** segment is not drawn |
 
 Every field on `HostPorts` is optional and a region whose port is missing degrades rather than
-throws. **Two absences are different states**: "the Host wired nothing" and "the Host declared
-nothing" have different fixes and different copy.
+throws. "The Host wired nothing" and "the Host declared nothing" are different states with different
+fixes and different copy, except for `ManifestSource`: either way the catalogue is ready and holds
+the core entries, so validation runs and the publish gate applies. A `component.*` **Step** or
+**Trigger** that nothing declares is reported as not available and blocks **Publish**.
 
 The **Workflow tab** is the first region other than validation to read **two** stores: the document
 says which Triggers a workflow declares, and only the catalogue says what a Trigger's fields are. The
-Data panel is the second, because scope needs both. A Host supplying one and not the other is a real
-case; render it as an empty state, not a crash.
+Data panel is the second, because scope needs both. A Host supplying a `WorkflowStore` and no
+`ManifestSource` is a real case: the catalogue describes the core verbs and nothing else.
 
 `ExecutionSource` is whole or absent. Its two methods are not individually optional: a Host that can
 list runs and cannot load one has a broken implementation rather than a reduced one, and pushing that
@@ -1305,10 +1327,9 @@ DOM. In short: **misconfiguration copy** can only reach the integrator and shoul
 prop; **runtime copy** renders in a correctly-wired product and must name neither Hatua nor Host,
 port or manifest.
 
-The Components tab is where the distinction is drawn twice over: an empty catalogue and one holding
-only Triggers are both *No components are available yet.* — runtime copy, said to the person looking
-at it — while a catalogue whose entries carry no `kind` this region reads is a wiring mistake and
-names the key that fixes it.
+The Workflow tab draws the distinction: with no `WorkflowStore` it names Hatua and the prop that is
+missing, while a workflow with no variables says *No variables yet.*, which is said to the person
+looking at it.
 
 ---
 

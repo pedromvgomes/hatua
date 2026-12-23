@@ -19,17 +19,27 @@ export const indexManifests = (manifests: readonly Manifest[]): ManifestIndex =>
   new Map(manifests.map((m) => [m.use, m]))
 
 /**
+ * The schema's manifest for each core verb that `declared` does not hold.
+ *
+ * The one statement of who wins a core verb, so the catalogue a user picks from
+ * and the index the validators read cannot disagree about it. Takes anything
+ * that answers `has`: an index, or a set of verbs.
+ */
+export const undeclaredCoreManifests = (declared: {
+  has(use: string): boolean
+}): readonly Manifest[] => coreManifests.filter((m) => !declared.has(m.use))
+
+/**
  * The index the validators read: the caller's manifests, then the schema's
  * manifest for each core verb the caller does not declare. A caller's own
  * `core.*` manifest wins over the schema's. The rules Hatua holds structurally,
  * such as a schedule's cron, apply whatever that manifest declares.
  *
  * The index handed in is returned as it is when it already declares every core
- * verb. The core set is never written into it: what a caller lists — the
- * Library, the Components tab — is its own manifests and nothing else.
+ * verb, and is never written into.
  */
 export const withCoreManifests = (manifests: ManifestIndex): ManifestIndex => {
-  const missing = coreManifests.filter((m) => !manifests.has(m.use))
+  const missing = undeclaredCoreManifests(manifests)
   if (missing.length === 0) return manifests
   const out = new Map(manifests)
   for (const m of missing) out.set(m.use, m)

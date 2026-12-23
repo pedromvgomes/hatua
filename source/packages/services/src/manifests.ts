@@ -1,9 +1,11 @@
-import type { ManifestEntry } from '@hatua/schema'
+import { undeclaredCoreManifests } from '@hatua/model'
+import { type ManifestEntry, manifestsIn } from '@hatua/schema'
 import type { ManifestSource } from './ports'
 import type { Store } from './store'
 
 /**
- * The Host's Component Manifests, read once and held.
+ * The catalogue: the Host's manifests, read once and held, and the core
+ * manifests beside them.
  *
  * A store rather than an effect inside the region. The region that renders the
  * catalogue is not the only thing that reads it — the Inspector renders a
@@ -24,15 +26,17 @@ import type { Store } from './store'
  * is the reader's question — `manifestsIn()` for the Components tab and the
  * checker, `contextKeysIn()` for scope, and the validation store for the
  * function declarations it hands to `validateDefinition`.
+ *
+ * The core manifests are merged here and nowhere else, so every reader sees one
+ * catalogue. A region merging its own would let the Library offer a Step the
+ * canvas draws as unknown.
  */
 
 /**
- * Note what is NOT a status: empty. A Host with no manifests declared is
- * `ready` with an empty list, because "the catalogue loaded and holds nothing"
- * is a fact about the data and not a phase of the load. Making it a fourth
- * status would let a caller forget it and render an empty grid, and would mean
- * the store had to decide that an empty catalogue is exceptional. It is not —
- * a fresh Host is exactly that.
+ * Note what is NOT a status: empty. A Host with no manifests declared, or with
+ * no `ManifestSource` at all, is `ready` with the core manifests alone, because
+ * "the Host declared nothing" is a fact about the data and not a phase of the
+ * load.
  */
 export type ManifestState =
   | { status: 'loading' }
@@ -78,6 +82,20 @@ const FLATTEN =
   'loadManifests() must resolve a flat array of entries, each carrying a `kind`. Use ' +
   'loadManifests() from @hatua/sdk, which flattens a `components:` catalogue into one.'
 
+/**
+ * The Host's entries, then the core manifest for each core verb it leaves out.
+ *
+ * A Host's own `core.*` entry stands alone. Both entries under one verb would be
+ * read differently by each region — the Inspector takes the first match and the
+ * canvas the last — so one Step would have two manifests.
+ *
+ * Read through `manifestsIn`, because an entry may be `null` or junk.
+ */
+const withCore = (entries: readonly ManifestEntry[]): ManifestEntry[] => [
+  ...entries,
+  ...undeclaredCoreManifests(new Set(manifestsIn(entries).map((manifest) => manifest.use))),
+]
+
 const received = (entries: ManifestEntry[]): ManifestState => {
   if (!Array.isArray(entries)) return { status: 'failed', error: new Error(FLATTEN) }
 
@@ -85,9 +103,8 @@ const received = (entries: ManifestEntry[]): ManifestState => {
   // one level down — `[{ components: [...] }]` — is what the widened element
   // type now refuses at the seam and what an endpoint can still send. Caught
   // here it is a sentence with a Retry beside it; missed here it is a
-  // Components tab that loaded successfully and shows nothing, which reads as
-  // "this Host has declared nothing" and sends the integrator looking in the
-  // wrong place entirely.
+  // Components tab that loaded successfully with only the core Components and
+  // a note about `kind`, which sends the integrator looking in the wrong place.
   if (
     entries.some((entry) => entry !== null && typeof entry === 'object' && 'components' in entry)
   ) {
@@ -100,18 +117,34 @@ const received = (entries: ManifestEntry[]): ManifestState => {
   // validating every entry "would turn one malformed entry into an empty
   // catalogue rather than a mostly-working one", and rejecting the payload over
   // one bad row is that same trade made the wrong way. The Components tab
-  // renders what it can and names what it cannot.
+  // renders what it can.
   //
   // The check above is a different thing: it is about the shape of the whole
   // payload, one array level off, which is the same mistake as the bare
   // catalogue rejected on the line above it. Treating those two differently is
   // what would be odd.
-  return { status: 'ready', manifests: entries }
+  return { status: 'ready', manifests: withCore(entries) }
 }
 
 const LOADING: ManifestState = { status: 'loading' }
 
-export function createManifestStore(source: ManifestSource): ManifestStore {
+/** The catalogue of a Host that declares nothing. One object, so the snapshot is stable. */
+const CORE_ONLY: ManifestState = { status: 'ready', manifests: withCore([]) }
+
+/**
+ * With no source there is nothing to fetch: the store is ready from the start,
+ * holds the core manifests, and never changes.
+ */
+export function createManifestStore(source?: ManifestSource): ManifestStore {
+  if (!source) {
+    return {
+      getSnapshot: () => CORE_ONLY,
+      subscribe: () => () => {},
+      load() {},
+      reload() {},
+    }
+  }
+
   let state: ManifestState = LOADING
   const listeners = new Set<() => void>()
 

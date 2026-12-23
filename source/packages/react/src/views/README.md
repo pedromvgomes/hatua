@@ -41,7 +41,8 @@ what importing the regions is _for_.
 
 `<Hatua>` does take `ports` — the Host's implementations of the seams Hatua
 reads, forwarded straight to `<HatuaProvider>`. That is not a third mechanism
-creeping in: it is the one question Hatua cannot answer for itself. Hatua never
-invents a Component, so a designer given no `ManifestSource` has an empty
-catalogue by definition, and both ways to embed have to say where the manifests
-come from. The regions themselves still take none of it.
+creeping in: it is the one question Hatua cannot answer for itself. Hatua
+declares only the `core.*` verbs and never invents a Host's Component, so a
+designer given no `ManifestSource` offers the core entries alone, and both ways
+to embed have to say where the Host's manifests come from. The regions themselves
+still take none of it.

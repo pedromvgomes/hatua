@@ -4,10 +4,15 @@ import type { EditCommand } from './command'
 import { sequence } from './command'
 import {
   addTrigger,
+  addTriggerInput,
   declareConnection,
   removeTrigger,
+  removeTriggerInput,
+  renameTriggerInput,
   restoreContent,
   setTriggerField,
+  setTriggerInputLabel,
+  setTriggerInputType,
   setTriggerName,
   setWorkflowName,
   setWorkflowSlug,
@@ -120,6 +125,20 @@ describe('addTrigger', () => {
     ).toString()
     const added = text.slice(text.indexOf('- id: t3'))
     expect(added.indexOf('use:')).toBeLessThan(added.indexOf('name:'))
+  })
+
+  it('writes the values it is given under `with:`, and no `with:` for none', () => {
+    const use = 'core.schedule@1'
+    const text = apply(
+      SOURCE,
+      addTrigger({ use, name: 'Nightly', with: { timezone: 'Europe/Lisbon' } }),
+      addTrigger({ use, with: {} }),
+    ).toString()
+    const [, , filled, empty] = definitionOf(text).triggers ?? []
+
+    expect(filled?.with).toEqual({ timezone: 'Europe/Lisbon' })
+    expect(empty).not.toHaveProperty('with')
+    expect(text).toContain('    name: Nightly\n    with:\n      timezone: Europe/Lisbon')
   })
 
   it('creates `triggers:` in its schema position when the document has none', () => {
@@ -241,6 +260,199 @@ describe('setTriggerField', () => {
   it('stores a Template verbatim, holes and all', () => {
     const text = apply(SOURCE, setTriggerField('t2', 'folder', '{{ var.mailbox }}')).toString()
     expect((definitionOf(text).triggers ?? [])[1]?.with?.folder).toBe('{{ var.mailbox }}')
+  })
+})
+
+describe('setTriggerField on a value that is not a scalar', () => {
+  const half = (value: string) =>
+    `id: wf\ntriggers:\n  - id: t1\n    use: core.manual@1\n    with: ${value}\nsteps: []\n`
+
+  it.each([
+    ['a list', '{ inputs: [ { k: a } ] }', /not a scalar/],
+    ['a mapping', '{ inputs: { k: a } }', /not a scalar/],
+    ['a `with:` that is a list', '[ a ]', /not a mapping/],
+    ['a `with:` that is text', 'tomorrow', /not a mapping/],
+  ])('refuses %s and leaves it intact', (_what, value, message) => {
+    const document = parseWorkflow(half(value))
+    const before = document.toString()
+    expect(() => setTriggerField('t1', 'inputs', 'x').apply(document)).toThrow(message)
+    expect(document.toString()).toBe(before)
+  })
+})
+
+describe('the inputs of a manual Trigger', () => {
+  /** A blank entry at 1 and a repeated key at 3, which only a raw position tells apart. */
+  const MANUAL = `id: wf
+name: n
+version: 1
+status: draft
+
+triggers:
+  - id: t1
+    use: core.manual@1
+    with:
+      inputs:
+        # Who it is for.
+        - { k: customer, label: "Customer", t: text }
+        - { k: "", label: Blank, t: text }
+        - k: items
+          label: Items
+          t: list
+          of: [ { k: sku, label: SKU, t: text } ]
+          note: mine
+        - { k: customer, label: Again, t: number }
+        -
+  - id: t2
+    use: core.manual@1
+    with:
+      inputs: [ { k: customer, label: Customer, t: text } ]
+
+vars:
+  - { key: who, t: text, value: "{{ triggers.t1.customer }}" }
+
+blocks:
+  - id: b
+    steps:
+      - { id: s1, use: component.x@1, with: { a: "{{ triggers.t1.customer }}" } }
+
+steps:
+  - id: s1
+    use: core.fork@1
+    branches:
+      - label: Yes
+        when: '{{ triggers.t1["customer"] == "x" }}'
+        steps:
+          - id: s2
+            use: component.x@1
+            with:
+              a: Hi {{ triggers["t1"].customer }}
+              b: "{{ triggers.t2.customer }}"
+              c: "{{ triggers.t1.items[].sku }}"
+`
+
+  type Entry = Record<string, unknown> | null
+  const inputsOf = (document: WorkflowDocument): Entry[] =>
+    document.ast.toJS().triggers[0].with.inputs
+  const readers = (document: WorkflowDocument) => {
+    const text = document.toString()
+    return text.slice(text.indexOf('vars:'))
+  }
+
+  it('adds one last, past a blank entry', () => {
+    const document = apply(MANUAL, addTriggerInput('t1', { k: 'due', label: 'Due', t: 'datetime' }))
+    expect(inputsOf(document)).toHaveLength(6)
+    expect(inputsOf(document)[5]).toEqual({ k: 'due', label: 'Due', t: 'datetime' })
+  })
+
+  it.each(['', '    with:\n', '    with:\n      inputs:\n', '    with:\n      inputs: []\n'])(
+    'adds the first one to a Trigger holding %j',
+    (held) => {
+      const bare = `id: wf\ntriggers:\n  - id: t1\n    use: core.manual@1\n${held}steps: []\n`
+      const document = apply(bare, addTriggerInput('t1', { k: 'a', label: 'A', t: 'text' }))
+      expect(inputsOf(document)).toEqual([{ k: 'a', label: 'A', t: 'text' }])
+      expect(document.toString()).toContain('inputs:\n        - k: a\n')
+    },
+  )
+
+  it('refuses to replace an `inputs:` that is not a list', () => {
+    const half =
+      'id: wf\ntriggers:\n  - id: t1\n    use: core.manual@1\n    with: { inputs: { k: a } }\n'
+    expect(() => apply(half, addTriggerInput('t1', { k: 'b', label: 'B', t: 'text' }))).toThrow(
+      /not a list/,
+    )
+  })
+
+  it.each(['', 'two words', '1st', 'a-b'])('refuses %j as a key', (k) => {
+    expect(() => apply(MANUAL, addTriggerInput('t1', { k, label: 'L', t: 'text' }))).toThrow(
+      /not a usable name/,
+    )
+    expect(() => apply(MANUAL, renameTriggerInput('t1', 0, k))).toThrow(/not a usable name/)
+  })
+
+  it('refuses a key another input holds', () => {
+    expect(() =>
+      apply(MANUAL, addTriggerInput('t1', { k: 'items', label: 'L', t: 'text' })),
+    ).toThrow(/already exists/)
+    expect(() => apply(MANUAL, renameTriggerInput('t1', 0, 'items'))).toThrow(/already exists/)
+  })
+
+  it('removes the one at a raw position, leaving what read it', () => {
+    const document = apply(MANUAL, removeTriggerInput('t1', 2))
+    expect(inputsOf(document).map((entry) => entry?.label)).toEqual([
+      'Customer',
+      'Blank',
+      'Again',
+      undefined,
+    ])
+    expect(readers(document)).toContain('{{ triggers.t1.items[].sku }}')
+  })
+
+  it('renames the key and every Reference to it, on every Board', () => {
+    const document = apply(MANUAL, renameTriggerInput('t1', 0, 'client'))
+    expect(inputsOf(document)[0]).toEqual({ k: 'client', label: 'Customer', t: 'text' })
+
+    const expected = readers(apply(MANUAL))
+      .replaceAll('triggers.t1.customer', 'triggers.t1.client')
+      .replace('"customer"', '"client"')
+      .replace('triggers["t1"].customer', 'triggers["t1"].client')
+    expect(readers(document)).toBe(expected)
+    expect(expected).toContain('{{ triggers.t2.customer }}')
+    expect(document.toString()).toContain('# Who it is for.')
+  })
+
+  it.each([
+    ['a later duplicate', 3],
+    ['a blank entry', 1],
+    ['a bare `-`', 4],
+  ])('rewrites nothing when renaming %s', (_what, index) => {
+    const document = apply(MANUAL, renameTriggerInput('t1', index, 'client'))
+    expect(inputsOf(document)[index]?.k).toBe('client')
+    expect(readers(document)).toBe(readers(apply(MANUAL)))
+  })
+
+  it('sets the label and the type, keeping every other key', () => {
+    const document = apply(
+      MANUAL,
+      renameTriggerInput('t1', 2, 'lines'),
+      setTriggerInputLabel('t1', 2, 'Lines'),
+      setTriggerInputType('t1', 2, 'object'),
+    )
+    expect(inputsOf(document)[2]).toEqual({
+      k: 'lines',
+      label: 'Lines',
+      t: 'object',
+      of: [{ k: 'sku', label: 'SKU', t: 'text' }],
+      note: 'mine',
+    })
+  })
+
+  it('refuses to write over a list or a mapping', () => {
+    const odd = `id: wf
+triggers:
+  - id: t1
+    use: core.manual@1
+    with:
+      inputs:
+        - { k: [ a ], label: { en: A }, t: [ text ] }
+        - customer
+`
+    const document = parseWorkflow(odd)
+    const before = document.toString()
+    for (const command of [
+      renameTriggerInput('t1', 0, 'b'),
+      setTriggerInputLabel('t1', 0, 'B'),
+      setTriggerInputType('t1', 0, 'text'),
+    ]) {
+      expect(() => command.apply(document)).toThrow(/not a scalar/)
+    }
+    expect(() => setTriggerInputLabel('t1', 1, 'B').apply(document)).toThrow(/not a mapping/)
+    expect(document.toString()).toBe(before)
+  })
+
+  it('refuses a position or a Trigger that is not there', () => {
+    expect(() => apply(MANUAL, setTriggerInputLabel('t1', 9, 'L'))).toThrow(/no input at/i)
+    expect(() => apply(MANUAL, removeTriggerInput('t1', 9))).toThrow(/no entry at/i)
+    expect(() => apply(MANUAL, renameTriggerInput('t9', 0, 'a'))).toThrow(/no trigger with id/i)
   })
 })
 

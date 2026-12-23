@@ -53,9 +53,9 @@ time zone are decided by the document alone, so they belong to the floor too, ra
 answer already includes them, so a Host with a catalogue sees every blocker together and each one
 once.
 
-**The diagnostic gate is injected**, because it genuinely needs the catalogue, and a Host may
-legitimately have supplied none. Confining "can be absent" to the half that unavoidably depends on a
-port is what stops the floor from being unwirable.
+**The diagnostic gate is injected**, because it genuinely needs the catalogue, which the editing store
+does not hold, and a Host that builds the store by hand may supply no gate. Confining "can be absent"
+to the half that unavoidably depends on the catalogue is what stops the floor from being unwirable.
 
 ## What happens when validation cannot answer
 
@@ -67,7 +67,7 @@ port is what stops the floor from being unwirable.
 | catalogue **failed** | **refused** |
 | `connections: 'pending'` | **waits**, then proceeds with two codes unchecked |
 | `connections: 'undescribed'` | **proceeds**, two codes unchecked |
-| no `ValidationStore` at all | **proceeds**, floor only |
+| no gate, or no `ValidationStore` at all | **proceeds**, floor only |
 
 The two `waits` follow `validation.ts`, which already says of `pending` that "it will, so a Publish
 gate may wait" — so the gate is `async` and the waiting is its business rather than `publish()`'s.
@@ -87,11 +87,12 @@ indistinguishable from a clean workflow at the only call site there is. Both ref
 reason rather than two: a slow Host and a broken one leave the same silence, and neither is the
 silence ADR-0022 is about.
 
-**That silence is different from having no catalogue at all.** A Host which wires no `ManifestSource`
-is correctly configured; it has no `ValidationStore`, the gate is never consulted, and `publish()` is
-left with its floor — the last row of the table. A Host which wires one and cannot serve it is not
-that Host, and treating the two alike is what let a manifest endpoint returning 500 publish a workflow
-against which nothing had been checked. `undescribed` is a question nobody
+**That silence is different from a Host that wires no `ManifestSource`.** That Host is correctly
+configured: its catalogue is ready from the start and holds the core manifests, so the rules run and
+the gate applies. A `component.*` **Step** or **Trigger** is declared by nothing there, is reported as
+not available, and blocks **Publish**. A Host which wires a source and cannot serve it has a failed
+catalogue, and reading that as an empty list of diagnostics would let a manifest endpoint returning
+500 publish a workflow against which nothing had been checked. `undescribed` is a question nobody
 can ever answer, so proceeding is the only alternative to never publishing at all. A wait that ran out
 is a question that has not been answered *yet* — and an unchecked workflow's diagnostic list is empty,
 which is indistinguishable from a clean one at the only call site there is. So the gate rejects, the
@@ -103,9 +104,8 @@ The two `proceeds` follow [ADR-0022](0022-validation-may-be-told-what-only-the-h
 absent answer **narrows** the check and never withholds it. The alternative is that a Host which
 wired no `ConnectionSource` — a correct configuration, not a broken one — can never publish
 anything, which is a worse failure than an unchecked code. The last row is the same rule at its
-limit and is worth stating plainly: **a Host that serves no `ManifestSource` publishes against the
-floor alone** — a document that projects, and schedules a runner can read — because with no catalogue
-every Step is an unknown component and the gate has nothing to say that is not noise.
+limit: an editing store built without a gate, or a gate with no `ValidationStore` behind it, publishes
+against the floor alone — a document that projects, and schedules a runner can read.
 
 ## Why the gate is late-bound
 

@@ -1,16 +1,18 @@
 import type { Band, Join, Nest, Rect } from '@hatua/layout'
 import { hasMeta, heightOf, LAYOUT } from '@hatua/layout'
-import type { Manifest, Step } from '@hatua/schema'
+import { coreManifests, type Manifest, type Step } from '@hatua/schema'
 import { fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { boxOf } from './box'
 import { CanvasControls } from './CanvasControls'
 import { Code } from './Code'
+import { CommittedInput } from './CommittedInput'
 import { JoinMarker } from './JoinMarker'
 import { NodeCard } from './NodeCard'
 import { RegionBand } from './RegionBand'
 import { RegionNest } from './RegionNest'
 import { RootNode } from './RootNode'
+import { NameInput, RowCard, RowField, RowSummary } from './RowCard'
 import { SegmentBar } from './SegmentBar'
 import { TextToggle } from './TextToggle'
 
@@ -42,6 +44,35 @@ const container: Step = {
   steps: [leaf],
   handler: [],
 }
+
+describe('a core verb', () => {
+  const card = (use: string, manifest?: Manifest) =>
+    render(<NodeCard step={{ id: 's9', use, with: {} }} rect={rect} manifest={manifest} />)
+      .container
+
+  it.each(coreManifests.map((manifest) => [manifest.use, manifest] as const))(
+    'draws a glyph for %s, with its manifest or without',
+    (use, manifest) => {
+      expect(card(use, manifest).querySelector(`[data-glyph="${use}"] path`)).not.toBeNull()
+      expect(card(use).querySelector(`[data-glyph="${use}"] path`)).not.toBeNull()
+    },
+  )
+
+  it('gives way to the icon its manifest names, and returns if that fails to load', () => {
+    const manifest = { ...(coreManifests[0] as Manifest), icon: '/icons/branch.svg' }
+    const container = card(manifest.use, manifest)
+    const image = container.querySelector('img') as HTMLImageElement
+    expect(image.getAttribute('src')).toBe('/icons/branch.svg')
+    expect(container.querySelector('[data-glyph]')).toBeNull()
+
+    fireEvent.error(image)
+    expect(container.querySelector('[data-glyph]')).not.toBeNull()
+  })
+
+  it('is the only kind of verb that has one', () => {
+    expect(card(leaf.use, FETCH).querySelector('[data-glyph]')).toBeNull()
+  })
+})
 
 describe('boxOf', () => {
   it('puts a box exactly where the Rect says', () => {
@@ -651,5 +682,129 @@ describe('TextToggle', () => {
     render(<TextToggle showing="flow" onToggle={() => pressed++} />)
     fireEvent.click(screen.getByRole('button', { name: 'YAML' }))
     expect(pressed).toBe(1)
+  })
+})
+
+describe('CommittedInput', () => {
+  const box = () => screen.getByRole('textbox', { name: 'Name' }) as HTMLInputElement
+  const type = (value: string) => fireEvent.change(box(), { target: { value } })
+
+  it('commits what was settled on, once, and not every keystroke', () => {
+    const onCommit = vi.fn()
+    render(<CommittedInput label="Name" value="a" onCommit={onCommit} />)
+    type('ab')
+    type('abc')
+    expect(onCommit).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(box(), { key: 'Enter' })
+    fireEvent.blur(box())
+    expect(onCommit.mock.calls).toEqual([['abc']])
+  })
+
+  it('commits nothing when nothing changed', () => {
+    const onCommit = vi.fn()
+    render(<CommittedInput label="Name" value="a" onCommit={onCommit} />)
+    fireEvent.blur(box())
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it('puts the committed value back on Escape', () => {
+    const onCommit = vi.fn()
+    render(<CommittedInput label="Name" value="a" onCommit={onCommit} />)
+    type('b')
+    fireEvent.keyDown(box(), { key: 'Escape' })
+    expect(box().value).toBe('a')
+
+    fireEvent.blur(box())
+    expect(onCommit).not.toHaveBeenCalled()
+  })
+
+  it('follows a value that changes underneath it', () => {
+    const { rerender } = render(<CommittedInput label="Name" value="a" onCommit={() => {}} />)
+    type('typing')
+    rerender(<CommittedInput label="Name" value="undone" onCommit={() => {}} />)
+    expect(box().value).toBe('undone')
+  })
+})
+
+describe('RowCard', () => {
+  const row = (note?: (open: boolean) => string, onRemove = () => {}) =>
+    render(
+      <RowCard
+        title="order_id"
+        caption="Name"
+        summary={<RowSummary name="Order number" meta="order_id · text" />}
+        name={<input aria-label="Name of order_id" />}
+        note={note}
+        removeLabel="Remove order_id"
+        onRemove={onRemove}
+      >
+        <RowField caption="Key">
+          <input aria-label="Key of order_id" />
+        </RowField>
+      </RowCard>,
+    )
+  const fold = () => screen.getByRole('button', { name: 'Collapse order_id' })
+
+  it('starts open, and folds to its summary', () => {
+    row()
+    expect(fold().getAttribute('aria-expanded')).toBe('true')
+    expect(document.getElementById(fold().getAttribute('aria-controls') ?? '')).not.toBeNull()
+    expect(screen.queryByText('order_id · text')).toBeNull()
+
+    fireEvent.click(fold())
+    expect(fold().getAttribute('aria-expanded')).toBe('false')
+    // A reference to a body that is not rendered is one a screen reader cannot follow.
+    expect(fold().hasAttribute('aria-controls')).toBe(false)
+    expect(screen.queryByRole('textbox')).toBeNull()
+    expect(screen.getByText('order_id · text')).toBeDefined()
+    expect(screen.getByTitle('Order number')).toBeDefined()
+  })
+
+  it('keeps its note outside the fold, and tells it which way the card is', () => {
+    row((open) => (open ? 'Problem, open' : 'Problem, folded'))
+    expect(screen.getByText('Problem, open')).toBeDefined()
+
+    fireEvent.click(fold())
+    expect(screen.getByText('Problem, folded')).toBeDefined()
+  })
+
+  it('reports removal and removes nothing itself', () => {
+    const onRemove = vi.fn()
+    row(undefined, onRemove)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove order_id' }))
+    expect(onRemove).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('textbox', { name: 'Key of order_id' })).toBeDefined()
+  })
+})
+
+describe('NameInput', () => {
+  it('reverts a refused name and says why, until one is accepted', () => {
+    const onCommit = vi.fn()
+    render(
+      <NameInput
+        label="Key"
+        value="order_id"
+        refuse={(next) => (next === 'customer' ? 'Already used.' : null)}
+        onCommit={onCommit}
+      />,
+    )
+    const box = screen.getByRole('textbox', { name: 'Key' }) as HTMLInputElement
+    const enter = (value: string) => {
+      fireEvent.change(box, { target: { value } })
+      fireEvent.blur(box)
+    }
+
+    enter('customer')
+    expect(onCommit).not.toHaveBeenCalled()
+    expect(box.value).toBe('order_id')
+    expect(box.getAttribute('aria-invalid')).toBe('true')
+    const reason = document.getElementById(box.getAttribute('aria-describedby') ?? '')
+    expect(reason?.textContent).toBe('Already used.')
+
+    enter('order_number')
+    expect(onCommit.mock.calls).toEqual([['order_number']])
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(box.hasAttribute('aria-invalid')).toBe(false)
   })
 })

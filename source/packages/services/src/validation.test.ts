@@ -1,4 +1,4 @@
-import { type Manifest, manifestsIn } from '@hatua/schema'
+import type { Manifest } from '@hatua/schema'
 import { describe, expect, it, vi } from 'vitest'
 import { type ConnectionStore, createConnectionStore } from './connections'
 import { createEditingStore, type EditingStore, PublishBlocked } from './editing'
@@ -253,12 +253,11 @@ describe('the answer', () => {
 
   /*
    * The core verbs are known whether or not the Host lists them, and held to
-   * the core manifests' rules — while the catalogue a reader lists stays the
-   * Host's own manifests and nothing else.
+   * the core manifests' rules.
    */
-  it('checks core verbs the Host declares no manifest for, without adding them to the catalogue', async () => {
+  it('checks core verbs the Host declares no manifest for', async () => {
     const core = `id: wf\nname: n\nversion: 1\nstatus: draft\ntriggers:\n  - id: nightly\n    use: core.schedule@1\nvars:\n  - key: inbox\n    t: list\n    value: []\nsteps:\n  - id: loop\n    use: core.for_each@1\n    with:\n      list: "{{ var.inbox }}"\n    steps:\n      - id: stop\n        use: core.end@1\n`
-    const { validation, catalogue } = await opened(core)
+    const { validation } = await opened(core)
     const state = validation.getSnapshot()
 
     expect(state.ready).toBe(true)
@@ -269,10 +268,6 @@ describe('the answer', () => {
       triggerId: 'nightly',
       fieldKey: 'cron',
     })
-    const listed = catalogue.getSnapshot()
-    expect(listed.status === 'ready' && manifestsIn(listed.manifests).map((m) => m.use)).toEqual([
-      'component.email.send@1',
-    ])
   })
 })
 
@@ -699,10 +694,10 @@ describe('what blocks a publish', () => {
 
   /*
    * A catalogue that failed ran no rules, and an empty list says the opposite to
-   * the only caller there is. It is not the narrowing ADR-0022 describes: that
-   * is for a Host which wired no catalogue at all — correctly — and which has no
-   * validation store to ask. One that wired a catalogue and cannot serve it is
-   * broken, and saying so lets the press be repeated.
+   * the only caller there is. It is not the narrowing ADR-0022 describes: a Host
+   * which wired no `ManifestSource` has a ready catalogue of core manifests and
+   * its rules run. One that wired a source and cannot serve it is broken, and
+   * saying so lets the press be repeated.
    */
   it('refuses when the catalogue failed, rather than reporting a clean workflow', async () => {
     const editing = createEditingStore(workflowPort(MISSING), 'wf')

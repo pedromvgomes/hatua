@@ -144,8 +144,8 @@ describe('the ports it needs', () => {
 
   /*
    * A Host that wired storage and no catalogue is a real case: every field on
-   * HostPorts is optional. What a Step's outputs ARE comes from the catalogue,
-   * so without one the tree still holds the variables the document declares.
+   * HostPorts is optional. What a Host's Step publishes comes from its manifests,
+   * so without them the tree still holds the variables the document declares.
    */
   it('shows what the document declares when no catalogue is wired', async () => {
     mount({}, null)

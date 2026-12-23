@@ -17,17 +17,26 @@ describe('the units barrel', () => {
     expect(Object.keys(units).sort()).toEqual([
       'BoardTabs',
       'CanvasControls',
+      'CommittedInput',
       'Connectors',
+      'DECLARED_TYPES',
+      'DeclarationRow',
       'IconCoin',
       'InsertDot',
       'JoinMarker',
+      'NameInput',
       'NodeCard',
       'RegionBand',
       'RegionNest',
       'RemoveButton',
       'RootNode',
+      'RowCard',
+      'RowField',
+      'RowSummary',
       'SegmentBar',
       'boxOf',
+      'labelFor',
+      'mintKey',
     ])
   })
 

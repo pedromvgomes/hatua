@@ -148,7 +148,7 @@ var coreManifests = []Manifest{
 	{
 		Kind:  KindTrigger,
 		Use:   "core.manual@1",
-		Name:  "Run manually",
+		Name:  "Run by hand",
 		Group: "Built-in",
 		Blurb: "Start the workflow by hand, with the values you fill in.",
 		Fields: []Field{
@@ -163,8 +163,8 @@ var coreManifests = []Manifest{
 		Group: "Built-in",
 		Blurb: "Start the workflow at set times.",
 		Fields: []Field{
-			{Kind: "mono", K: "cron", Label: "Schedule", Req: true, Hint: "Minute, hour, day of month, month and day of week — for example, 0 7 * * 1-5 runs at 7:00 on weekdays.", Placeholder: "0 7 * * 1-5"},
-			{Kind: "text", K: "timezone", Label: "Time zone", Hint: "The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.", Placeholder: "UTC"},
+			{Kind: "mono", K: "cron", Label: "Cron", Req: true, Hint: "Minute, hour, day of month, month and day of week — for example, 0 7 * * 1-5 runs at 7:00 on weekdays.", Placeholder: "0 7 * * 1-5"},
+			{Kind: "text", K: "timezone", Label: "Timezone", Hint: "The time zone the schedule is read in, such as Europe/Lisbon. UTC, if left empty.", Placeholder: "UTC"},
 		},
 		Outputs: []Output{
 			{K: "at", Label: "Scheduled time", T: "datetime"},

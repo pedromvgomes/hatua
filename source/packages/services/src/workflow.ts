@@ -1,18 +1,25 @@
 import { parseWorkflow, type WorkflowDocument } from '@hatua/document'
-import { displayVerb } from '@hatua/model'
+import { displayVerb, MANUAL_INPUTS_FIELD } from '@hatua/model'
+import type { Declaration } from '@hatua/schema'
 import {
   asObject,
   detachNode,
   entriesOf,
   insertNode,
   KEY_ORDER,
+  listIn,
+  mapIn,
+  type Path,
   readAt,
+  rewriteTemplates,
   setScalar,
   setScalarIn,
   TRIGGER_KEY_ORDER,
   topLevelList,
 } from './ast'
 import type { EditCommand } from './command'
+import { requireUsableName } from './names'
+import { renameTriggerOutput } from './trigger-references'
 
 /**
  * The commands that address the workflow itself: its identity, its Triggers,
@@ -73,13 +80,15 @@ export function declareConnection(id: string, ref: string): EditCommand {
   }
 }
 
-/** Enough to write a Trigger; its `with:` values are the Workflow tab's to fill in. */
+/** Enough to write a Trigger; the rest of its `with:` is the Workflow tab's to fill in. */
 export interface NewTrigger {
   /** The manifest verb, e.g. `component.schedule.cron`. */
   use: string
   name?: string
   /** Minted from the ids already in the document when omitted. */
   id?: string
+  /** Field values the Trigger starts with, under the keys its manifest declares. */
+  with?: Record<string, unknown>
 }
 
 /**
@@ -155,8 +164,8 @@ function mintTriggerId(document: WorkflowDocument): string {
 
 /**
  * Add a Trigger. The Workflow tab's type picker is the consumer: a Manifest
- * names the `use`, and the field values under `with:` follow one command at a
- * time.
+ * names the `use`. A value the picker already knows goes in `with`, so adding the
+ * Trigger is one undo; the rest follow one command at a time.
  */
 export function addTrigger(trigger: NewTrigger): EditCommand {
   return {
@@ -167,9 +176,10 @@ export function addTrigger(trigger: NewTrigger): EditCommand {
 
       // Written key by key rather than spread from an object literal so the
       // order in the file is the order the schema documents — `id`, `use`,
-      // `name`.
+      // `name`, `with`.
       const value: Record<string, unknown> = { id, use: trigger.use }
       if (trigger.name) value.name = trigger.name
+      if (trigger.with && Object.keys(trigger.with).length > 0) value.with = trigger.with
 
       const list = asObject(document).triggers
       const index = Array.isArray(list) ? list.length : 0
@@ -220,7 +230,11 @@ export function setTriggerName(id: string, name: string): EditCommand {
  * The value is whatever the field's kind holds — a Template for the kinds that
  * accept an Expression, a literal for the rest. Which is which is the
  * manifest's to say and never this command's: it is handed a value and writes
- * it, exactly as a Step's `with:` entry will be.
+ * it, exactly as a Step's `with:` entry is.
+ *
+ * **A key already holding a list or a mapping is refused**, and so is a `with:`
+ * that is not a mapping: replacing either discards everything the user wrote
+ * under it. `setStepField` refuses the same.
  */
 export function setTriggerField(
   id: string,
@@ -230,7 +244,155 @@ export function setTriggerField(
   return {
     label: `Edit ${id}`,
     apply(document) {
-      setScalar(document, ['triggers', locateTrigger(document, id), 'with', key], value)
+      const withPath = triggerWith(document, id)
+      // No key order inside `with:`, so a created key is appended.
+      setScalarIn(document, withPath, key, [], value)
+    },
+  }
+}
+
+/** The path of a Trigger's `with:`, created in its documented place when there is none. */
+function triggerWith(document: WorkflowDocument, id: string): Path {
+  return mapIn(document, ['triggers', locateTrigger(document, id)], 'with', TRIGGER_KEY_ORDER)
+}
+
+/** The order an input's keys are written in, which is a Declaration's. */
+const INPUT_KEY_ORDER = ['k', 'label', 't', 'of']
+
+/*
+ * The commands on a manual Trigger's inputs.
+ *
+ * An input is addressed by its position in `with.inputs` as the document holds
+ * it, never by its key: a hand-written list may hold a blank entry or two under
+ * one key, and those are the rows a user most needs to edit. `manualInputs`
+ * drops blank entries, so a position in what it returns is not one of these.
+ */
+
+const inputsPath = (document: WorkflowDocument, id: string): Path => [
+  'triggers',
+  locateTrigger(document, id),
+  'with',
+  MANUAL_INPUTS_FIELD,
+]
+
+/**
+ * The path of one input, whose entry is a mapping by the time this returns.
+ *
+ * A bare `-` becomes an empty one, so a row that is there to be filled in can
+ * be. An entry holding anything else is refused rather than replaced.
+ */
+function inputPath(document: WorkflowDocument, id: string, index: number): Path {
+  const listPath = inputsPath(document, id)
+  const list = readAt(document, listPath)
+  if (!Array.isArray(list) || !(index in list)) {
+    throw new Error(`No input at position ${index} on "${id}"`)
+  }
+
+  const path = [...listPath, index]
+  const entry: unknown = list[index]
+  if (entry === null) document.ast.setIn(path, document.ast.createNode({}))
+  else if (typeof entry !== 'object' || Array.isArray(entry)) {
+    throw new Error(`The input at position ${index} on "${id}" is not a mapping`)
+  }
+  return path
+}
+
+/** Throws when an input other than the one at `except` is already under `k`. */
+function requireFreeInputKey(document: WorkflowDocument, id: string, k: string, except?: number) {
+  for (const { entry, index } of entriesOf(document, inputsPath(document, id))) {
+    if (index !== except && entry.k === k) throw new Error(`An input named "${k}" already exists`)
+  }
+}
+
+/** Add an input to a manual Trigger, at the end of its list. */
+export function addTriggerInput(id: string, input: Declaration): EditCommand {
+  return {
+    label: `Add ${input.label}`,
+    apply(document) {
+      requireUsableName(input.k)
+      requireFreeInputKey(document, id, input.k)
+
+      const withPath = triggerWith(document, id)
+      const path = [...withPath, MANUAL_INPUTS_FIELD]
+      // `inputs:` with nothing under it is an empty list, as `mapIn` reads a
+      // dangling `with:`. `listIn` refuses it as a scalar.
+      if (readAt(document, path) === null) document.ast.setIn(path, document.ast.createNode([]))
+      const listPath = listIn(document, withPath, MANUAL_INPUTS_FIELD, [])
+
+      const value: Record<string, unknown> = { k: input.k, label: input.label, t: input.t }
+      if (input.of) value.of = input.of
+
+      // The raw length, so a blank entry counts and the new one lands last.
+      const list = readAt(document, listPath)
+      const index = Array.isArray(list) ? list.length : 0
+      insertNode(document, listPath, index, document.ast.createNode(value))
+    },
+  }
+}
+
+/**
+ * Remove an input. References to it are left in place for the checker to
+ * report, as `removeTrigger`'s are: there is nothing to point them at instead.
+ */
+export function removeTriggerInput(id: string, index: number): EditCommand {
+  return {
+    label: 'Remove an input',
+    apply(document) {
+      detachNode(document, inputsPath(document, id), index)
+    },
+  }
+}
+
+/**
+ * Rename an input's key, and every `{{ triggers.<id>.<k> }}` that read it
+ * (ADR-0021).
+ *
+ * Only the entry References resolve to takes them along. The first entry under
+ * a key is the one a Trigger publishes, so renaming a later duplicate, or
+ * keying an entry that had no key, rewrites nothing.
+ */
+export function renameTriggerInput(id: string, index: number, to: string): EditCommand {
+  return {
+    label: 'Rename an input',
+    apply(document) {
+      requireUsableName(to)
+      requireFreeInputKey(document, id, to, index)
+
+      const path = inputPath(document, id, index)
+      const from = readAt(document, [...path, 'k'])
+      const published = [...entriesOf(document, inputsPath(document, id))].find(
+        ({ entry }) => entry.k === from,
+      )
+      setScalarIn(document, path, 'k', INPUT_KEY_ORDER, to)
+
+      if (typeof from !== 'string' || from.trim() === '' || published?.index !== index) return
+      // The whole document: a Trigger's id means one thing on every Board.
+      rewriteTemplates(document, [], (source) => renameTriggerOutput(source, id, from, to))
+    },
+  }
+}
+
+/** Write an input's friendly label, which nothing references. */
+export function setTriggerInputLabel(id: string, index: number, label: string): EditCommand {
+  return {
+    label: 'Rename an input',
+    apply(document) {
+      setScalarIn(document, inputPath(document, id, index), 'label', INPUT_KEY_ORDER, label)
+    },
+  }
+}
+
+/**
+ * Write an input's declared type.
+ *
+ * `of` stays whatever the new type is. A user trying a type and going back
+ * would otherwise lose a shape only the text of the file can restore.
+ */
+export function setTriggerInputType(id: string, index: number, t: Declaration['t']): EditCommand {
+  return {
+    label: 'Retype an input',
+    apply(document) {
+      setScalarIn(document, inputPath(document, id, index), 't', INPUT_KEY_ORDER, t)
     },
   }
 }
