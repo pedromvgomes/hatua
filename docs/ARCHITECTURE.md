@@ -78,6 +78,8 @@ stores. Each tier's `README.md` says what belongs in it.
 - **Invariant:** control flow nests, so a definition is a tree and never a graph
   ([ADR-0013](adr/0013-control-flow-nests.md)), and the roots `core.`, `component.` and `block.` are the
   only ones ([ADR-0014](adr/0014-namespace-roots-are-closed.md)).
+- **Invariant:** a Go library has no mirror repository. Its source repository serves it, through
+  `vipengele/go-vanity`.
 
 ## Boundaries
 

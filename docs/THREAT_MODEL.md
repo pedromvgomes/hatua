@@ -98,6 +98,7 @@ The record of a run replaces every `kind: secret` field with a placeholder
 | A Step's effect can happen more than once after a crash. | Delivery is at least once, and a Handler gets an idempotency key ([ADR-0035](adr/0035-the-runner-persists-a-run-state-and-journal-through-a-host-store.md)). | The key is the same across retries and resumes. |
 | The owner's own tools, gt, lydite and toleo, run in CI at a moving version. | Whoever controls them controls this repository too. | They have the same owner, and every third-party action or download is pinned. |
 | Minor and patch updates from Dependabot merge with nobody reading them. | A waiting period gives a bad release time to be found (`.github/dependabot.yml`). | The waiting period and the passing checks stay, and a major update needs a person. |
+| Once added, a dependency is trusted in every job, its install scripts included, even where a job publishes or signs. | Adding a dependency means vetting it. | It was vetted when it was added. |
 
 ## Out of scope
 
