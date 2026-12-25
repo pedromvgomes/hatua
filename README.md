@@ -62,6 +62,9 @@ is released on its own, tagged `npm/<name>/vX.Y.Z`; the Go modules are tagged `s
 | --- | --- |
 | [`CONTEXT.md`](./CONTEXT.md) | The domain language — what a Step, a Board, a Workflow Definition and a Workflow Execution each are, and the words to avoid. |
 | [`docs/adr/`](./docs/adr/) | The decisions that constrain the code, and the alternatives they ruled out. |
+| [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) | Where things live, what may depend on what, and the rules that hold across modules. |
+| [`docs/THREAT_MODEL.md`](./docs/THREAT_MODEL.md) | Who and what is trusted, and which risks are accepted. [`SECURITY.md`](./SECURITY.md) says how to report a vulnerability. |
+| [`DESIGN.md`](./DESIGN.md) | The visual system: colours, type, layout, motion and wording. |
 | [Releases](https://github.com/pedromvgomes/hatua/releases) | What shipped in each version. |
 
 ## Layout
